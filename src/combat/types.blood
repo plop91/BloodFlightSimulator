@@ -8,7 +8,14 @@ namespace flight.combat
 pub enum Team { Blue, Red }
 
 @derive(Copy, Eq)
-pub enum Weapon { Gun, Heat, Radar }
+pub enum Weapon {
+    Gun
+    Heat
+    Radar
+    /// Unguided, for surface targets: no lock needed.
+    Bomb
+    Rocket
+}
 
 /// What an aircraft type carries. All zero for the unarmed ones.
 @derive(Copy)
@@ -26,6 +33,8 @@ pub struct Loadout {
     pub heat: u32 = 0
     pub radar: u32 = 0
     pub flares: u32 = 0
+    pub bombs: u32 = 0
+    pub rockets: u32 = 0
 }
 
 /// What a pilot asks for this step: fly like this, and pull these triggers.
@@ -34,7 +43,7 @@ pub struct Order {
     pub controls: flight.Controls = flight.Controls {}
     /// Held down: the gun fires for as long as this is true.
     pub gun: bool = false
-    /// Edge-triggered: launch one of `weapon` if it is a missile.
+    /// Edge-triggered: launch one missile, drop one bomb or fire a pair of rockets, as `weapon` says.
     pub launch: bool = false
     pub weapon: Weapon = .Gun
     /// Edge-triggered: drop a salvo of flares and chaff.
@@ -86,6 +95,8 @@ pub struct Fighter {
     pub heat: u32 = 0
     pub radar: u32 = 0
     pub flares: u32 = 0
+    pub bombs: u32 = 0
+    pub rockets: u32 = 0
     pub lock: Lock = Lock {}
     /// The gun fired during the last step.
     pub firing: bool = false
@@ -149,10 +160,89 @@ pub enum Event {
     Downed { at: math.Vec3, who: u32, by: u32 }
     /// Wreckage reached the surface.
     Crashed { at: math.Vec3, who: u32, water: bool }
+    /// A bomb or rocket went off on the surface or against something.
+    Blast { at: math.Vec3, by: u32, weapon: Weapon, water: bool }
+    /// `by` damaged `Battle.sites[site]`, by gunfire or blast.
+    SiteHit { at: math.Vec3, site: u32, by: u32 }
+    /// `by` destroyed `Battle.sites[site]`.
+    Razed { at: math.Vec3, site: u32, by: u32 }
+    /// An anti-aircraft shell burst in the air.
+    Flak { at: math.Vec3 }
+}
+
+/// Things on the ground or at sea.
+@derive(Copy, Eq)
+pub enum SiteKind {
+    Truck
+    Tank
+    FuelTank
+    Bunker
+    /// While it stands, its side's launchers nearby see further and lock faster.
+    RadarPost
+    /// Anti-aircraft gun: tracer fire at low aircraft.
+    AntiAir
+    /// Surface-to-air missile launcher.
+    Launcher
+    CargoShip
+    /// Carries anti-air guns and a launcher of its own.
+    Warship
+}
+
+/// One surface target. Dead ones stay in the list as wrecks, so that indices hold.
+@derive(Copy)
+pub struct Site {
+    pub kind: SiteKind = .Truck
+    pub team: Team = .Red
+    /// On the surface, at the middle of its footprint.
+    pub pos: math.Vec3 = math.Vec3 {}
+    /// Compass heading, radians.
+    pub heading: f32 = 0.0
+    /// Metres per second along `heading`. Vehicles follow the ground, ships stay on water.
+    pub speed: f32 = 0.0
+    /// 1 untouched .. 0 destroyed.
+    pub health: f32 = 1.0
+    /// Has to be destroyed to win; the rest only defend it.
+    pub objective: bool = false
+    /// Defences: skill, the fighter being engaged or `NOBODY`, how well it is tracked (0..1), and
+    /// where the gun or launcher points (world space, unit length).
+    pub skill: Skill = .Rookie
+    pub target: u32 = NOBODY
+    pub track: f32 = 0.0
+    pub aim: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Missiles left, and seconds until it may shoot again.
+    pub missiles: u32 = 0
+    pub wait: f32 = 0.0
+    /// Its gun fired during the last step.
+    pub firing: bool = false
+    /// Seconds since it was destroyed.
+    pub dead_for: f32 = 0.0
+}
+
+/// Shooter ids at or above this are sites: `SITE_IDS + index` in `Battle.sites`. They appear as the
+/// `owner` or `by` of rounds, missiles, events and `Fighter.last_hit_by`.
+pub const SITE_IDS: u32 = 0x1000_0000
+
+/// Whether a shooter id names a site and not an aircraft or `NOBODY`.
+pub fn is_site(id: u32) -> bool { id >= SITE_IDS && id != NOBODY }
+
+/// A falling bomb or a flying rocket.
+@derive(Copy)
+pub struct Store {
+    /// Shares numbering with missiles, for trails.
+    pub serial: u32 = 0
+    pub weapon: Weapon = .Bomb
+    pub owner: u32 = 0
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub age: f32 = 0.0
+    /// The rocket motor is still burning.
+    pub burning: bool = false
 }
 
 pub struct Battle {
     pub fighters: Vec<Fighter> = []
+    pub sites: Vec<Site> = []
+    pub stores: Vec<Store> = []
     pub bullets: Vec<Round> = []
     pub missiles: Vec<Missile> = []
     pub decoys: Vec<Flare> = []

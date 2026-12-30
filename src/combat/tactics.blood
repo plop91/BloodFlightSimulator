@@ -58,6 +58,8 @@ priv struct Intent {
     lead: math.Vec3 = math.Vec3 {}
     /// 0..1: how willing to trade speed for turn.
     spend: f32 = 0.0
+    /// Pointing at the ground on purpose: only the height for a pull-up limits the dive.
+    dive: bool = false
     order: Order = Order {}
 }
 
@@ -155,6 +157,7 @@ priv fn decide(b: Battle, f: Fighter, w: flight.world.World, n: Nerves) -> Inten
     if f.loadout.rounds == 0 { return drone(b, f, n) }
     if gun_defence(b, f, n) is .Some(i) { return i }
     let id = pick(b, f)
+    if ground_attack(b, f, w, id, n) is .Some(i) { return i }
     if id == NOBODY || (f.rounds == 0 && f.heat == 0 && f.radar == 0) { return patrol(f) }
     attack(b, f, b.fighters[id.to_u64()], n)
 }
@@ -211,6 +214,7 @@ priv fn missile_defence(b: Battle, f: Fighter, n: Nerves) -> Option<Intent> {
     let soonest: f32 = 1.0e9
     let at = math.Vec3 {}
     let heat = false
+    let from_below = false
     for m in b.missiles {
         if m.target != f.id || m.age < n.delay { continue }
         let to = m.pos.sub(f.state.pos)
@@ -221,6 +225,7 @@ priv fn missile_defence(b: Battle, f: Fighter, n: Nerves) -> Option<Intent> {
             soonest = t
             at = to
             heat = m.weapon is .Heat
+            from_below = is_site(m.owner)
         }
     }
     if soonest > 13.0 { return .None }
@@ -236,6 +241,8 @@ priv fn missile_defence(b: Battle, f: Fighter, n: Nerves) -> Option<Intent> {
         let lift = f.state.rot.mul_vec3(UP)
         dir = unit(in_plane.add(lift.scale(0.5)), lift)
     }
+    // Radars on the ground cannot tell a low target from what is behind it.
+    if from_below && f.data.agl > 90.0 { dir = unit(dir.add(UP.scale(-0.45)), dir) }
     let period: f32 = 1.2
     let salvo = soonest < 5.0 && f.flares > 0 && pulse(b, f.id, period) && odds(f.id, b.time / period, 11) < n.flare
     .Some(Intent {

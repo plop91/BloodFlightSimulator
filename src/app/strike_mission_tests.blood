@@ -1,0 +1,108 @@
+/// Target placement, and strike missions through simulated input devices.
+namespace flight
+
+priv const TICK: f32 = 1.0 / 60.0
+
+priv fn stroke(key: u64) -> Input {
+    let i = Input { focused: true }
+    i.down[key] = true
+    i.pressed[key] = true
+    i
+}
+
+/// In the air with the first target area laid out.
+priv fn sortie(aircraft: u64) -> Game needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let g = Game.new(flight.world.World.generate())
+    g.setup = Setup { aircraft, mission: 3, enemies: 1, start: 4, weather: 0 }
+    g.begin()
+    for _ in 0..240u64 { g.update(Input {}, TICK) }
+    g
+}
+
+/// Destroys everything the current stage asks for.
+priv fn level(mut g: Game) {
+    for s in mut g.mission.battle.sites {
+        if s.objective { s.health = 0.0 }
+    }
+}
+
+test "target areas stand on sensible ground, wherever the player is" {
+    let w = flight.world.World.generate()
+    for ix in 0..5u64 {
+        for iz in 0..5u64 {
+            let from = math.Vec3.new((ix.to_f32() - 2.0) * 7000.0, 900.0, (iz.to_f32() - 2.0) * 7000.0)
+            for stage in 1..=3u64 {
+                for jet in [false, true] {
+                    let a = target_area(w, stage, .Ace, from, 0.7, jet)
+                    let goals: u64 = 0
+                    for s in a.sites {
+                        if s.objective { goals += 1 }
+                        let floats = s.kind is .CargoShip || s.kind is .Warship
+                        assert w.is_water(s.pos.x, s.pos.z) == floats
+                        assert (s.pos.y - std.f32.max(w.ground(s.pos.x, s.pos.z), 0.0)).abs() < 0.01
+                        for p in w.airports { assert p.pos.distance(s.pos) > 1800.0 }
+                    }
+                    assert goals >= 2
+                    assert std.f32.hypot(a.center.x - from.x, a.center.z - from.z) < 24000.0
+                }
+            }
+        }
+    }
+}
+
+test "a strike lays out targets, and the keys pick weapons and marks" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = sortie(4)
+        assert g.mission.wave == 1 && g.mission.left() == 4 && g.mission.enemies_left() == 0
+        assert g.weapon is .Rocket && g.mark != flight.combat.NOBODY
+        let v = g.combat_view(math.Mat4.IDENTITY, 900.0)
+        assert v.sites.len() == g.mission.battle.sites.len() && v.waypoint.is_some()
+        let first = g.mark
+        g.update(stroke(KEY_TAB), TICK)
+        assert g.mark != first
+        g.update(stroke('4'), TICK)
+        assert g.weapon is .Bomb
+        g.update(stroke('Y'), TICK)
+        assert g.gaze_at() is .Some(_)
+        g.update(stroke('1'), TICK)
+        assert g.weapon is .Gun
+    }
+}
+
+test "clearing three areas wins the strike" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = sortie(4)
+        for stage in 1..=3u64 {
+            assert g.mission.wave == stage && g.screen is .Flying
+            // Only the bookkeeping is under test: nothing may shoot back or fall down meanwhile.
+            g.mission.battle.sites.retain { s => s.objective }
+            level(mut g)
+            g.update(Input {}, TICK)
+            assert g.mission.left() == 0
+            for _ in 0..330u64 { g.update(Input {}, TICK) }
+        }
+        assert g.screen is .Results && g.mission.verdict is .Won && g.mission.cleared() == 3
+    }
+}
+
+test "stopping on a runway repairs and rearms" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = sortie(0)
+        g.mission.battle.sites.retain { s => s.objective }
+        let spec = g.mission.player().spec
+        g.mission.battle.fighters[0].state = flight.sim.spawn_runway(spec, g.world.airports[0])
+        g.mission.battle.fighters[0].bombs = 0
+        g.mission.battle.fighters[0].health = 0.4
+        g.hands.controls = Controls { brake: 1.0 }
+        for _ in 0..240u64 { g.update(stroke('B'), TICK) }
+        assert g.mission.player().bombs == g.mission.player().loadout.bombs && g.mission.player().bombs > 0
+        assert g.mission.player().health == 1.0
+    }
+}
+
+test "only strikes carry bombs" {
+    let s = AircraftState {}
+    assert Mission.new(.Dogfight, .Ace, 1, .Fighter, s).player().loadout.bombs == 0
+    assert Mission.new(.Dogfight, .Ace, 1, .Fighter, s).player().rockets == 0
+    assert Mission.new(.Strike, .Ace, 1, .Fighter, s).player().bombs > 0
+}

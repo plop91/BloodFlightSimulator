@@ -141,11 +141,12 @@ priv const TOWNS: [math.Vec3; 5] = [
     math.Vec3 { x: 9300.0, y: 450.0, z: 5900.0 },
 ]
 
-priv fn in_town(x: f32, z: f32) -> bool {
+/// Whether a point is within `margin` metres of a settlement.
+pub fn in_town(x: f32, z: f32, margin: f32) -> bool {
     for t in TOWNS {
         let dx = x - t.x
         let dz = z - t.z
-        if dx * dx + dz * dz < t.y * t.y { return true }
+        if dx * dx + dz * dz < (t.y + margin) * (t.y + margin) { return true }
     }
     false
 }
@@ -225,7 +226,7 @@ priv fn add_trees(mut m: flight.Mesh, w: World) {
             let wet = moisture(x, z)
             let chance = 0.02 + ramp(0.52, 0.74, wet) * 0.62
             if rand01(i, j, 903) > chance { continue }
-            if in_town(x, z) || !is_clear(w, x, z, 10.0) || w.normal(x, z).y < 0.84 { continue }
+            if in_town(x, z, 0.0) || !is_clear(w, x, z, 10.0) || w.normal(x, z).y < 0.84 { continue }
             let size = 9.0 + rand01(i, j, 904) * 11.0
             let shade = 0.75 + rand01(i, j, 905) * 0.5
             let at = math.Vec3.new(x, h, z)

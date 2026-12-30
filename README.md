@@ -7,7 +7,8 @@ no C code and no game engine. Blood calls Win32, OpenGL 3.3, XInput and waveOut 
 - A 41 km island with mountains, sea, forests, a city, villages and four airports
 - Six-degree-of-freedom physics: stalls, ground effect, flaps, wind and gusts, and landing gear that can break
 - Guns, heat-seeking and radar-guided missiles, flares, damage, and opponents that fight back
-- Three missions: free flight, target practice and a three-wave dogfight
+- Bombs, rockets, and convoys, depots and ships that defend themselves
+- Four missions: free flight, target practice, a three-wave dogfight and a strike on three target areas
 - Keyboard and mouse, or an Xbox-style controller
 - An AI pilot you can hand over to at any time, behind an interface made to be replaced
 - Four cameras, five times of day, four kinds of weather, and a ten-gate course to fly
@@ -49,9 +50,9 @@ In a combat mission some controller buttons change, and these are added:
 | Action | Keyboard and mouse | Controller |
 |---|---|---|
 | Fire the gun | Left button or `X` | A |
-| Launch a missile | `Space`, `Enter` or middle button | B |
-| Choose gun, heat, radar | `1` `2` `3` | D-pad right steps through them |
-| Next target | `Tab` | D-pad left |
+| Launch a missile, drop a bomb, fire rockets | `Space`, `Enter` or middle button | B |
+| Choose gun, heat, radar, bombs, rockets | `1` to `5` | D-pad right steps through them |
+| Next target, in the air or on the ground to suit the weapon | `Tab` | D-pad left |
 | Flares | `Z` | X |
 | Look at the target | hold `Y` | hold Y |
 | Camera, gear | `C`, `G` | click left stick, click right stick |
@@ -65,11 +66,11 @@ aeroplane.
 The menu starts you in the Viper J against one rookie. Clear three waves to win. You are repaired and
 rearmed between waves.
 
-| Aircraft | Gun | Missiles | Flares |
-|---|---|---|---|
-| Kestrel 160 | 7.62 mm, 600 rounds | | 12 |
-| Swift Aero | 12.7 mm, 500 rounds | 2 heat | 24 |
-| Viper J | 20 mm, 510 rounds | 4 heat, 4 radar | 60 |
+| Aircraft | Gun | Missiles | Flares | Strike only |
+|---|---|---|---|---|
+| Kestrel 160 | 7.62 mm, 600 rounds | | 12 | 2 bombs, 14 rockets |
+| Swift Aero | 12.7 mm, 500 rounds | 2 heat | 24 | 2 bombs, 14 rockets |
+| Viper J | 20 mm, 510 rounds | 4 heat, 4 radar | 60 | 8 bombs, 28 rockets |
 
 The other two are unarmed and always fly freely.
 
@@ -82,6 +83,20 @@ The other two are unarmed and always fly freely.
   target for heat missiles.
 - **When `MISSILE` flashes,** drop flares and turn hard across its path.
 - **Damage** weakens the engine and the controls before it brings an aircraft down.
+
+### Strike missions
+
+Destroy a convoy, a supply depot and a group of ships, in that order. A marker leads you to each area. The
+`Enemies` setting adds fighters on patrol, and `Skill` sets how many guns and missile launchers there are
+and how well they shoot.
+
+- **Bombs** suit bunkers, tanks, fuel and ships. Fly level or in a shallow dive and release when the marker
+  on the ground covers the target. Do not drop low: the blast reaches you too.
+- **Rockets** suit vehicles, guns and launchers. Dive at the target and fire inside about 2 km.
+- **Missile launchers** cannot see you below about 100 m or behind hills. A radar post makes nearby launchers
+  better, so destroy it early.
+- **Out of weapons?** Land at any airfield and stop. You are repaired and rearmed in three seconds. That
+  also works during a dogfight.
 
 Rookies and veterans carry fewer missiles and weaker ammunition than you. Aces hit at full strength.
 

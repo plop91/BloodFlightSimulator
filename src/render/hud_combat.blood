@@ -3,6 +3,8 @@ namespace flight.render
 
 priv const FOE: Color = Color { r: 1.0, g: 0.45, b: 0.38, a: 1.0 }
 priv const FRIEND: Color = Color { r: 0.4, g: 0.7, b: 1.0, a: 1.0 }
+/// Surface objectives, to tell them from aircraft.
+priv const GOAL: Color = Color { r: 1.0, g: 0.83, b: 0.3, a: 1.0 }
 priv const INK: Color = Color { r: 0.03, g: 0.05, b: 0.08, a: 0.72 }
 
 /// Another aircraft in the fight, as the displays show it.
@@ -22,6 +24,23 @@ pub struct Contact {
     pub status: flight.combat.Status = .Flying
 }
 
+/// A surface target, as the displays show it.
+pub struct SiteContact {
+    /// Index in `Battle.sites`.
+    pub site: u32 = 0
+    pub name: str = ""
+    pub kind: flight.combat.SiteKind = .Truck
+    pub friendly: bool = false
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub distance: f32 = 0.0
+    pub health: f32 = 1.0
+    pub objective: bool = false
+    /// The objective the player is after; the others are drawn small.
+    pub is_target: bool = false
+    /// It is tracking or shooting at the player.
+    pub hostile: bool = false
+}
+
 @derive(Copy, Eq)
 pub enum FeedTone { Neutral, Good, Bad }
 
@@ -35,6 +54,14 @@ pub struct FeedLine {
 pub struct CombatView {
     pub player: flight.combat.Fighter = flight.combat.Fighter {}
     pub contacts: Vec<Contact> = []
+    /// Surface targets still standing.
+    pub sites: Vec<SiteContact> = []
+    /// Where the selected bomb or rocket (or the gun, aimed at the ground) would strike if released
+    /// now, and its time of flight in seconds.
+    pub impact: Option<(math.Vec3, f32)> = .None
+    /// Middle of the target area and its name, while it is far away.
+    pub waypoint: Option<math.Vec3> = .None
+    pub waypoint_name: str = ""
     /// The camera's matrix, as for `gate_marker`, and its focal length in pixels, as in `HudView`.
     pub view_proj: math.Mat4 = math.Mat4.IDENTITY
     pub focal: f32 = 900.0
@@ -70,6 +97,8 @@ pub struct CombatView {
 /// its picture.
 pub fn combat_hud(mut c: Canvas, v: CombatView) {
     let alive = v.player.status is .Flying
+    site_markers(mut c, v)
+    waypoint_marker(mut c, v)
     for k in v.contacts {
         if !k.is_target { bystander(mut c, v, k) }
     }
@@ -78,6 +107,7 @@ pub fn combat_hud(mut c: Canvas, v: CombatView) {
             if k.is_target { target_box(mut c, v, k) }
         }
         sights(mut c, v)
+        ground_sight(mut c, v)
         cue_text(mut c, v)
         threat_ring(mut c, v)
     }
@@ -230,6 +260,8 @@ priv fn stock(f: flight.combat.Fighter, w: flight.combat.Weapon) -> u32 {
         .Gun => f.rounds
         .Heat => f.heat
         .Radar => f.radar
+        .Bomb => f.bombs
+        .Rocket => f.rockets
     }
 }
 
@@ -247,9 +279,18 @@ priv fn on_aim(v: CombatView, distance: f32) -> bool {
 /// What the pilot should do with the selected weapon now. Empty when there is nothing to say.
 pub fn weapon_cue(v: CombatView) -> str {
     let f = v.player
-    let armed = f.loadout.rounds + f.loadout.heat + f.loadout.radar > 0
+    let l = f.loadout
+    let armed = l.rounds + l.heat + l.radar + l.bombs + l.rockets > 0
     if !armed { return "" }
-    if stock(f, v.weapon) == 0 { return if v.weapon == .Gun { "GUN EMPTY" } else { "NO MISSILES" } }
+    if stock(f, v.weapon) == 0 {
+        return match v.weapon {
+            .Gun => "GUN EMPTY"
+            .Bomb => "NO BOMBS"
+            .Rocket => "NO ROCKETS"
+            _ => "NO MISSILES"
+        }
+    }
+    if ground_mode(v) { return ground_cue(v) }
     let t = current_target(v) ?? return ""
     if v.weapon == .Gun {
         if t.distance > v.gun_range { return "" }
@@ -263,8 +304,9 @@ priv fn cue_text(mut c: Canvas, v: CombatView) {
     let text = weapon_cue(v)
     if text.is_empty() { return }
     let x = c.width * 0.5
-    let y = c.height * 0.5 + c.px(130.0)
-    if text == "SHOOT" || text == "LAUNCH" {
+    // The bomb sight hangs below the nose, so its cue goes above.
+    let y = c.height * 0.5 + c.px(if ground_mode(v) { -130.0 } else { 130.0 })
+    if text == "SHOOT" || text == "LAUNCH" || text == "DROP" || text == "FIRE" {
         let w = c.text_width(text, c.px(30.0)) + c.px(36.0)
         let r = Rect { x: x - w * 0.5, y: y - c.px(19.0), w, h: c.px(38.0) }
         c.panel(r, c.px(6.0), if flash(v.player.state.time, 5.0) { GOOD } else { GOOD.alpha(0.7) })
@@ -290,7 +332,7 @@ priv fn sights(mut c: Canvas, v: CombatView) {
                     stroke(mut c, s.x, s.y + side * c.px(6.0), s.x, s.y + side * c.px(18.0), c.px(2.4), col)
                 }
             }
-            if v.weapon != .Gun && stock(f, v.weapon) > 0 {
+            if (v.weapon == .Heat || v.weapon == .Radar) && stock(f, v.weapon) > 0 {
                 let r = std.f32.clamp(v.focal * std.f32.tan(std.f32.clamp(v.seeker, 0.02, 1.2)), c.px(60.0), c.px(300.0))
                 let col = if f.lock.locked { GOOD } else { WHITE.alpha(0.8) }
                 if v.weapon == .Heat {
@@ -337,7 +379,7 @@ priv fn sights(mut c: Canvas, v: CombatView) {
         }
         return
     }
-    if stock(f, v.weapon) == 0 || f.lock.progress <= 0.0 { return }
+    if v.weapon == .Bomb || v.weapon == .Rocket || stock(f, v.weapon) == 0 || f.lock.progress <= 0.0 { return }
     let s = spot(c, v.view_proj, t.pos)
     if !s.seen { return }
     let r = lock_radius(box_half(c, v, s), c)
@@ -381,13 +423,26 @@ priv fn threat_ring(mut c: Canvas, v: CombatView) {
     c.label(at.0, at.1, c.px(18.0), .Center, WHITE, range_text(nearest))
 }
 
-/// MISSILE while one is guiding on the player, otherwise LOCKED while a radar is.
+/// Whether only surface defences can be behind a threat: no enemy aircraft is in the air.
+priv fn sam_only(v: CombatView) -> bool {
+    for k in v.contacts {
+        if k.team != v.player.team && !(k.status is .Wreck) { return false }
+    }
+    for k in v.sites {
+        if !k.friendly { return true }
+    }
+    false
+}
+
+/// MISSILE (or SAM, when it must be one) while one is guiding on the player, otherwise LOCKED while
+/// a radar is.
 priv fn threat_text(mut c: Canvas, v: CombatView) {
     let f = v.player
     if !(f.status is .Flying) { return }
     let missile = f.threats > 0 || !v.incoming.is_empty()
     if !missile && !f.painted { return }
-    let text = if missile { "MISSILE" } else { "LOCKED" }
+    let sam = sam_only(v)
+    let text = if missile { if sam { "SAM" } else { "MISSILE" } } else if sam { "SAM LOCK" } else { "LOCKED" }
     let col = if missile { RED } else { AMBER }
     let size = c.px(if missile { 34.0 } else { 25.0 })
     let w = c.text_width(text, size) + c.px(48.0)
@@ -428,19 +483,23 @@ priv fn damage_panel(mut c: Canvas, f: flight.combat.Fighter) {
 priv fn weapons_panel(mut c: Canvas, v: CombatView) {
     let f = v.player
     let l = f.loadout
-    if l.rounds + l.heat + l.radar + l.flares == 0 { return }
+    if l.rounds + l.heat + l.radar + l.flares + l.bombs + l.rockets == 0 { return }
+    let strike = l.bombs + l.rockets > 0
     let w = c.px(230.0)
-    let h = c.px(176.0)
+    let h = c.px(if strike { 252.0 } else { 176.0 })
     let x = c.width - c.px(536.0)
     let y = c.height - h - c.px(36.0)
     c.panel(Rect { x, y, w, h }, c.px(10.0), GLASS_PANEL)
-    let rows: [(str, str, u32, u32, flight.combat.Weapon); 3] = [
+    let rows: [(str, str, u32, u32, flight.combat.Weapon); 5] = [
         ("1", "GUN", f.rounds, l.rounds, .Gun),
         ("2", "HEAT", f.heat, l.heat, .Heat),
         ("3", "RADAR", f.radar, l.radar, .Radar),
+        ("4", "BOMBS", f.bombs, l.bombs, .Bomb),
+        ("5", "ROCKETS", f.rockets, l.rockets, .Rocket),
     ]
     let row = y + c.px(28.0)
     for (key, name, have, full, weapon) in rows {
+        if (weapon == .Bomb || weapon == .Rocket) && !strike { continue }
         let on = weapon == v.weapon && full > 0
         if on {
             let r = Rect { x: x + c.px(8.0), y: row - c.px(17.0), w: w - c.px(16.0), h: c.px(34.0) }
@@ -463,7 +522,8 @@ priv fn count_color(have: u32, full: u32, usual: Color) -> Color {
     if full == 0 { usual } else if have == 0 { RED } else if have * 5 <= full { AMBER } else { usual }
 }
 
-/// Scope radius in metres: the smallest scale that shows the target, or else the nearest enemy.
+/// Scope radius in metres: the smallest scale that shows the target, or else the nearest enemy
+/// or the surface target, whichever is closer.
 pub fn scope_scale(v: CombatView) -> f32 {
     if v.scope_range > 0.0 { return v.scope_range }
     let want: f32 = 1.0e9
@@ -473,6 +533,9 @@ pub fn scope_scale(v: CombatView) -> f32 {
     if want > 1.0e8 {
         for k in v.contacts {
             if k.team != v.player.team && k.status is .Flying { want = std.f32.min(want, k.distance) }
+        }
+        for k in v.sites {
+            if k.is_target { want = std.f32.min(want, k.distance) }
         }
     }
     if want > 1.0e8 || want < 4700.0 { 5000.0 } else if want < 9400.0 { 10000.0 } else { 20000.0 }
@@ -506,6 +569,7 @@ priv fn radar_scope(mut c: Canvas, v: CombatView) {
             c.line(at.0 - lie.0, at.1 - lie.1, at.0 + lie.0, at.1 + lie.1, c.px(3.0), WHITE.alpha(0.55))
         }
     }
+    scope_sites(mut c, v, cx, cy, r, scale)
     for k in v.contacts {
         if k.status is .Flying {
             let d = k.pos.sub(f.state.pos)
@@ -574,5 +638,236 @@ priv fn mission_text(mut c: Canvas, v: CombatView) {
             c.label(x, y, c.px(18.0), .Right, col.alpha(fade), v.feed[n - 1 - i].text)
             y += c.px(26.0)
         }
+    }
+}
+
+/// Beyond this, only objectives and defences that engage the player get a marker, metres.
+priv const SITE_VIEW: f32 = 6000.0
+
+/// Defences shoot back.
+priv fn defends(k: flight.combat.SiteKind) -> bool {
+    match k {
+        .AntiAir | .Launcher | .RadarPost | .Warship => true
+        _ => false
+    }
+}
+
+priv fn site_color(k: SiteContact) -> Color {
+    if k.friendly { FRIEND } else if k.hostile { RED } else if k.objective { GOAL } else if defends(k.kind) { FOE } else { DIM }
+}
+
+/// Whether the sight should work against the surface. An aircraft in gun range comes first.
+priv fn ground_mode(v: CombatView) -> bool {
+    match v.weapon {
+        .Bomb | .Rocket => true
+        .Gun => {
+            if v.impact is .None || v.sites.is_empty() { return false }
+            let t = current_target(v) ?? return true
+            t.distance > v.gun_range
+        }
+        _ => false
+    }
+}
+
+/// Whether the selected weapon, striking at `p`, would damage an enemy site.
+priv fn strikes_site(v: CombatView, p: math.Vec3) -> bool {
+    let near: f32 = if v.weapon == .Bomb { 25.0 } else { 10.0 }
+    for k in v.sites {
+        if !k.friendly && k.pos.distance(p) < near + flight.combat.site_radius(k.kind) { return true }
+    }
+    false
+}
+
+priv fn ground_cue(v: CombatView) -> str {
+    if v.impact is .Some((p, _)) {
+        return if !strikes_site(v, p) { "" } else if v.weapon == .Bomb { "DROP" } else { "FIRE" }
+    }
+    // No solution. Worth a hint only on the way to something.
+    for k in v.sites {
+        if !k.friendly && k.distance < 8000.0 { return if v.player.data.pitch > -0.08 { "DIVE" } else { "TOO FAR" } }
+    }
+    ""
+}
+
+/// The ring where the selected weapon would strike, joined to the gun cross for bombs and rockets.
+priv fn ground_sight(mut c: Canvas, v: CombatView) {
+    if !ground_mode(v) || stock(v.player, v.weapon) == 0 { return }
+    let (p, seconds) = v.impact ?? return
+    let s = spot(c, v.view_proj, p)
+    let on = strikes_site(v, p)
+    let col = if on { GOOD } else { AMBER }
+    let r = c.px(22.0)
+    // Below the edge of the view, the ring waits where it will come in.
+    let x = s.x
+    let y = s.y
+    if !s.seen {
+        let k = std.f32.min(c.width * 0.42 / std.f32.max(s.ux.abs(), 0.001), c.height * 0.40 / std.f32.max(s.uy.abs(), 0.001))
+        x = c.width * 0.5 + s.ux * k
+        y = c.height * 0.5 + s.uy * k
+    }
+    if v.weapon != .Gun {
+        if v.boresight is .Some(b) {
+            let from = spot(c, v.view_proj, b)
+            if from.seen {
+                let dx = x - from.x
+                let dy = y - from.y
+                let len = std.f32.sqrt(dx * dx + dy * dy)
+                let skip = c.px(20.0)
+                if len > skip + r {
+                    stroke(mut c, from.x + dx / len * skip, from.y + dy / len * skip, x - dx / len * r, y - dy / len * r, c.px(1.8), col.alpha(if s.seen { 0.9 } else { 0.5 }))
+                }
+            }
+        }
+    }
+    if !s.seen {
+        arrow_head(mut c, x, y, s.ux, s.uy, c.px(12.0), col)
+        return
+    }
+    ring(mut c, x, y, r, 0.0, 2.0 * std.f32.PI, c.px(if on { 3.6 } else { 2.2 }), col)
+    for side in SIDES { stroke(mut c, x + side * r, y, x + side * (r + c.px(9.0)), y, c.px(2.2), col) }
+    c.disc(x, y, c.px(4.4), INK)
+    c.disc(x, y, c.px(3.0), col)
+    if v.weapon == .Bomb { c.label(x + r + c.px(16.0), y, c.px(16.0), .Left, col, "${tenths(seconds)} S") }
+}
+
+/// Half the size of a site's marker, in pixels.
+priv fn site_half(c: Canvas, v: CombatView, k: SiteContact, depth: f32) -> f32 {
+    let r = flight.combat.site_radius(k.kind) * v.focal / std.f32.max(depth, 1.0)
+    if k.is_target { std.f32.clamp(r * 1.3, c.px(17.0), c.px(110.0)) } else { std.f32.clamp(r, c.px(6.0), c.px(12.0)) }
+}
+
+priv fn site_box(mut c: Canvas, x: f32, y: f32, h: f32, thick: f32, col: Color) {
+    stroke(mut c, x - h, y - h, x + h, y - h, thick, col)
+    stroke(mut c, x + h, y - h, x + h, y + h, thick, col)
+    stroke(mut c, x + h, y + h, x - h, y + h, thick, col)
+    stroke(mut c, x - h, y + h, x - h, y - h, thick, col)
+}
+
+/// Squares on the ground. What matters most is drawn first, and lesser markers that would land on
+/// top of it are left out.
+priv fn site_markers(mut c: Canvas, v: CombatView) {
+    let taken: Vec<(f32, f32)> = []
+    // The target, defences engaging the player, other objectives, then the rest.
+    for rank in 0..4u32 {
+        for k in v.sites {
+            let mine: u32 = if k.is_target { 0 } else if k.hostile && !k.friendly { 1 } else if k.objective { 2 } else { 3 }
+            if mine != rank { continue }
+            if rank == 0 {
+                if v.player.status is .Flying { site_target(mut c, v, k, mut taken) }
+                continue
+            }
+            if rank == 3 && k.distance > SITE_VIEW || k.distance > 15000.0 { continue }
+            let s = spot(c, v.view_proj, k.pos)
+            if !s.seen { continue }
+            let gap = c.px(if rank == 1 { 12.0 } else { 20.0 })
+            let clear = true
+            for t in taken {
+                if (t.0 - s.x).abs() < gap && (t.1 - s.y).abs() < gap { clear = false }
+            }
+            if !clear { continue }
+            taken.push((s.x, s.y))
+            let h = site_half(c, v, k, s.depth)
+            let col = site_color(k)
+            if rank == 1 {
+                if flash(v.player.state.time, 3.0) {
+                    c.rect(s.x - h, s.y - h, h * 2.0, h * 2.0, col.alpha(0.55))
+                    site_box(mut c, s.x, s.y, h, c.px(2.2), col)
+                } else {
+                    site_box(mut c, s.x, s.y, h, c.px(2.2), col.alpha(0.55))
+                }
+                c.label(s.x, s.y - h - c.px(12.0), c.px(15.0), .Center, col, k.name)
+            } else {
+                let fade = if rank == 2 { 0.95f32 } else { 0.85 * flight.clamp01((SITE_VIEW - k.distance) / 2000.0) }
+                site_box(mut c, s.x, s.y, h, c.px(if rank == 2 { 2.2 } else { 1.5 }), col.alpha(fade))
+            }
+        }
+    }
+}
+
+/// Brackets, name, health and range for the objective the player is after, or an arrow towards it.
+priv fn site_target(mut c: Canvas, v: CombatView, k: SiteContact, mut taken: Vec<(f32, f32)>) {
+    let s = spot(c, v.view_proj, k.pos)
+    let col = if k.friendly { FRIEND } else { GOAL }
+    if !s.seen {
+        // The waypoint already points there while it is far away.
+        if v.waypoint is .None { edge_arrow(mut c, s, col, k.name, k.distance) }
+        return
+    }
+    taken.push((s.x, s.y))
+    let h = site_half(c, v, k, s.depth)
+    let arm = h * 0.5
+    for sx in SIDES {
+        for sy in SIDES {
+            let x = s.x + sx * h
+            let y = s.y + sy * h
+            stroke(mut c, x, y, x - sx * arm, y, c.px(2.8), col)
+            stroke(mut c, x, y, x, y - sy * arm, c.px(2.8), col)
+        }
+    }
+    // Far away, the waypoint's own text stands here.
+    if v.waypoint is .Some(_) { return }
+    c.label(s.x, s.y - h - c.px(15.0), c.px(18.0), .Center, col, k.name)
+    let bar = c.px(64.0)
+    let top = s.y + h + c.px(8.0)
+    c.rect(s.x - bar * 0.5 - c.px(1.5), top - c.px(1.5), bar + c.px(3.0), c.px(8.0), INK)
+    c.rect(s.x - bar * 0.5, top, bar * flight.clamp01(k.health), c.px(5.0), health_color(k.health))
+    c.label(s.x, top + c.px(20.0), c.px(17.0), .Center, WHITE, range_text(k.distance))
+}
+
+/// An arrow outside the aircraft one's circle, with a name and distance inside it.
+priv fn edge_arrow(mut c: Canvas, s: Spot, col: Color, name: str, distance: f32) {
+    let r = c.px(330.0)
+    let x = c.width * 0.5 + s.ux * r
+    let y = c.height * 0.5 + s.uy * r
+    arrow_head(mut c, x, y, s.ux, s.uy, c.px(16.0), col)
+    // Text is wide and low, so it needs more room beside the arrow than above it.
+    let tx = x - s.ux * c.px(72.0)
+    let ty = y - s.uy * c.px(42.0)
+    c.label(tx, ty - c.px(10.0), c.px(17.0), .Center, col, name)
+    c.label(tx, ty + c.px(10.0), c.px(16.0), .Center, WHITE, range_text(distance))
+}
+
+/// The target area: a post on the ground, an arrow when out of view, and a mark on the compass.
+priv fn waypoint_marker(mut c: Canvas, v: CombatView) {
+    let p = v.waypoint ?? return
+    let distance = p.distance(v.player.state.pos)
+    let s = spot(c, v.view_proj, p)
+    if s.seen {
+        let top = s.y - c.px(46.0)
+        stroke(mut c, s.x, s.y, s.x, top + c.px(9.0), c.px(1.8), GOAL.alpha(0.8))
+        arrow_head(mut c, s.x, top, 0.0, 1.0, c.px(13.0), GOAL)
+        c.label(s.x, top - c.px(40.0), c.px(18.0), .Center, GOAL, v.waypoint_name)
+        c.label(s.x, top - c.px(20.0), c.px(16.0), .Center, WHITE, range_text(distance))
+    } else {
+        edge_arrow(mut c, s, GOAL, v.waypoint_name, distance)
+    }
+    // The compass shows 37 degrees to each side.
+    let turn = flight.wrap_angle(relative_bearing(v.player, p)) * DEG * 6.2
+    let x = c.width * 0.5 + c.px(std.f32.clamp(turn, -224.0, 224.0))
+    arrow_head(mut c, x, c.px(30.0), 0.0, 1.0, c.px(9.0), if turn.abs() > 224.0 { GOAL.alpha(0.5) } else { GOAL })
+}
+
+/// Squares for sites and a cross for the waypoint, from above.
+priv fn scope_sites(mut c: Canvas, v: CombatView, cx: f32, cy: f32, r: f32, scale: f32) {
+    for front in [false, true] {
+        for k in v.sites {
+            if (k.objective || k.is_target || k.hostile) != front { continue }
+            let d = k.pos.sub(v.player.state.pos)
+            let far = std.f32.sqrt(d.x * d.x + d.z * d.z)
+            if far > scale && !k.is_target { continue }
+            let at = dial(cx, cy, r * std.f32.min(far / scale, 1.0), relative_bearing(v.player, k.pos))
+            let col = if k.hostile && !flash(v.player.state.time, 3.0) { RED.alpha(0.5) } else { site_color(k) }
+            let h = c.px(if front { 4.0 } else { 2.6 })
+            c.rect(at.0 - h, at.1 - h, h * 2.0, h * 2.0, if front { col } else { col.alpha(0.75) })
+            if k.is_target { site_box(mut c, at.0, at.1, c.px(8.0), c.px(1.6), WHITE) }
+        }
+    }
+    if v.waypoint is .Some(p) {
+        let d = p.sub(v.player.state.pos)
+        let far = std.f32.sqrt(d.x * d.x + d.z * d.z)
+        let bearing = relative_bearing(v.player, p)
+        let at = dial(cx, cy, r * std.f32.min(far / scale, 1.0), bearing)
+        c.line(cx, cy, at.0, at.1, c.px(1.2), GOAL.alpha(0.45))
+        diamond(mut c, at.0, at.1, c.px(6.0), c.px(2.0), GOAL)
     }
 }

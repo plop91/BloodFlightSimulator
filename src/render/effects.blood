@@ -206,6 +206,95 @@ pub fn Effects.crash(mut e: Effects, at: math.Vec3, water: bool, scale: f32) {
     }
 }
 
+/// Clods and dust thrown up in a cone.
+priv fn Effects.dirt(mut e: Effects, at: math.Vec3, n: u64, scale: f32) {
+    for _ in 0..n {
+        let out = e.scatter()
+        let up = e.between(12.0, 42.0) * std.f32.sqrt(scale)
+        let life = e.between(2.5, 5.0)
+        let shade = e.between(0.35, 0.8)
+        e.add(Puff { pos: at.add(v3(out.x * 2.0 * scale, 1.0, out.z * 2.0 * scale)), vel: v3(out.x * 9.0 * scale, up, out.z * 9.0 * scale), axis: v3(0.0, 1.8 * scale, 0.0), color: DUST.scale(shade), alpha: 0.85, life, size: 1.5 * scale, grown: 5.0 * scale, drag: 0.7, lift: -9.0 })
+    }
+}
+
+/// A 250 kg bomb: flash, fireball, a fountain of earth or water and a ring of dust racing outwards.
+priv fn Effects.bomb_blast(mut e: Effects, at: math.Vec3, water: bool) {
+    e.add(Puff { look: .Glow, pos: at.add(v3(0.0, 17.0, 0.0)), color: v3(9.0, 6.0, 3.2), alpha: 0.8, life: 0.11, size: 16.0, grown: 27.0 })
+    if water {
+        e.crash(at, true, 2.8)
+        return
+    }
+    e.explode(at.add(v3(0.0, 4.0, 0.0)), v3(0.0, 7.0, 0.0), 2.3)
+    e.dirt(at, 18, 2.2)
+    e.debris(at.add(v3(0.0, 1.0, 0.0)), v3(0.0, 14.0, 0.0), 6, 40.0)
+    for i in 0..22u64 {
+        let (sn, cs) = std.f32.sin_cos((i.to_f32() + e.rand()) / 22.0 * 2.0 * std.f32.PI)
+        let life = e.between(3.0, 7.0)
+        e.add(Puff { pos: at.add(v3(cs * 5.0, 1.0, sn * 5.0)), vel: v3(cs * 62.0, 1.5, sn * 62.0), color: DUST, alpha: 0.5, life, size: 2.5, grown: 11.0, drag: 2.4, lift: 0.2 })
+    }
+    for _ in 0..6u64 {
+        let out = e.scatter()
+        e.add(Puff { pos: at.add(v3(out.x * 6.0, 5.0, out.z * 6.0)), vel: v3(BREEZE.x + out.x, 7.0, BREEZE.z + out.z), color: math.Vec3.splat(0.11), alpha: 0.6, age: -0.5, life: 16.0, size: 6.0, grown: 19.0, drag: 0.25 })
+    }
+}
+
+/// A surface target going up, each in its own way.
+priv fn Effects.razed(mut e: Effects, at: math.Vec3, kind: flight.combat.SiteKind) {
+    let ship = site_ship(kind)
+    let high = at.add(v3(0.0, if ship { 9.0 } else { 2.5 }, 0.0))
+    match kind {
+        .FuelTank => {
+            // Burning fuel climbs and rolls over into a mushroom.
+            e.explode(high, v3(0.0, 9.0, 0.0), 4.2)
+            for i in 0..46u64 {
+                let out = e.scatter()
+                let up = i.to_f32() / 46.0
+                let life = e.between(1.6, 3.4)
+                e.add(Puff { look: .Fire, pos: high.add(out.scale(5.0)), vel: v3(out.x * 13.0, 9.0 + 34.0 * up, out.z * 13.0), alpha: 0.95, life, size: 3.5, grown: 13.0, drag: 0.9, lift: 3.0 })
+            }
+            for i in 0..14u64 {
+                let out = e.scatter()
+                let up = i.to_f32() / 14.0
+                e.add(Puff { pos: high.add(out.scale(6.0)), vel: v3(out.x * 5.0 + BREEZE.x, 6.0 + 24.0 * up, out.z * 5.0 + BREEZE.z), color: SOOT, alpha: 0.75, age: -1.0, life: 22.0, size: 7.0, grown: 24.0, drag: 0.3, lift: 0.4 })
+            }
+        }
+        _ => e.explode(high, v3(0.0, 6.0, 0.0), if ship { 4.0 } else if kind == .Bunker || kind == .RadarPost { 2.6 } else { 1.8 })
+    }
+    e.debris(high, v3(0.0, 12.0, 0.0), if ship { 16 } else { 9 }, 34.0)
+    if !ship { e.dirt(at, 8, 1.4) }
+}
+
+/// Fire and smoke from a destroyed target, and muzzle flashes from a live one.
+priv fn Effects.site(mut e: Effects, s: flight.combat.Site, dt: f32) {
+    if s.health > 0.0 {
+        if s.firing {
+            let way = site_way(s)
+            let tip = site_muzzle(s)
+            let flick = e.between(0.5, 1.0)
+            e.shine(tip.add(way.scale(1.2)), way.scale(1.5 * flick), 0.45, v3(14.0, 6.5, 1.8))
+            e.shine(tip, math.Vec3 {}, 3.0 * flick, v3(3.0, 1.1, 0.25))
+            if e.rand() < 12.0 * dt { e.add(Puff { pos: tip, vel: way.scale(6.0), color: math.Vec3.splat(0.5), alpha: 0.25, life: 2.0, size: 0.6, grown: 3.0 }) }
+        }
+        return
+    }
+    let ship = site_ship(s.kind)
+    let lasts: f32 = if ship { SITE_SINKS } else { 90.0 }
+    if s.dead_for >= lasts { return }
+    let left = 1.0 - s.dead_for / lasts
+    let size: f32 = if s.kind == .FuelTank { 2.4 } else if ship { 2.6 } else { 1.1 }
+    let long: f32 = if ship { 22.0 } else { 1.5 * size }
+    let along = site_nose(s).scale(long * (2.0 * e.rand() - 1.0))
+    let base = s.pos.add(along).add(v3(0.0, if ship { 8.0 * left } else { 1.0 }, 0.0))
+    if e.rand() < 3.2 * dt {
+        let out = e.scatter()
+        e.add(Puff { pos: base.add(v3(0.0, 1.5, 0.0)), vel: v3(BREEZE.x + out.x, 7.0, BREEZE.z + out.z), color: SOOT, alpha: 0.35 + 0.4 * left, life: 16.0, size: 1.8 * size, grown: 10.0 * size, drag: 0.1 })
+    }
+    if e.rand() < 13.0 * dt * left {
+        e.add(Puff { look: .Fire, pos: base, vel: v3(0.5, 5.0, 0.3), alpha: 0.9, life: 1.0, size: 1.3 * size, grown: 0.9 * size, drag: 0.3, lift: 2.0 })
+    }
+    e.shine(s.pos.add(v3(0.0, 2.5, 0.0)), math.Vec3 {}, 3.6 * size * e.between(0.75, 1.0) * left, v3(0.7, 0.22, 0.04))
+}
+
 priv fn Effects.notice(mut e: Effects, b: flight.combat.Battle) {
     for i in 0..b.events.len() {
         match b.events[i] {
@@ -245,6 +334,31 @@ priv fn Effects.notice(mut e: Effects, b: flight.combat.Battle) {
                 e.crash(at, water, std.f32.clamp(size, 0.6, 2.2))
                 // Nothing burns under water.
                 if known && water { e.burning[who.to_u64()] = WRECK_BURNS }
+            }
+            .Blast { at, weapon, water, .. } => {
+                if weapon == .Bomb { e.bomb_blast(at, water) } else {
+                    if water { e.crash(at, true, 0.45) } else {
+                        e.explode(at.add(v3(0.0, 0.8, 0.0)), v3(0.0, 4.0, 0.0), 0.42)
+                        e.dirt(at, 5, 0.4)
+                    }
+                }
+            }
+            .SiteHit { at, .. } => {
+                e.add(Puff { look: .Glow, pos: at, color: v3(9.0, 5.0, 1.8), alpha: 1.0, life: 0.09, size: 0.9, grown: 1.5 })
+                e.sparks(at, 5, 24.0, 0.5)
+                e.add(Puff { pos: at, vel: v3(0.0, 2.0, 0.0), color: math.Vec3.splat(0.3), alpha: 0.4, life: 1.4, size: 0.5, grown: 2.4 })
+            }
+            .Razed { at, site, .. } => {
+                let kind = if site.to_u64() < b.sites.len() { b.sites[site.to_u64()].kind } else { flight.combat.SiteKind.Truck }
+                e.razed(at, kind)
+            }
+            .Flak { at } => {
+                e.add(Puff { look: .Glow, pos: at, color: v3(12.0, 6.0, 2.0), alpha: 1.0, life: 0.09, size: 2.0, grown: 4.0 })
+                for _ in 0..4u64 {
+                    let out = e.scatter()
+                    let life = e.between(4.0, 7.0)
+                    e.add(Puff { pos: at.add(out.scale(1.2)), vel: out.scale(7.0), color: math.Vec3.splat(0.045), alpha: 0.75, life, size: 1.5, grown: 5.0, drag: 2.5 })
+                }
             }
         }
     }
@@ -338,6 +452,21 @@ pub fn Effects.update(mut e: Effects, b: flight.combat.Battle, dt: f32) {
             e.follow(key, tail, 14.0, Puff { alpha: 0.14, life: 2.5, size: 0.2, grown: 0.9, vel: BREEZE })
         }
     }
+    for i in 0..b.sites.len() { e.site(b.sites[i], dt) }
+    for i in 0..b.stores.len() {
+        let r = b.stores[i]
+        if r.weapon != .Rocket { continue }
+        let ahead = r.vel.normalize_or_zero()
+        let tail = r.pos.sub(ahead.scale(0.8))
+        let key = 0x1_0000_0000u64 + r.serial.to_u64()
+        if r.burning {
+            e.follow(key, tail, 8.0, Puff { color: math.Vec3.splat(0.75), alpha: 0.6, life: 5.0, size: 0.3, grown: 2.2, lift: 0.05, vel: BREEZE })
+            let flick = e.between(0.8, 1.15)
+            e.shine(tail.sub(ahead.scale(0.6)), ahead.scale(0.9 * flick), 0.22, v3(16.0, 7.0, 2.0))
+        } else {
+            e.follow(key, tail, 14.0, Puff { alpha: 0.12, life: 1.5, size: 0.12, grown: 0.6, vel: BREEZE })
+        }
+    }
     for i in 0..b.decoys.len() {
         let d = b.decoys[i]
         let dim = 1.0 - std.f32.smoothstep(3.0, 5.0, d.age)
@@ -355,7 +484,12 @@ pub fn Effects.update(mut e: Effects, b: flight.combat.Battle, dt: f32) {
     for i in 0..b.bullets.len() {
         let r = b.bullets[i]
         if r.tracer {
-            let red = r.owner.to_u64() < b.fighters.len() && b.fighters[r.owner.to_u64()].team == .Red
+            let red = if flight.combat.is_site(r.owner) {
+                let k = (r.owner - flight.combat.SITE_IDS).to_u64()
+                k < b.sites.len() && b.sites[k].team == .Red
+            } else {
+                r.owner.to_u64() < b.fighters.len() && b.fighters[r.owner.to_u64()].team == .Red
+            }
             let color = if red { v3(0.5, 5.0, 0.7) } else { v3(7.0, 1.1, 0.12) }
             let half = r.vel.scale(0.5 * std.f32.min(r.age, 0.022))
             e.shine(r.pos.sub(half), half, 0.13, color)

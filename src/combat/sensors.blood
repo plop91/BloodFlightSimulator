@@ -37,7 +37,7 @@ priv fn envelope(shooter: Fighter, t: Fighter, weapon: Weapon) -> (f32, f32) {
     // Metres per second at which the two are flying together.
     let closing = shooter.state.vel.sub(t.state.vel).dot(line)
     match weapon {
-        .Gun => (0.0, gun_range(shooter.loadout))
+        .Gun | .Bomb | .Rocket => (0.0, gun_range(shooter.loadout))
         .Heat => (350.0, std.f32.min(heat_range(shooter.state.pos, t), std.f32.clamp(3800.0 + 7.0 * closing, 900.0, 7000.0)))
         .Radar => (1000.0, std.f32.clamp(5200.0 + 17.0 * closing, 1800.0, 14000.0))
     }
@@ -118,7 +118,7 @@ priv fn track(mut b: Battle, w: flight.world.World, i: u64, next: bool, was: Wea
     let steady = t.status is .Flying && match weapon {
         // The seeker wakes within 27 degrees of the nose and then follows to 45.
         .Heat => held && f.heat > 0 && off > (if lock.locked { 0.707f32 } else { 0.89 }) && d < heat_range(f.state.pos, t)
-        .Radar | .Gun => held && off > (if lock.locked { STOPS } else { 0.64 })
+        .Radar | .Gun | .Bomb | .Rocket => held && off > (if lock.locked { STOPS } else { 0.64 })
     }
     let rate: f32 = if !steady { -1.5 } else if weapon is .Radar { 0.55 } else { 1.25 }
     lock.progress = flight.clamp01(lock.progress + rate * dt)
@@ -134,6 +134,10 @@ priv fn warn(mut b: Battle) {
         let painted = false
         for f in b.fighters {
             if f.lock.locked && f.lock.target.to_u64() == i && f.order.weapon is .Radar { painted = true }
+        }
+        for k in 0..b.sites.len() {
+            let radar = b.sites[k].kind is .Launcher || b.sites[k].kind is .Warship
+            if radar && b.sites[k].target.to_u64() == i && b.sites[k].track > 0.4 { painted = true }
         }
         let threats: u32 = 0
         let nearest: f32 = 0.0

@@ -1,0 +1,149 @@
+/// Bombs and unguided rockets: release, flight, and predicting where they land.
+namespace flight.combat
+
+/// Drag per metre at sea level.
+priv const BOMB_DRAG: f32 = 0.000025
+priv const ROCKET_DRAG: f32 = 0.0002
+/// Seconds of rocket motor, and its push in m/s^2.
+priv const ROCKET_BURN: f32 = 1.1
+priv const ROCKET_BOOST: f32 = 520.0
+/// Standard deviation of a rocket's direction, radians.
+priv const ROCKET_SPREAD: f32 = 0.004
+priv const MAX_STORES: u64 = 256
+/// Seconds after which a store that met nothing is forgotten.
+priv const STORE_LIFE: f32 = 60.0
+/// Nothing on the map is higher than this.
+priv const PEAK: f32 = 2300.0
+
+/// Velocity of a store leaving `f`, before any scatter.
+priv fn store_start(f: Fighter, weapon: Weapon) -> math.Vec3 {
+    let push = if weapon is .Bomb { math.Vec3 { x: 0.0, y: -2.0, z: 0.0 } } else { math.Vec3 { x: 0.0, y: 0.0, z: -30.0 } }
+    f.state.vel.add(f.state.rot.mul_vec3(push))
+}
+
+/// Drops a bomb or fires a pair of rockets. Neither needs a lock.
+priv fn release_store(mut b: Battle, i: u64, weapon: Weapon) {
+    let f = b.fighters[i]
+    if f.data.on_ground { return }
+    let bomb = weapon is .Bomb
+    let left = if bomb { f.bombs } else { f.rockets }
+    for k in 0..std.num.min(left, if bomb { 1u32 } else { 2 }) {
+        if b.stores.len() >= MAX_STORES { return }
+        let side: f32 = if (left - k) % 2 == 0 { 1.0 } else { -1.0 }
+        let at = f.state.pos.add(f.state.rot.mul_vec3(math.Vec3 { x: side * (if bomb { 0.2f32 } else { 0.28 }) * f.spec.span, y: -0.6, z: 0.0 }))
+        let vel = store_start(f, weapon)
+        if !bomb {
+            let v = vel.length() * ROCKET_SPREAD
+            vel = vel.add(f.state.rot.mul_vec3(math.Vec3 { x: v * bell(mut b.seed), y: v * bell(mut b.seed), z: 0.0 }))
+        }
+        if bomb { b.fighters[i].bombs -= 1 } else { b.fighters[i].rockets -= 1 }
+        b.stores.push(Store { serial: b.next_serial, weapon, owner: f.id, pos: at, vel, burning: !bomb })
+        b.next_serial += 1
+        b.events.push(.Launched { at, by: f.id, weapon })
+    }
+}
+
+priv fn store_push(s: Store, v: math.Vec3, high: f32, boost: f32) -> math.Vec3 {
+    let speed = std.f32.max(v.length(), 1.0)
+    let drag = (if s.weapon is .Bomb { BOMB_DRAG } else { ROCKET_DRAG }) * thin(high) * speed
+    // Fins keep the motor pointing along the flight path.
+    let a = v.scale(boost / speed - drag)
+    a.y -= flight.sim.GRAVITY
+    a
+}
+
+/// One midpoint step, so that long and short steps agree on where it lands.
+priv fn store_fly(mut s: Store, h: f32) {
+    let lit = std.f32.clamp(ROCKET_BURN - s.age, 0.0, h) / h
+    let boost = if s.weapon is .Rocket { ROCKET_BOOST * lit } else { 0.0 }
+    let half = s.vel.add(store_push(s, s.vel, s.pos.y, boost).scale(0.5 * h))
+    let next = s.vel.add(store_push(s, half, s.pos.y, boost).scale(h))
+    s.pos = s.pos.add(half.scale(h))
+    s.vel = next
+    s.age += h
+    s.burning = s.weapon is .Rocket && s.age < ROCKET_BURN
+}
+
+/// Where the path `p`..`q`, which ends under the surface, passes through it: a fraction of the path.
+priv fn surface_cut(w: flight.world.World, p: math.Vec3, q: math.Vec3) -> f32 {
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    for _ in 0..10u32 {
+        let t = 0.5 * (lo + hi)
+        let m = p.lerp(q, t)
+        if m.y > w.ground(m.x, m.z) { lo = t } else { hi = t }
+    }
+    hi
+}
+
+priv fn step_stores(mut b: Battle, w: flight.world.World, dt: f32) {
+    let i: u64 = 0
+    while i < b.stores.len() {
+        let s = b.stores[i]
+        let from = s.pos
+        store_fly(mut s, dt)
+        let ends: f32 = 2.0
+        let floor: f32 = -1000.0
+        if s.pos.y < PEAK {
+            floor = w.ground(s.pos.x, s.pos.z)
+            if s.pos.y < floor { ends = surface_cut(w, from, s.pos) }
+            if std.f32.min(from.y, s.pos.y) < floor + 60.0 {
+                let (hit, at) = site_struck(b, from, s.pos)
+                if hit < b.sites.len() { ends = std.f32.min(ends, at) }
+            }
+        }
+        if s.weapon is .Rocket && s.age > 0.15 {
+            let (_, at, _) = fighter_struck(b, s.owner, from, s.pos, dt)
+            ends = std.f32.min(ends, at)
+        }
+        if ends <= 1.0 {
+            let at = from.lerp(s.pos, ends)
+            blast(mut b, at, s.weapon, s.owner, w.is_water(at.x, at.z) && at.y < 1.0)
+        }
+        if ends <= 1.0 || s.age > STORE_LIFE {
+            let last = b.stores.len() - 1
+            b.stores[i] = b.stores[last]
+            b.stores.truncate(last)
+        } else {
+            b.stores[i] = s
+            i += 1
+        }
+    }
+}
+
+/// Where a bomb, rocket or gun round released now would strike the surface, and after how many
+/// seconds; `.None` when that is out of useful reach.
+pub fn impact_point(f: Fighter, w: flight.world.World, weapon: Weapon) -> Option<(math.Vec3, f32)> {
+    match weapon {
+        .Bomb | .Rocket => {
+            let bomb = weapon is .Bomb
+            let s = Store { weapon, pos: f.state.pos.add(f.state.rot.mul_vec3(math.Vec3 { x: 0.0, y: -0.6, z: 0.0 })), vel: store_start(f, weapon) }
+            let (h, life): (f32, f32) = if bomb { (0.1, 40.0) } else { (0.05, 9.0) }
+            while s.age < life {
+                let from = s.pos
+                store_fly(mut s, h)
+                if s.pos.y < PEAK && s.pos.y < w.ground(s.pos.x, s.pos.z) {
+                    let t = surface_cut(w, from, s.pos)
+                    return .Some((from.lerp(s.pos, t), s.age - h * (1.0 - t)))
+                }
+            }
+            .None
+        }
+        .Gun => {
+            let l = f.loadout
+            if l.muzzle_speed <= 0.0 { return .None }
+            let muzzle = math.Vec3 { x: if l.fire_rate < 60.0 { 0.0 } else { l.muzzle.x }, y: l.muzzle.y, z: l.muzzle.z }
+            let r = Round { pos: f.state.pos.add(f.state.rot.mul_vec3(muzzle)), vel: f.state.vel.add(ahead(f.state).scale(l.muzzle_speed)) }
+            while r.age < ROUND_LIFE {
+                let from = r.pos
+                coast(mut r, 0.0166667)
+                if r.pos.y < PEAK && r.pos.y < w.ground(r.pos.x, r.pos.z) {
+                    let t = surface_cut(w, from, r.pos)
+                    return .Some((from.lerp(r.pos, t), r.age - 0.0166667 * (1.0 - t)))
+                }
+            }
+            .None
+        }
+        .Heat | .Radar => .None
+    }
+}

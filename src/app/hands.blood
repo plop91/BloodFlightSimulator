@@ -152,7 +152,7 @@ pub fn Input.triggers(i: Input) -> Triggers {
         launch: i.hit(KEY_SPACE) || i.hit(KEY_ENTER) || i.hit(KEY_MMB) || i.pad.hit(PAD_B)
         flare: i.hit('Z') || i.pad.hit(PAD_X)
         next_target: i.hit(KEY_TAB) || i.pad.hit(PAD_LEFT)
-        pick: if i.hit('1') { .Some(.Gun) } else if i.hit('2') { .Some(.Heat) } else if i.hit('3') { .Some(.Radar) } else { .None }
+        pick: if i.hit('1') { .Some(.Gun) } else if i.hit('2') { .Some(.Heat) } else if i.hit('3') { .Some(.Radar) } else if i.hit('4') { .Some(.Bomb) } else if i.hit('5') { .Some(.Rocket) } else { .None }
         cycle: i.pad.hit(PAD_RIGHT)
         gaze: i.down['Y'] || i.pad.held(PAD_Y)
     }

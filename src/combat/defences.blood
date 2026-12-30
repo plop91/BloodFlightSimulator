@@ -1,0 +1,168 @@
+/// Anti-aircraft guns and missile launchers: watching the sky, tracking and shooting.
+namespace flight.combat
+
+/// What separates a rookie crew from an ace one.
+@derive(Copy)
+priv struct Crew {
+    /// Gun reach in metres, and how fast the crew settles on a target, per second.
+    gun_reach: f32
+    settle: f32
+    /// Slowly wandering aim error and shot scatter, radians, and share of the time spent firing.
+    wander: f32
+    scatter: f32
+    duty: f32
+    /// As `Loadout.round_damage`.
+    punch: f32
+    /// Share of the target's turn the gun allows for.
+    turn: f32
+    /// Radar reach in metres, lock speed per second, and seconds between launches.
+    radar_reach: f32
+    lock: f32
+    pause: f32
+}
+
+priv fn crew(s: Skill) -> Crew {
+    match s {
+        .Rookie => Crew { gun_reach: 1500.0, settle: 0.35, wander: 0.020, scatter: 0.008, duty: 0.3, punch: 0.05, turn: 0.0, radar_reach: 6000.0, lock: 0.09, pause: 26.0 }
+        .Veteran => Crew { gun_reach: 1800.0, settle: 0.45, wander: 0.016, scatter: 0.007, duty: 0.35, punch: 0.055, turn: 0.1, radar_reach: 6500.0, lock: 0.11, pause: 24.0 }
+        .Ace => Crew { gun_reach: 2200.0, settle: 0.7, wander: 0.009, scatter: 0.005, duty: 0.45, punch: 0.075, turn: 0.25, radar_reach: 7500.0, lock: 0.16, pause: 16.0 }
+    }
+}
+
+priv const SHELL_SPEED: f32 = 1100.0
+priv const SHELL_RATE: f32 = 16.0
+/// Shells destroy themselves after this long.
+priv const SHELL_LIFE: f32 = 3.4
+/// Aircraft lower than this hide in the ground echo; a track once held lasts a little lower.
+priv const RADAR_FLOOR: f32 = 100.0
+/// A radar post helps launchers this near.
+priv const POST_REACH: f32 = 8000.0
+/// Looks around per second.
+priv const LOOKS: f32 = 5.0
+
+/// Seconds a shell needs to cover `d` metres at height `high`.
+priv fn shell_time(d: f32, high: f32) -> f32 {
+    let k = DRAG * thin(high)
+    (std.f32.exp(k * d) - 1.0) / (k * SHELL_SPEED)
+}
+
+/// Unit direction to shoot from `from` so that a shell meets `t`.
+priv fn shell_aim(from: math.Vec3, t: Fighter, turn: f32) -> math.Vec3 {
+    let p = t.state.pos
+    let bend = pull(t).scale(0.5 * turn)
+    for _ in 0..4u32 {
+        let time = std.f32.min(shell_time(p.distance(from), 0.5 * (p.y + from.y)), SHELL_LIFE)
+        p = t.state.pos.add(t.state.vel.scale(time)).add(bend.scale(time * time))
+        p.y += 0.45 * flight.sim.GRAVITY * time * time
+    }
+    p.sub(from).normalize_or_zero()
+}
+
+/// Whether a live radar post of this team stands near `p`.
+priv fn has_post(b: Battle, team: Team, p: math.Vec3) -> bool {
+    for i in 0..b.sites.len() {
+        if b.sites[i].kind is .RadarPost && b.sites[i].health > 0.0 && b.sites[i].team == team && b.sites[i].pos.distance(p) < POST_REACH { return true }
+    }
+    false
+}
+
+priv fn site_eye(s: Site) -> math.Vec3 { math.Vec3 { x: s.pos.x, y: s.pos.y + (if afloat(s.kind) { 12.0f32 } else { 4.0 }), z: s.pos.z } }
+
+/// The nearest enemy this site can see and reach.
+priv fn site_pick(b: Battle, w: flight.world.World, s: Site, gun: f32, radar: f32) -> u32 {
+    let best = NOBODY
+    let nearest = std.f32.max(gun, radar)
+    let eye = site_eye(s)
+    for i in 0..b.fighters.len() {
+        if b.fighters[i].team == s.team || !(b.fighters[i].status is .Flying) { continue }
+        let d = b.fighters[i].state.pos.distance(eye)
+        // Holding on to the current target beats a slightly nearer one.
+        let id = i.to_u32()
+        let cost = if id == s.target { 0.8 * d } else { d }
+        if cost >= nearest || b.fighters[i].data.on_ground { continue }
+        let floor = if id == s.target { 0.75 * RADAR_FLOOR } else { RADAR_FLOOR }
+        // A fighter made this very step has no height reading yet.
+        let agl = b.fighters[i].state.pos.y - w.ground(b.fighters[i].state.pos.x, b.fighters[i].state.pos.z)
+        if !(d < gun || (d < radar && agl > floor)) || !sees(w, eye, b.fighters[i].state.pos) { continue }
+        nearest = cost
+        best = id
+    }
+    best
+}
+
+/// Everything the air defences do in one step.
+priv fn step_defences(mut b: Battle, w: flight.world.World, dt: f32) {
+    for i in 0..b.sites.len() {
+        let kind = b.sites[i].kind
+        let guns = kind is .AntiAir || kind is .Warship
+        let rails = kind is .Launcher || kind is .Warship
+        if !(guns || rails) || b.sites[i].health <= 0.0 { continue }
+        let s = b.sites[i]
+        let c = crew(s.skill)
+        s.firing = false
+        s.wait = std.f32.max(s.wait - dt, 0.0)
+
+        // Look around a few times a second, not all sites at once.
+        let slot = b.time * LOOKS + i.to_f32() * 0.37
+        if slot.floor() != (slot - dt * LOOKS).floor() {
+            let post = rails && has_post(b, s.team, s.pos)
+            let found = site_pick(b, w, s, if guns { c.gun_reach } else { 0.0 }, if rails { c.radar_reach * (if post { 1.4f32 } else { 1.0 }) } else { 0.0 })
+            if found != s.target && s.target != NOBODY && found != NOBODY { s.track = 0.0 }
+            // Warships settle their guns long before a radar would lock, so the launcher waits for it.
+            if guns && rails && s.target == NOBODY && found != NOBODY { s.wait = std.f32.max(s.wait, 1.0 / c.lock) }
+            s.target = found
+            // Track is only ever gained here, in steps, so that the post is looked up once.
+            let speed = if guns { c.settle } else { c.lock * (if post { 1.8f32 } else { 1.0 }) }
+            s.track = flight.clamp01(s.track + (if found == NOBODY { -0.6 } else { speed }) / LOOKS)
+        }
+        if s.target == NOBODY || s.target.to_u64() >= b.fighters.len() || !(b.fighters[s.target.to_u64()].status is .Flying) {
+            s.target = NOBODY
+            b.sites[i] = s
+            continue
+        }
+
+        let t = b.fighters[s.target.to_u64()]
+        let eye = site_eye(s)
+        let d = t.state.pos.distance(eye)
+        let want = shell_aim(eye, t, c.turn)
+        let off = std.f32.acos(std.f32.clamp(want.dot(s.aim), -1.0, 1.0))
+        let swing = 1.4 * dt
+        s.aim = if off <= swing { want } else { s.aim.lerp(want, swing / off).normalize_or_zero() }
+        if s.aim.length_sq() < 0.5 { s.aim = want }
+
+        let beat = std.f32.fract((b.time + i.to_f32() * 0.71) / 2.4)
+        if guns && s.track >= 1.0 && d < c.gun_reach && off < 0.05 + swing && beat < c.duty {
+            s.firing = true
+            fire_shells(mut b, i, s, eye, c, dt)
+        }
+        if rails && s.track >= 1.0 && s.missiles > 0 && s.wait <= 0.0 && d > 1000.0 && t.data.agl > 0.75 * RADAR_FLOOR && b.missiles.len() < MAX_MISSILES {
+            s.missiles -= 1
+            s.wait = c.pause
+            let way = t.state.pos.sub(eye).normalize_or_zero().add(math.Vec3 { x: 0.0, y: 0.7, z: 0.0 }).normalize_or_zero()
+            let from = eye.add(way.scale(4.0))
+            b.missiles.push(Missile { serial: b.next_serial, weapon: .Radar, owner: SITE_IDS + i.to_u32(), target: s.target, pos: from, vel: way.scale(60.0) })
+            b.next_serial += 1
+            b.events.push(.Launched { at: from, by: SITE_IDS + i.to_u32(), weapon: .Radar })
+        }
+        b.sites[i] = s
+    }
+}
+
+priv fn fire_shells(mut b: Battle, i: u64, s: Site, eye: math.Vec3, c: Crew, dt: f32) {
+    let rate = if s.kind is .Warship { 1.6 * SHELL_RATE } else { SHELL_RATE }
+    let from = ((b.time - dt) * rate).floor()
+    let count = std.f32.max((b.time * rate).floor() - from, 0.0).to_u32()
+    // The crew's aim drifts about the right point, each site its own way.
+    let phase = b.time + i.to_f32() * 11.3
+    let up = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    let side = s.aim.cross(up).try_normalize() ?? math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    let lift = side.cross(s.aim)
+    for n in 0..count {
+        if b.bullets.len() >= MAX_ROUNDS { return }
+        let x = c.wander * std.f32.sin(1.1 * phase) + c.scatter * bell(mut b.seed)
+        let y = c.wander * std.f32.sin(1.7 * phase + 1.0) + c.scatter * bell(mut b.seed)
+        let way = s.aim.add(side.scale(x)).add(lift.scale(y)).normalize_or_zero()
+        let shot = from.to_u64() + n.to_u64()
+        b.bullets.push(Round { pos: eye.add(way.scale(3.0)), vel: way.scale(SHELL_SPEED), owner: SITE_IDS + i.to_u32(), damage: c.punch, tracer: shot % 2 == 0 })
+    }
+}

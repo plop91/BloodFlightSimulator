@@ -55,3 +55,17 @@ flight.render  Effects: update(mut e, b: Battle, dt), then drawn by Scene with e
 flight         Mission: waves, scoring and the message feed; owns the Battle during a mission
 flight.platform.Sound   gains gun fire, seeker tone, missile warning; Synth gains launch and explosion
 ```
+
+### Surface targets
+
+`Battle.sites` holds trucks, bunkers, ships and air defences; `Battle.stores` holds bombs and rockets in
+the air. `combat/types.blood` defines both. Shooter ids from `SITE_IDS` up are sites, so check `is_site(id)`
+before using an `owner` or `by` as a fighter index.
+
+```text
+flight.combat  site(kind, team, pos, heading) -> Site          // loaded and healthy
+               impact_point(f: Fighter, w: World, weapon) -> Option<(math.Vec3, f32)>   // point, seconds
+               Battle.step also drives, defends, bombs and destroys sites
+flight.render  Frame.sites, Frame.stores                       // drawn by Scene
+               CombatView.sites, .impact, .waypoint            // drawn by combat_hud
+```

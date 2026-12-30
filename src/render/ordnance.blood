@@ -106,6 +106,20 @@ pub fn mounts(body: flight.Mesh, span: f32) -> Vec<math.Vec3> {
     out
 }
 
+/// Bomb centres in pairs under the belly, for aircraft whose wings are full of missiles.
+priv fn belly_racks(body: flight.Mesh, long: f32) -> Vec<math.Vec3> {
+    let low: f32 = 1.0e6
+    for v in body.vertices {
+        if v.pos.x.abs() < 0.9 && v.pos.z.abs() < 0.12 * long { low = std.f32.min(low, v.pos.y) }
+    }
+    let out: Vec<math.Vec3> = []
+    if low > 1.0e5 { return out }
+    for z in [-0.08f32, 0.09] {
+        for side in SIDES { out.push(v3(side * 0.42, low - 0.2, z * long)) }
+    }
+    out
+}
+
 /// A light copy of a whole aircraft for drawing far away: vertices snap to a grid of `cell`
 /// metres, and triangles that collapse are dropped. Skips wheels, flames and blurred propellers.
 priv fn far_mesh(m: Model, cell: f32) -> flight.Mesh {

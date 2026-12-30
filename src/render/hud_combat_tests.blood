@@ -33,7 +33,7 @@ priv fn combat_sample(weapon: flight.combat.Weapon) -> CombatView {
 
 test "combat displays stay finite at any size and in any state" {
     for size in [(1920.0f32, 1080.0f32), (1600.0, 900.0), (3440.0, 1440.0), (640.0, 900.0), (0.0, 0.0)] {
-        for weapon in [flight.combat.Weapon.Gun, flight.combat.Weapon.Heat, flight.combat.Weapon.Radar] {
+        for weapon in [flight.combat.Weapon.Gun, flight.combat.Weapon.Heat, flight.combat.Weapon.Radar, flight.combat.Weapon.Bomb, flight.combat.Weapon.Rocket] {
             for status in [flight.combat.Status.Flying, flight.combat.Status.Falling, flight.combat.Status.Wreck] {
                 let v = combat_sample(weapon)
                 v.player.status = status
@@ -116,4 +116,108 @@ test "the menu fits with seven rows" {
     c.begin(1600.0, 900.0)
     menu(mut c, sample_menu(7))
     for p in c.verts { assert p.y > -0.01 && p.y < 900.01 }
+}
+
+priv fn strike_sample(weapon: flight.combat.Weapon) -> CombatView {
+    let v = combat_sample(weapon)
+    v.contacts = []
+    v.player.loadout.bombs = 8
+    v.player.loadout.rockets = 28
+    v.player.bombs = 6
+    v.player.rockets = 20
+    v.sites = [
+        SiteContact { site: 0, name: "Fuel depot", kind: .FuelTank, pos: v3(0.0, 0.0, -2500.0), distance: 2915.0, objective: true, is_target: true },
+        SiteContact { site: 1, name: "AA gun", kind: .AntiAir, pos: v3(120.0, 0.0, -2600.0), distance: 3004.0, hostile: true },
+        SiteContact { site: 2, name: "Truck", kind: .Truck, friendly: true, pos: v3(-900.0, 0.0, -2500.0), distance: 3050.0 },
+    ]
+    v.impact = .Some((v3(300.0, 0.0, -2500.0), 14.0))
+    v.waypoint = .Some(v3(0.0, 0.0, -2500.0))
+    v.waypoint_name = "TARGET"
+    v
+}
+
+test "ground cues follow the point of impact" {
+    let v = strike_sample(.Bomb)
+    v.sites[1].friendly = true
+    assert weapon_cue(v) == ""
+    v.impact = .Some((v3(30.0, 0.0, -2500.0), 14.0))
+    assert weapon_cue(v) == "DROP"
+    // Rockets have to land closer, and never count a friendly.
+    v.weapon = .Rocket
+    assert weapon_cue(v) == ""
+    v.impact = .Some((v3(-900.0, 0.0, -2500.0), 3.0))
+    assert weapon_cue(v) == ""
+    v.impact = .Some((v3(12.0, 0.0, -2500.0), 3.0))
+    assert weapon_cue(v) == "FIRE"
+    v.weapon = .Gun
+    assert weapon_cue(v) == "FIRE"
+    // An aircraft in gun range takes the sight back.
+    v.contacts = [Contact { id: 1, pos: v3(0.0, 1500.0, -600.0), distance: 600.0, is_target: true }]
+    assert weapon_cue(v) == "IN RANGE"
+    v.contacts[0].distance = 2000.0
+    assert weapon_cue(v) == "FIRE"
+    v.weapon = .Bomb
+    v.impact = .None
+    assert weapon_cue(v) == "DIVE"
+    v.player.data.pitch = -0.4
+    assert weapon_cue(v) == "TOO FAR"
+    v.player.bombs = 0
+    assert weapon_cue(v) == "NO BOMBS"
+}
+
+test "a missile is a SAM only when nothing else could have fired it" {
+    let v = strike_sample(.Bomb)
+    assert sam_only(v)
+    v.contacts = [Contact { status: .Falling }]
+    assert !sam_only(v)
+    v.contacts[0].status = .Wreck
+    assert sam_only(v)
+    v.sites = []
+    assert !sam_only(v)
+}
+
+test "strike displays stay finite, wherever the targets are" {
+    for size in [(1920.0f32, 1080.0f32), (1280.0, 720.0), (0.0, 0.0)] {
+        for weapon in [flight.combat.Weapon.Gun, flight.combat.Weapon.Bomb, flight.combat.Weapon.Rocket] {
+            for p in [v3(0.0, 1500.0, 0.0), v3(0.0, 0.0, 3000.0), v3(0.0, 0.0, -2500.0), v3(0.0, -100000.0, 0.0)] {
+                let v = strike_sample(weapon)
+                v.impact = .Some((p, 1.0))
+                v.waypoint = .Some(p)
+                for i in 0..3u64 { v.sites[i].pos = p }
+                let c = Canvas.new(Font {})
+                c.begin(size.0, size.1)
+                combat_hud(mut c, v)
+                results(mut c, ResultsView { razed: 9 })
+                help(mut c)
+                assert finite(c)
+            }
+        }
+    }
+}
+
+test "panels grow for bombs only, and thirty sites stay cheap" {
+    let v = combat_sample(.Gun)
+    let plain = Canvas.new(Font {})
+    plain.begin(1280.0, 720.0)
+    weapons_panel(mut plain, v)
+    let top: f32 = 720.0
+    for p in plain.verts { top = std.f32.min(top, p.y) }
+    assert (top - (720.0 - 212.0 * plain.scale)).abs() < 1.0
+    let c = Canvas.new(Font {})
+    c.begin(1280.0, 720.0)
+    weapons_panel(mut c, strike_sample(.Bomb))
+    let high: f32 = 720.0
+    for p in c.verts { high = std.f32.min(high, p.y) }
+    // Still below the altitude tape and its captions.
+    assert high < top - 40.0 && high > 360.0 + 205.0 * c.scale
+    // Many targets in one spot draw as one marker.
+    let crowd = strike_sample(.Bomb)
+    let one = Canvas.new(Font {})
+    one.begin(1280.0, 720.0)
+    site_markers(mut one, crowd)
+    for i in 0..30u32 { crowd.sites.push(SiteContact { site: 10 + i, name: "Truck", pos: v3(1.0, 0.0, -2500.0), distance: 2915.0 }) }
+    let many = Canvas.new(Font {})
+    many.begin(1280.0, 720.0)
+    site_markers(mut many, crowd)
+    assert many.verts.len() == one.verts.len()
 }

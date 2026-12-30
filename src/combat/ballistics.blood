@@ -144,37 +144,48 @@ priv fn strike(s: flight.AircraftSpec, p: math.Vec3, q: math.Vec3) -> (Zone, f32
 /// Heavier aircraft soak up more gunfire.
 priv fn frailty(s: flight.AircraftSpec) -> f32 { std.f32.min(std.f32.sqrt(1050.0 / s.mass), 1.0) }
 
+/// The first aircraft the path `from`..`to` meets during a step of `dt`, other than the shooter: its
+/// id, how far along the path (above 1 for none), and where.
+priv fn fighter_struck(b: Battle, owner: u32, from: math.Vec3, to: math.Vec3, dt: f32) -> (u32, f32, Zone) {
+    let best: f32 = 2.0
+    let who = NOBODY
+    let zone = Zone.Miss
+    // Air defences hold their fire around friends.
+    let careful = is_site(owner)
+    for t in 0..b.fighters.len() {
+        // Nearly every pair is far apart; look no further than the position for those.
+        let rough = b.fighters[t].state.pos.distance_sq(to)
+        if rough > 14400.0 { continue }
+        let f = b.fighters[t]
+        if f.id == owner || f.status is .Wreck || (careful && fights_for(b, owner, f.team)) { continue }
+        // Work in the target's frame, where it holds still during the step.
+        let a = from.sub(f.state.pos.sub(f.state.vel.scale(dt)))
+        let c = to.sub(f.state.pos)
+        let near = 0.5 * std.f32.max(f.spec.span, f.spec.length) + 1.0
+        let d = c.sub(a)
+        let at = flight.clamp01(-a.dot(d) / std.f32.max(d.length_sq(), 0.0001))
+        if a.add(d.scale(at)).length_sq() > near * near { continue }
+        let back = f.state.rot.conjugate()
+        let (z, s) = strike(f.spec, back.mul_vec3(a), back.mul_vec3(c))
+        if s < best {
+            best = s
+            who = f.id
+            zone = z
+        }
+    }
+    (who, best, zone)
+}
+
 priv fn step_bullets(mut b: Battle, w: flight.world.World, dt: f32) {
     let i: u64 = 0
     while i < b.bullets.len() {
         let r = b.bullets[i]
         let from = r.pos
         coast(mut r, dt)
-        let gone = r.age > ROUND_LIFE
-        let best: f32 = 2.0
-        let who = NOBODY
-        let zone = Zone.Miss
-        for t in 0..b.fighters.len() {
-            // Nearly every pair is far apart; look no further than the position for those.
-            let rough = b.fighters[t].state.pos.distance_sq(r.pos)
-            if rough > 14400.0 { continue }
-            let f = b.fighters[t]
-            if f.id == r.owner || f.status is .Wreck { continue }
-            // Work in the target's frame, where it holds still during the step.
-            let a = from.sub(f.state.pos.sub(f.state.vel.scale(dt)))
-            let c = r.pos.sub(f.state.pos)
-            let near = 0.5 * std.f32.max(f.spec.span, f.spec.length) + 1.0
-            let d = c.sub(a)
-            let at = flight.clamp01(-a.dot(d) / std.f32.max(d.length_sq(), 0.0001))
-            if a.add(d.scale(at)).length_sq() > near * near { continue }
-            let back = f.state.rot.conjugate()
-            let (z, s) = strike(f.spec, back.mul_vec3(a), back.mul_vec3(c))
-            if s < best {
-                best = s
-                who = f.id
-                zone = z
-            }
-        }
+        let shell = is_site(r.owner)
+        let gone = r.age > (if shell { SHELL_LIFE } else { ROUND_LIFE })
+        if gone && shell && r.tracer { b.events.push(.Flak { at: r.pos }) }
+        let (who, best, zone) = fighter_struck(b, r.owner, from, r.pos, dt)
         if who != NOBODY {
             gone = true
             let f = b.fighters[who.to_u64()]
@@ -189,9 +200,20 @@ priv fn step_bullets(mut b: Battle, w: flight.world.World, dt: f32) {
             }
         } else if r.pos.y < 2300.0 {
             let floor = w.ground(r.pos.x, r.pos.z)
-            if r.pos.y < floor {
+            let (hit, along) = if b.sites.len() > 0 && std.f32.min(from.y, r.pos.y) < floor + 40.0 { site_struck(b, from, r.pos) } else { (b.sites.len(), 2.0f32) }
+            if hit < b.sites.len() && !fights_for(b, r.owner, b.sites[hit].team) {
                 gone = true
-                b.events.push(.Impact { at: math.Vec3 { x: r.pos.x, y: floor, z: r.pos.z }, water: w.is_water(r.pos.x, r.pos.z) })
+                let at = from.lerp(r.pos, along)
+                let kind = b.sites[hit].kind
+                // Rounds only ricochet off concrete.
+                if kind is .Bunker { b.events.push(.Impact { at, water: false }) } else {
+                    let harm = r.damage * (0.75 + 0.5 * chance(mut b.seed)) / site_build(kind).rounds
+                    hurt_site(mut b, hit, r.owner, harm, at)
+                }
+            } else if r.pos.y < floor {
+                gone = true
+                let at = from.lerp(r.pos, surface_cut(w, from, r.pos))
+                b.events.push(.Impact { at, water: w.is_water(at.x, at.z) })
             }
         }
         if gone {

@@ -9,6 +9,8 @@ pub enum MissionKind {
     Practice
     /// Three waves of armed opponents.
     Dogfight
+    /// Three defended target areas, on land and at sea, with fighters about.
+    Strike
 }
 
 @derive(Copy, Eq)
@@ -17,7 +19,7 @@ pub enum Verdict { Pending, Won, Lost }
 pub struct Mission {
     pub kind: MissionKind = .Free
     pub skill: flight.combat.Skill = .Rookie
-    /// Opponents in the first wave.
+    /// Opponents in the first wave; for a strike, fighters on patrol at each target.
     pub enemies: u64 = 1
     pub battle: flight.combat.Battle = flight.combat.Battle {}
     pub wave: u64 = 0
@@ -28,6 +30,16 @@ pub struct Mission {
     pub feed: Vec<flight.render.FeedLine> = []
     /// Seconds since a player round last struck, for the hit marker.
     pub since_hit: f32 = 99.0
+    /// The current target area, during a strike.
+    pub area: str = ""
+    pub center: math.Vec3 = math.Vec3 {}
+    /// Surface targets the player has destroyed, and the points for them.
+    pub razed: u32 = 0
+    priv points: u32 = 0
+    /// Seconds spent parked on a runway for rearming.
+    priv parked: f32 = 0.0
+    /// Seconds the AI pilot has been out of bombs and rockets.
+    priv dry: f32 = 0.0
     priv orders: Vec<flight.combat.Order> = []
     priv think: f32 = 0.0
     /// Seconds until the next wave appears.
@@ -43,11 +55,29 @@ priv const THINK_HZ: f32 = 30.0
 /// Nobody attacks a player lower than this before the first wave, metres above the ground.
 priv const SAFE_AGL: f32 = 120.0
 
+/// Seconds parked on a runway to be repaired and rearmed.
+priv const REARM_WAIT: f32 = 30.0
+priv const TURNAROUND: f32 = 3.0
+
 pub fn Mission.new(kind: MissionKind, skill: flight.combat.Skill, enemies: u64, player: AircraftKind, state: AircraftState) -> Mission {
     let m = Mission { kind, skill, enemies }
-    if !(kind is .Free) { m.battle.fighters.push(flight.combat.fighter(0, .Blue, player, state)) }
+    if !(kind is .Free) { m.battle.fighters.push(m.outfit(flight.combat.fighter(0, .Blue, player, state))) }
     m.battle.seed = 0x5EED + enemies * 7919
     m
+}
+
+/// Leaves bombs and rockets at home when there is nothing on the ground to hit.
+priv fn Mission.outfit(m: Mission, f: flight.combat.Fighter) -> flight.combat.Fighter {
+    if m.kind is .Strike { return f }
+    let l = flight.combat.Loadout { bombs: 0, rockets: 0, ..f.loadout }
+    flight.combat.Fighter { bombs: 0, rockets: 0, loadout: l, ..f }
+}
+
+/// Repairs and rearms the player on the spot.
+priv fn Mission.renew(mut m: Mission) {
+    let me = m.player()
+    let fresh = m.outfit(flight.combat.fighter(0, .Blue, me.kind, me.state))
+    m.battle.fighters[0] = flight.combat.Fighter { data: me.data, kills: me.kills, order: me.order, ..fresh }
 }
 
 /// The player's aircraft. Free flights have no battle, and so no player in it.
@@ -62,28 +92,43 @@ pub fn Mission.enemies_left(m: Mission) -> u64 {
     n
 }
 
+/// What stands between the player and the next wave: objectives in a strike, aircraft otherwise.
+pub fn Mission.left(m: Mission) -> u64 {
+    if !(m.kind is .Strike) { return m.enemies_left() }
+    let n: u64 = 0
+    for s in m.battle.sites {
+        if s.objective && s.health > 0.0 { n += 1 }
+    }
+    n
+}
+
 pub fn Mission.waves(m: Mission) -> u64 { if m.kind is .Free { 0 } else { WAVES } }
 
 pub fn Mission.name_of(m: Mission, id: u32) -> str {
+    if flight.combat.is_site(id) {
+        let i = (id - flight.combat.SITE_IDS).to_u64()
+        return if i < m.battle.sites.len() { site_name(m.battle.sites[i].kind) } else { "Ground fire" }
+    }
     if id == 0 { "You" } else if m.kind is .Practice { "Drone $id" } else { "Bandit $id" }
 }
 
 /// Waves finished so far.
 pub fn Mission.cleared(m: Mission) -> u64 {
-    if m.verdict is .Won { WAVES } else if m.wave == 0 { 0 } else if m.enemies_left() == 0 { m.wave } else { m.wave - 1 }
+    if m.verdict is .Won { WAVES } else if m.wave == 0 { 0 } else if m.left() == 0 { m.wave } else { m.wave - 1 }
 }
 
 /// Points: drones are worth less than bandits, and better bandits more.
 pub fn Mission.score(m: Mission) -> u32 {
-    let each: u32 = if m.kind is .Practice { 50 } else { match m.skill { .Rookie => 100, .Veteran => 200, .Ace => 300 } }
-    m.player().kills * each
+    let bonus: u32 = if m.kind is .Practice { 1 } else { match m.skill { .Rookie => 2, .Veteran => 4, .Ace => 6 } }
+    (m.player().kills * 50 + m.points) * bonus
 }
 
 /// Such as "Wave 2 of 3, 3 left".
 pub fn Mission.summary(m: Mission) -> str {
     if m.kind is .Free { return "" }
     if m.wave == 0 { return if m.player().data.agl > SAFE_AGL { "Get ready" } else { "Take off and climb" } }
-    let left = m.enemies_left()
+    let left = m.left()
+    if m.kind is .Strike { return if left == 0 { "${m.area} destroyed" } else { "Target ${m.wave} of $WAVES: ${m.area}, $left left" } }
     if left == 0 { "Wave ${m.wave} of $WAVES cleared" } else { "Wave ${m.wave} of $WAVES, $left left" }
 }
 
@@ -104,18 +149,20 @@ priv fn Mission.opponent(m: Mission, i: u64) -> AircraftKind {
 
 /// Brings on the next wave ahead of the player, rearming and repairing them first.
 priv fn Mission.spawn_wave(mut m: Mission, w: flight.world.World) {
+    if m.wave > 0 { m.renew() }
     let me = m.player()
-    if m.wave > 0 {
-        let fresh = flight.combat.fighter(0, .Blue, me.kind, me.state)
-        m.battle.fighters[0] = flight.combat.Fighter { data: me.data, kills: me.kills, order: me.order, ..fresh }
-        me = m.player()
-    }
     m.battle.fighters.truncate(1)
-    // Shots in the air name their shooter by index, and the list just shrank.
+    // Shots in the air name their shooter by index, and the lists are about to change.
     m.battle.missiles.clear()
     m.battle.bullets.clear()
+    m.battle.stores.clear()
+    m.battle.sites.clear()
     m.battle.fighters[0].lock = flight.combat.Lock {}
     m.wave += 1
+    if m.kind is .Strike {
+        m.spawn_strike(w)
+        return
+    }
     let count = std.num.min(m.enemies + (m.wave - 1) / 2, 6)
     let jet = me.kind is .Fighter
     let away: f32 = if m.kind is .Practice { 2500.0 } else if jet { 9000.0 } else { 3500.0 }
@@ -133,21 +180,48 @@ priv fn Mission.spawn_wave(mut m: Mission, w: flight.world.World) {
         // Drones cruise across the nose; bandits come head-on.
         let heading = if m.kind is .Practice { bearing + 0.5 } else { bearing + std.f32.PI }
         let state = flight.sim.spawn_air(spec, pos, wrap_angle(heading), spec.v_cruise * 0.9)
-        let foe = flight.combat.fighter((i + 1).to_u32(), .Red, kind, state)
-        // Missiles decide most fights, and the player has to win three in a row, so opponents
-        // bring few, and more in later waves. All but the aces also load weaker ammunition.
-        let late: u32 = if m.wave < WAVES { 0 } else { 1 }
-        let (heat, radar, punch): (u32, u32, f32) = match m.skill {
-            .Rookie => (if jet { late } else { 0 }, 0, 0.5)
-            .Veteran => (if jet { 1 } else { late }, late, 0.7)
-            .Ace => (2, m.wave.to_u32(), 1.0)
-        }
-        foe.heat = std.num.min(foe.heat, heat)
-        foe.radar = std.num.min(foe.radar, radar)
-        foe.loadout.round_damage *= punch
-        m.battle.fighters.push(foe)
+        m.spawn_foe(kind, state)
     }
     m.say(if m.kind is .Practice { "Targets ahead: $count" } else { "Wave ${m.wave} of $WAVES: $count hostile" }, .Neutral)
+}
+
+/// Sets out the next target area and the fighters over it.
+priv fn Mission.spawn_strike(mut m: Mission, w: flight.world.World) {
+    let me = m.player()
+    let jet = me.kind is .Fighter
+    let area = target_area(w, m.wave, m.skill, me.state.pos, me.data.heading, jet)
+    m.area = area.name.clone()
+    m.center = area.center
+    m.battle.sites = area.sites
+    for i in 0..std.num.min(m.enemies, 4) {
+        let kind = m.opponent(i)
+        let spec = flight.sim.spec(kind)
+        let pos = m.center.add(heading_dir(i.to_f32() * 2.1).scale(1800.0))
+        pos.y = std.f32.max(w.ground(pos.x, pos.z), 0.0) + 1300.0 + i.to_f32() * 150.0
+        m.spawn_foe(kind, flight.sim.spawn_air(spec, pos, wrap_angle(i.to_f32() * 2.1 + 1.6), spec.v_cruise * 0.9))
+    }
+    m.say("Next target: ${m.area}", .Neutral)
+}
+
+/// Adds an opponent, armed to suit the skill and the wave.
+priv fn Mission.spawn_foe(mut m: Mission, kind: AircraftKind, state: AircraftState) {
+    let jet = m.player().kind is .Fighter
+    let foe = m.outfit(flight.combat.fighter(m.battle.fighters.len().to_u32(), .Red, kind, state))
+    // Missiles decide most fights, and the player has to win three in a row, so opponents
+    // bring few, and more in later waves. All but the aces also load weaker ammunition.
+    let late: u32 = if m.wave < WAVES { 0 } else { 1 }
+    let (heat, radar, punch): (u32, u32, f32) = match m.skill {
+        .Rookie => (if jet { late } else { 0 }, 0, 0.5)
+        .Veteran => (if jet { 1 } else { late }, late, 0.7)
+        .Ace => (2, m.wave.to_u32(), 1.0)
+    }
+    foe.heat = std.num.min(foe.heat, heat)
+    foe.radar = std.num.min(foe.radar, radar)
+    foe.loadout.round_damage *= punch
+    // Fighters over a target defend it; they carry nothing for the ground.
+    foe.bombs = 0
+    foe.rockets = 0
+    m.battle.fighters.push(foe)
 }
 
 priv fn Mission.falling(m: Mission) -> bool {
@@ -164,7 +238,7 @@ pub fn Mission.step(mut m: Mission, w: flight.world.World, wind: Wind, player: f
     for l in mut m.feed { l.age += dt }
     m.feed.retain { l => l.age < FEED_AGE }
 
-    if !(m.kind is .Free) && m.verdict is .Pending && m.enemies_left() == 0 {
+    if !(m.kind is .Free) && m.verdict is .Pending && m.left() == 0 {
         if m.wave >= WAVES {
             // Let the last wreck and any missile in the air settle first.
             m.pause -= dt
@@ -177,6 +251,19 @@ pub fn Mission.step(mut m: Mission, w: flight.world.World, wind: Wind, player: f
                 m.pause = 5.0
             }
         }
+    }
+
+    // A stop on any runway puts everything right again.
+    let d = m.player().data
+    if !(m.kind is .Free) && m.wave > 0 && d.on_ground && d.ground_speed < 3.0 && home(w, m.player().state.pos) {
+        let was = m.parked
+        m.parked += dt
+        if was < TURNAROUND && m.parked >= TURNAROUND {
+            m.renew()
+            m.say("Repaired and rearmed", .Good)
+        }
+    } else {
+        m.parked = 0.0
     }
 
     m.think -= dt
@@ -202,8 +289,36 @@ pub fn Mission.step(mut m: Mission, w: flight.world.World, wind: Wind, player: f
     m.report()
 }
 
+/// The built-in pilot cannot land, so when it has nothing left for the target it is rearmed after
+/// `REARM_WAIT` seconds away from it. Call once per step while it flies the player's aircraft.
+pub fn Mission.supply_ai(mut m: Mission, dt: f32) {
+    let f = m.player()
+    if !(m.kind is .Strike) || m.wave == 0 || f.bombs + f.rockets > 0 || !(f.status is .Flying) {
+        m.dry = 0.0
+        return
+    }
+    m.dry += dt
+    if m.dry > REARM_WAIT {
+        m.renew()
+        m.say("Rearmed", .Neutral)
+    }
+}
+
+/// Whether `p` is on an airfield.
+priv fn home(w: flight.world.World, p: math.Vec3) -> bool {
+    for a in w.airports {
+        if a.pos.distance(p) < 0.5 * a.length + 200.0 { return true }
+    }
+    false
+}
+
 /// Turns battle events into feed lines and statistics.
 priv fn Mission.report(mut m: Mission) {
+    // Blast damage says nothing about gunnery.
+    let blasts = false
+    for e in m.battle.events {
+        if e is .Blast { .. } { blasts = true }
+    }
     for i in 0..m.battle.events.len() {
         match m.battle.events[i] {
             .Hit { by, .. } => if by == 0 {
@@ -217,8 +332,19 @@ priv fn Mission.report(mut m: Mission) {
                 let victim = m.name_of(who)
                 if by == flight.combat.NOBODY || by == who { m.say("$victim went down", if who == 0 { .Bad } else { .Neutral }) } else {
                     let killer = m.name_of(by)
-                    m.say("$killer shot down ${if who == 0 { "you" } else { victim }}", if who == 0 { .Bad } else if by == 0 { .Good } else { .Neutral })
+                    m.say(if who == 0 { "$killer shot you down" } else { "$killer shot down $victim" }, if who == 0 { .Bad } else if by == 0 { .Good } else { .Neutral })
                 }
+            }
+            .SiteHit { by, .. } => if by == 0 {
+                if !blasts { m.hits += 1 }
+                m.since_hit = 0.0
+            }
+            .Razed { site, by, .. } => if by == 0 {
+                let kind = m.battle.sites[site.to_u64()].kind
+                m.razed += 1
+                m.points += site_worth(kind)
+                m.since_hit = 0.0
+                m.say("${site_name(kind)} destroyed", .Good)
             }
             _ => {}
         }

@@ -25,8 +25,8 @@ priv const USAGE: str = """
 
       --demo             start with the AI pilot flying
       --aircraft 0..4    trainer, aerobat, commuter, airliner, fighter (default)
-      --mission 0..2     free flight, target practice, dogfight (default)
-      --enemies 1..4     opponents in the first wave
+      --mission 0..3     free flight, target practice, dogfight (default), strike
+      --enemies 1..4     opponents in the first wave; a strike has one fewer on patrol
       --skill 0..2       rookie, veteran, ace
       --start 0..4       airport, or 4 to start in the air (default)
       --time 0..4        dawn, morning, midday, sunset, night
@@ -55,7 +55,7 @@ priv fn parse(args: Vec<str>) -> Options fails { std.Malformed, std.Overflow } {
         i += 1
         match flag {
             "--aircraft" => o.aircraft = std.num.min(std.num.parse_u64(value)?, 4)
-            "--mission" => o.mission = std.num.min(std.num.parse_u64(value)?, 2)
+            "--mission" => o.mission = std.num.min(std.num.parse_u64(value)?, 3)
             "--enemies" => o.enemies = std.num.clamp(std.num.parse_u64(value)?, 1, 4)
             "--skill" => o.skill = std.num.min(std.num.parse_u64(value)?, 2)
             "--start" => o.start = std.num.min(std.num.parse_u64(value)?, 4)
@@ -176,7 +176,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
             draw(gpu, scene, mut canvas, mut g, mut effects, font, window.width, window.height, input.pad.connected, seat, radius, dt)
             if o.shot is .Some(path) && elapsed >= o.at {
                 std.sys.Fs.write(path, flight.gpu.bmp(window.width, window.height, gpu.read_pixels(window.width, window.height)))?
-                std.sys.Stdio.eprintln("t=$elapsed speed=${g.data.airspeed} alt=${g.data.altitude} gates=${g.course.passed} wave=${g.mission.wave} kills=${me.kills} health=${me.health} shots=${g.mission.shots} hits=${g.mission.hits} puffs=${effects.count()} gl=${gpu.error()}")
+                std.sys.Stdio.eprintln("t=$elapsed speed=${g.data.airspeed} alt=${g.data.altitude} gates=${g.course.passed} wave=${g.mission.wave} kills=${me.kills} health=${me.health} razed=${g.mission.razed} left=${g.mission.left()} shots=${g.mission.shots} hits=${g.mission.hits} puffs=${effects.count()} gl=${gpu.error()}")
                 break
             }
         }
@@ -202,6 +202,8 @@ priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.r
         air: flight.render.Atmosphere.at(g.hour(), g.cloud())
         time: g.time, width, height, state: g.state
         aircraft: aircraft(g), missiles: g.mission.battle.missiles.clone()
+        sites: g.mission.battle.sites.clone(), stores: g.mission.battle.stores.clone()
+        site_normals: slopes(g)
     }
     let none: Vec<math.Vec3> = []
     let combat = g.in_combat()
@@ -222,6 +224,15 @@ priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.r
     }
     if g.help { flight.render.help(mut c) }
     scene.draw_ui(gpu, width, height, c.verts, font.texture, false)
+}
+
+/// The lie of the land under each surface target.
+priv fn slopes(g: Game) -> Vec<math.Vec3> {
+    let list: Vec<math.Vec3> = []
+    for s in g.mission.battle.sites {
+        list.push(if g.world.is_water(s.pos.x, s.pos.z) { math.Vec3.new(0.0, 1.0, 0.0) } else { g.world.normal(s.pos.x, s.pos.z) })
+    }
+    list
 }
 
 /// Every aircraft in the picture. The menu and free flight have just the player's.
@@ -250,7 +261,19 @@ priv fn battle_sounds(mut synth: flight.platform.Synth, g: Game) {
     for e in g.mission.battle.events {
         match e {
             .Hit { who, .. } => if who == 0 { synth.hit() }
-            .Launched { by, .. } => if by == 0 { synth.launch() }
+            .Launched { by, weapon, .. } => if by == 0 {
+                match weapon {
+                    .Bomb => synth.drop()
+                    .Rocket => synth.rocket()
+                    _ => synth.launch()
+                }
+            }
+            .Blast { at, weapon, .. } => {
+                let d = at.distance(g.state.pos)
+                if weapon is .Bomb { synth.blast(d) } else { synth.explosion(d) }
+            }
+            .Razed { at, .. } => synth.blast(at.distance(g.state.pos))
+            .Flak { at } => synth.flak(at.distance(g.state.pos))
             .Burst { at, .. } => synth.explosion(at.distance(g.state.pos))
             .Downed { at, who, .. } => if who != 0 { synth.explosion(at.distance(g.state.pos)) }
             .Crashed { at, who, .. } => if who != 0 { synth.explosion(at.distance(g.state.pos)) }

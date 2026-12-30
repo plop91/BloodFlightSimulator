@@ -1,0 +1,177 @@
+/// Whole raids flown by the scripted pilots against sites on the real map, without a window.
+namespace flight.combat
+
+@derive(Copy)
+priv struct RaidEnd {
+    /// Objectives still standing, and seconds flown.
+    left: u32 = 0
+    time: f32 = 0.0
+    lost: bool = false
+    /// Lost without an enemy's help.
+    unaided: bool = false
+    /// Missiles launched by sites.
+    sams: u32 = 0
+}
+
+/// Dry, fairly level ground near a seeded place.
+priv fn raid_place(w: flight.world.World, seed: u64) -> math.Vec3 {
+    let k = seed * 37
+    for _ in 0..500u64 {
+        k += 1
+        let x = (k * 7919 % 997).to_f32() * 24.0 - 12000.0
+        let z = (k * 6271 % 991).to_f32() * 24.0 - 12000.0
+        let y = w.ground(x, z)
+        if y < 3.0 || w.is_water(x + 200.0, z + 200.0) { continue }
+        if (w.ground(x + 250.0, z) - y).abs() < 25.0 && (w.ground(x - 250.0, z) - y).abs() < 25.0 && (w.ground(x, z + 250.0) - y).abs() < 25.0 {
+            return math.Vec3.new(x, y, z)
+        }
+    }
+    math.Vec3 {}
+}
+
+priv fn raid_put(mut b: Battle, w: flight.world.World, team: Team, c: math.Vec3, x: f32, z: f32, kind: SiteKind) {
+    let s = site(kind, team, math.Vec3.new(c.x + x, w.ground(c.x + x, c.z + z), c.z + z), 0.7)
+    s.objective = !site_shoots(kind)
+    s.skill = .Rookie
+    b.sites.push(s)
+}
+
+/// One aircraft against three parked trucks, and with `more` a bunker and a fuel tank; `guarded`
+/// adds two guns and a launcher.
+priv fn raid_fly(w: flight.world.World, kind: flight.AircraftKind, team: Team, skill: Skill, seed: u64, limit: f32, more: bool, guarded: bool) -> RaidEnd {
+    let b = Battle { seed: seed * 7919 + 13 }
+    let c = raid_place(w, seed)
+    let spec = flight.sim.spec(kind)
+    let turn = (seed * 137 % 360).to_f32() * 0.01745
+    let at = c.add(flight.heading_dir(turn).scale(-40.0 * spec.v_cruise))
+    at.y = std.f32.max(c.y + 700.0, w.ground(at.x, at.z) + 500.0)
+    b.fighters.push(fighter(0, team, kind, flight.sim.spawn_air(spec, at, turn, spec.v_cruise)))
+    let foe = if team is .Blue { Team.Red } else { Team.Blue }
+    for i in 0..3u64 { raid_put(mut b, w, foe, c, i.to_f32() * 40.0, 0.0, .Truck) }
+    if more {
+        raid_put(mut b, w, foe, c, -160.0, 120.0, .Bunker)
+        raid_put(mut b, w, foe, c, 100.0, -170.0, .FuelTank)
+    }
+    if guarded {
+        raid_put(mut b, w, foe, c, 200.0, 200.0, .AntiAir)
+        raid_put(mut b, w, foe, c, -250.0, -150.0, .AntiAir)
+        raid_put(mut b, w, foe, c, 350.0, -300.0, .Launcher)
+    }
+    let out = RaidEnd {}
+    let order: [Order; 1] = [Order {}]
+    let frame: u64 = 0
+    while b.time < limit {
+        if frame % 2 == 0 { order[0] = scripted(b, 0, w, skill) } else {
+            order[0].launch = false
+            order[0].flare = false
+            order[0].next_target = false
+        }
+        b.step(w, flight.Wind {}, order, 1.0 / 60.0)
+        frame += 1
+        for e in b.events {
+            match e {
+                .Downed { by, .. } => {
+                    out.lost = true
+                    if by == NOBODY { out.unaided = true }
+                }
+                .Launched { by, .. } => { if is_site(by) { out.sams += 1 } }
+                _ => {}
+            }
+        }
+        out.left = 0
+        for s in b.sites { if s.objective && s.health > 0.0 { out.left += 1 } }
+        assert b.fighters[0].state.pos.is_finite()
+        if out.left == 0 || out.lost { break }
+    }
+    out.time = b.time
+    out
+}
+
+test "an ace jet clears trucks, a bunker and a fuel tank in a few minutes" {
+    let w = flight.world.World.generate()
+    let total: f32 = 0.0
+    for seed in 1..=6u64 {
+        let r = raid_fly(w, .Fighter, .Blue, .Ace, seed, 400.0, true, false)
+        assert r.left == 0 && !r.lost
+        total += r.time
+    }
+    assert total / 6.0 < 210.0
+}
+
+test "propeller pilots of either side destroy trucks" {
+    let w = flight.world.World.generate()
+    let cleared: u32 = 0
+    for seed in 1..=4u64 {
+        let r = raid_fly(w, .Trainer, .Red, .Veteran, seed, 300.0, false, false)
+        let q = raid_fly(w, .Aerobat, .Blue, .Veteran, seed, 300.0, false, false)
+        assert !r.lost && !q.lost
+        if r.left == 0 { cleared += 1 }
+        if q.left == 0 { cleared += 1 }
+    }
+    assert cleared >= 6
+}
+
+test "nobody flies into the ground while attacking" {
+    let w = flight.world.World.generate()
+    let kinds: [flight.AircraftKind; 3] = [.Fighter, .Aerobat, .Trainer]
+    let skills: [Skill; 3] = [.Rookie, .Veteran, .Ace]
+    for i in 0..18u64 {
+        let r = raid_fly(w, kinds[i % 3], .Blue, skills[i / 3 % 3], 20 + i, 150.0, true, i % 2 == 0)
+        assert !r.unaided
+    }
+}
+
+test "a jet survives a raid on a rookie missile battery" {
+    let w = flight.world.World.generate()
+    let home: u32 = 0
+    let sams: u32 = 0
+    for seed in 1..=6u64 {
+        let r = raid_fly(w, .Fighter, .Blue, .Ace, seed, 180.0, true, true)
+        if !r.lost { home += 1 }
+        sams += r.sams
+    }
+    assert sams > 0
+    assert home >= 5
+}
+
+test "sites that are friendly or gone change nothing for a pilot" {
+    let w = flight.world.World.generate()
+    let b = Battle { seed: 5 }
+    let s = flight.sim.spec(.Fighter)
+    for i in 0..2u32 {
+        let st = flight.sim.spawn_air(s, math.Vec3.new(i.to_f32() * 3000.0, 2500.0, 0.0), 1.57 + i.to_f32() * 3.14, s.v_cruise)
+        b.fighters.push(fighter(i, if i == 0 { .Blue } else { .Red }, .Fighter, st))
+    }
+    let c = Battle { seed: b.seed, fighters: b.fighters.clone() }
+    raid_put(mut c, w, .Blue, math.Vec3 {}, 500.0, 0.0, .Truck)
+    raid_put(mut c, w, .Red, math.Vec3 {}, 900.0, 0.0, .Launcher)
+    c.sites[1].health = 0.0
+    let p = scripted(b, 0, w, .Ace)
+    let q = scripted(c, 0, w, .Ace)
+    assert p.controls.pitch == q.controls.pitch && p.controls.roll == q.controls.roll && p.controls.throttle == q.controls.throttle
+    assert p.weapon == q.weapon && p.gun == q.gun && p.launch == q.launch && p.flare == q.flare
+}
+
+test "a pilot with nothing left keeps away from the defences" {
+    let w = flight.world.World.generate()
+    let b = Battle { seed: 9 }
+    let s = flight.sim.spec(.Fighter)
+    let c = raid_place(w, 2)
+    let f = fighter(0, .Blue, .Fighter, flight.sim.spawn_air(s, c.add(math.Vec3.new(7000.0, 1500.0, 0.0)), 4.71, s.v_cruise))
+    f.bombs = 0
+    f.rockets = 0
+    f.rounds = 0
+    f.heat = 0
+    f.radar = 0
+    b.fighters.push(f)
+    raid_put(mut b, w, .Red, c, 0.0, 0.0, .AntiAir)
+    let near: f32 = 1.0e9
+    let order: [Order; 1] = [Order {}]
+    for _ in 0..3600u32 {
+        order[0] = scripted(b, 0, w, .Veteran)
+        b.step(w, flight.Wind {}, order, 1.0 / 60.0)
+        near = std.f32.min(near, b.fighters[0].state.pos.distance(b.sites[0].pos))
+    }
+    assert b.fighters[0].status is .Flying
+    assert near > 3000.0
+}

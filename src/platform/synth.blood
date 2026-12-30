@@ -68,7 +68,11 @@ pub struct Synth {
     priv air: f32 = 0.0
     priv clank: f32 = 0.0
     priv clank_phase: f32 = 0.0
-    priv blasts: [Blast; 6] = [Blast {}; 6]
+    priv thunk: f32 = 0.0
+    priv thunk_phase: f32 = 0.0
+    priv fizz: f32 = 0.0
+    priv fizz_air: f32 = 0.0
+    priv blasts: [Blast; 8] = [Blast {}; 8]
     priv next_blast: u64 = 0
 }
 
@@ -81,6 +85,10 @@ priv struct Blast {
     /// Low-pass share per sample; far blasts lose their crack.
     bright: f32 = 0.1
     low: f32 = 0.0
+    /// Share of the strength kept per sample, and how much deep thump rides under the noise.
+    fade: f32 = 0.99993
+    deep: f32 = 0.0
+    phase: f32 = 0.0
 }
 
 /// Wheels meeting the runway; `strength` 0..1.
@@ -94,11 +102,32 @@ pub fn Synth.launch(mut s: Synth) { s.whoosh = 1.0 }
 /// A blast `distance` metres away: fainter, duller and later with range.
 pub fn Synth.explosion(mut s: Synth, distance: f32) {
     let d = std.f32.clamp(distance, 0.0, 20000.0)
-    let strength = 1.3 / (1.0 + d / 220.0)
-    if strength < 0.02 { return }
+    s.set_off(d, Blast { strength: 1.3 / (1.0 + d / 220.0), bright: 0.02 + 0.3 / (1.0 + d / 120.0) })
+}
+
+/// A bomb: heavier and longer than `explosion`, and heard from further away.
+pub fn Synth.blast(mut s: Synth, distance: f32) {
+    let d = std.f32.clamp(distance, 0.0, 20000.0)
+    s.set_off(d, Blast { strength: 1.9 / (1.0 + d / 700.0), bright: 0.012 + 0.16 / (1.0 + d / 200.0), fade: 0.99996, deep: 0.8 })
+}
+
+/// An anti-aircraft shell: a short dry thud.
+pub fn Synth.flak(mut s: Synth, distance: f32) {
+    let d = std.f32.clamp(distance, 0.0, 20000.0)
+    s.set_off(d, Blast { strength: 0.9 / (1.0 + d / 150.0), bright: 0.03 + 0.2 / (1.0 + d / 150.0), fade: 0.9997, deep: 0.35 })
+}
+
+/// A bomb leaving its rack.
+pub fn Synth.drop(mut s: Synth) { s.thunk = 1.0 }
+
+/// Rockets leaving the pod.
+pub fn Synth.rocket(mut s: Synth) { s.fizz = 1.0 }
+
+priv fn Synth.set_off(mut s: Synth, d: f32, b: Blast) {
+    if b.strength < 0.02 { return }
     // Real sound takes 3 s per km; a third of that still reads as distance without confusing.
     let wait = (std.f32.min(d / 1000.0, 2.5) * RATE).to_u32()
-    s.blasts[s.next_blast] = Blast { wait, strength, bright: 0.02 + 0.3 / (1.0 + d / 120.0) }
+    s.blasts[s.next_blast] = Blast { wait, ..b }
     s.next_blast = (s.next_blast + 1) % s.blasts.len()
 }
 
@@ -240,6 +269,17 @@ priv fn Synth.weapons(mut s: Synth, n: f32, want_gun: f32, seeker: f32, want_see
         s.clank *= 0.9994
     }
 
+    if s.thunk > 0.001 {
+        turn(mut s.thunk_phase, 70.0 + 60.0 * s.thunk)
+        out += ((s.thunk_phase * TAU).sin() * 0.9 + n * 0.5 * s.thunk) * s.thunk * 0.7
+        s.thunk *= 0.9992
+    }
+    if s.fizz > 0.001 {
+        s.fizz_air += (n - s.fizz_air) * (0.15 + 0.45 * s.fizz)
+        out += s.fizz_air * 1.1 * s.fizz
+        s.fizz *= 0.9999
+    }
+
     for i in 0..s.blasts.len() {
         let b = s.blasts[i]
         if b.strength > 0.002 {
@@ -248,7 +288,11 @@ priv fn Synth.weapons(mut s: Synth, n: f32, want_gun: f32, seeker: f32, want_see
             } else {
                 b.low += (n - b.low) * b.bright
                 out += b.low * b.strength * (1.4 + 0.12 / b.bright)
-                b.strength *= 0.99993
+                if b.deep > 0.0 {
+                    turn(mut b.phase, 26.0 + 34.0 * flight.clamp01(b.strength))
+                    out += (b.phase * TAU).sin() * b.deep * b.strength
+                }
+                b.strength *= b.fade
             }
             s.blasts[i] = b
         }

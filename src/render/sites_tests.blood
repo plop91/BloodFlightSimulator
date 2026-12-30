@@ -1,0 +1,55 @@
+namespace flight.render
+
+test "site models are well-formed and stand on the surface" {
+    for kind in SITE_KINDS {
+        let m = site_model(kind)
+        check_mesh(m.base, 40)
+        if m.head.indices.len() > 0 { check_mesh(m.head, 12) }
+        let low: f32 = 100.0
+        let wide: f32 = 0.0
+        for v in m.base.vertices {
+            low = std.f32.min(low, v.pos.y)
+            wide = std.f32.max(wide, std.f32.hypot(v.pos.x, v.pos.z))
+        }
+        // Nothing floats, and hits are judged by a radius that matches what is seen.
+        assert low < 0.3
+        let r = flight.combat.site_radius(kind)
+        assert wide > 0.6 * r && wide < 1.5 * r
+        assert m.base.vertices.len() < 20000
+    }
+    for m in [bomb_mesh(), rocket_mesh(), pod_mesh()] { check_mesh(m, 40) }
+}
+
+test "vehicles follow the slope and heads follow the aim" {
+    let up = v3(0.3, 1.0, 0.1).normalize_or_zero()
+    let s = flight.combat.Site { kind: .AntiAir, pos: v3(10.0, 20.0, 30.0), heading: 0.7, aim: v3(0.5, 0.6, -0.4) }
+    let m = site_transform(s, up)
+    assert m.transform_vector3(Y_AXIS).distance(up) < 0.001
+    assert m.transform_vector3(v3(0.0, 0.0, -1.0)).dot(flight.heading_dir(0.7)) > 0.9
+    let way = s.aim.normalize_or_zero()
+    assert site_head_transform(s, m, 0.0).transform_vector3(v3(0.0, 0.0, -1.0)).dot(way) > 0.999
+    assert site_muzzle(s).distance(s.pos) < 8.0
+    // Any aim is safe, straight up and nonsense included.
+    for aim in [Y_AXIS, Y_AXIS.neg(), math.Vec3 {}] {
+        let head = site_head_transform(flight.combat.Site { aim, ..s }, m, 0.0).transform_vector3(X_AXIS)
+        assert head.is_finite() && (head.length() - 1.0).abs() < 0.01
+    }
+}
+
+test "a dead ship lists and goes under" {
+    let s = flight.combat.Site { kind: .Warship, health: 0.0 }
+    let deck = v3(0.0, 27.0, -10.0)
+    assert site_transform(s, Y_AXIS).transform_point3(deck).y > 25.0
+    assert site_transform(flight.combat.Site { dead_for: 20.0, ..s }, Y_AXIS).transform_point3(deck).y > 5.0
+    let gone = site_transform(flight.combat.Site { dead_for: SITE_SINKS, ..s }, Y_AXIS)
+    for v in site_model(.Warship).base.vertices { assert gone.transform_point3(v.pos).y < 1.0 }
+}
+
+test "shadows land on the slope they are cast on" {
+    let n = v3(-0.2, 1.0, 0.15).normalize_or_zero()
+    let at = v3(100.0, 50.0, -70.0)
+    let m = site_shadow_matrix(v3(0.5, 0.6, 0.3), n, at)
+    for p in [v3(103.0, 58.0, -72.0), v3(97.0, 51.0, -66.0)] {
+        assert m.transform_point3(p).sub(at).dot(n).abs() < 0.01
+    }
+}

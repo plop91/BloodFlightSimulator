@@ -44,3 +44,27 @@ test "blasts arrive late and faint from afar" {
     far.explosion(1.0e9)
     assert peak(mut far, quiet) > 8000
 }
+
+test "bombs, rockets and flak are heard, and stop" {
+    let quiet = Sound { level: -1.0, volume: 1.0 }
+    let s = Synth {}
+    let _ = peak(mut s, quiet)
+    s.drop()
+    assert peak(mut s, quiet) > 6000
+    s.rocket()
+    assert peak(mut s, quiet) > 6000
+    s.flak(60.0)
+    assert peak(mut s, quiet) > 4000
+    for _ in 0..3u64 { let _ = peak(mut s, quiet) }
+    assert peak(mut s, quiet) < 200
+    // A bomb carries further than a missile's blast.
+    let bomb = Synth {}
+    let _ = peak(mut bomb, quiet)
+    bomb.blast(1500.0)
+    let _ = peak(mut bomb, quiet)
+    let missile = Synth {}
+    let _ = peak(mut missile, quiet)
+    missile.explosion(1500.0)
+    let _ = peak(mut missile, quiet)
+    assert peak(mut bomb, quiet) > peak(mut missile, quiet)
+}

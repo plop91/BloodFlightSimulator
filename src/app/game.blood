@@ -13,7 +13,7 @@ pub enum Screen {
 
 const WEATHERS: [(str, f32, f32, f32); 4] = [("Clear", 0.12, 1.5, 0.0), ("Fair", 0.40, 4.0, 0.5), ("Breezy", 0.55, 8.0, 1.8), ("Overcast", 0.95, 6.0, 1.0)]
 const TIMES: [(str, f32); 5] = [("Dawn", 6.7), ("Morning", 9.5), ("Midday", 13.0), ("Sunset", 17.4), ("Night", 22.0)]
-const MISSIONS: [(str, MissionKind); 3] = [("Free flight", .Free), ("Target practice", .Practice), ("Dogfight", .Dogfight)]
+const MISSIONS: [(str, MissionKind); 4] = [("Free flight", .Free), ("Target practice", .Practice), ("Dogfight", .Dogfight), ("Strike", .Strike)]
 const SKILLS: [(str, flight.combat.Skill); 3] = [("Rookie", .Rookie), ("Veteran", .Veteran), ("Ace", .Ace)]
 const MAX_ENEMIES: u64 = 4
 const MENU_ROWS: u64 = 7
@@ -56,6 +56,8 @@ pub struct Game {
     pub mission: Mission = Mission {}
     /// What the launch trigger fires.
     pub weapon: flight.combat.Weapon = .Gun
+    /// The surface target the player is after, an index into `Battle.sites`.
+    pub mark: u32 = flight.combat.NOBODY
     /// The look-at-target control is held.
     pub gaze: bool = false
     /// Best score since the program started, before this flight.
@@ -150,11 +152,13 @@ pub fn Game.begin(mut g: Game) {
     g.hands = g.hands.ready(grounded, if grounded { 0.0 } else { 0.7 }, if grounded { 0.25 } else { 0.0 }, 0.0)
     g.controls = g.hands.controls
     g.course = flight.ai.Course { gates: flight.world.course(g.world), looped: true, runway_heading: field.heading }
-    g.mission = Mission.new(g.chosen(), SKILLS[g.setup.skill].1, g.setup.enemies, g.kind(), g.state)
-    g.weapon = .Gun
+    g.mission = Mission.new(g.chosen(), SKILLS[g.setup.skill].1, g.setup.enemies - (if g.chosen() is .Strike { 1 } else { 0 }), g.kind(), g.state)
+    g.weapon = if g.chosen() is .Strike { .Rocket } else { .Gun }
+    g.mark = flight.combat.NOBODY
     g.gaze = false
     g.order = flight.combat.Order {}
     g.fallen = 0.0
+    g.eye.raised = 0.0
     g.ai = g.setup.ai
     g.ai_clock = 0.0
     g.screen = .Flying
@@ -200,7 +204,7 @@ pub fn Game.menu_input(mut g: Game, i: Input) {
 }
 
 /// One line for the menu, such as "20 mm x510, 4 heat, 4 radar".
-priv fn armament(k: AircraftKind) -> str {
+priv fn armament(k: AircraftKind, strike: bool) -> str {
     let l = flight.combat.loadout(k)
     if l.rounds == 0 { return "Unarmed" }
     let bore = match k {
@@ -211,6 +215,7 @@ priv fn armament(k: AircraftKind) -> str {
     let text = "$bore x${l.rounds}"
     if l.heat > 0 { text = "$text, ${l.heat} heat" }
     if l.radar > 0 { text = "$text, ${l.radar} radar" }
+    if strike { text = "$text, ${l.bombs} bombs, ${l.rockets} rockets" }
     text
 }
 
@@ -218,7 +223,7 @@ pub fn Game.menu_view(g: Game, gamepad: bool) -> flight.render.MenuView {
     let s = g.setup
     let list: Vec<flight.render.MenuAircraft> = []
     for k in flight.sim.KINDS {
-        list.push(flight.render.MenuAircraft { name: flight.sim.name(k), blurb: flight.sim.blurb(k), spec: flight.sim.spec(k), armament: armament(k) })
+        list.push(flight.render.MenuAircraft { name: flight.sim.name(k), blurb: flight.sim.blurb(k), spec: flight.sim.spec(k), armament: armament(k, g.chosen() is .Strike) })
     }
     let fight = !(g.chosen() is .Free)
     let start = if s.start < g.world.airports.len() { flight.world.airport_name(s.start.to_u32()) } else { "In the air" }
@@ -226,8 +231,8 @@ pub fn Game.menu_view(g: Game, gamepad: bool) -> flight.render.MenuView {
         aircraft: list, selected: s.aircraft, cursor: s.cursor, gamepad
         rows: [
             flight.render.MenuRow { label: "Mission", value: if g.armed() { MISSIONS[s.mission].0.clone() } else { "Free (unarmed)" } },
-            flight.render.MenuRow { label: "Enemies", value: if fight { "${s.enemies}" } else { "-" } },
-            flight.render.MenuRow { label: "Skill", value: if g.chosen() is .Dogfight { SKILLS[s.skill].0.clone() } else { "-" } },
+            flight.render.MenuRow { label: "Enemies", value: if g.chosen() is .Strike { "${s.enemies - 1}" } else if fight { "${s.enemies}" } else { "-" } },
+            flight.render.MenuRow { label: "Skill", value: if fight && !(g.chosen() is .Practice) { SKILLS[s.skill].0.clone() } else { "-" } },
             flight.render.MenuRow { label: "Start", value: start },
             flight.render.MenuRow { label: "Time", value: TIMES[s.time].0.clone() },
             flight.render.MenuRow { label: "Weather", value: WEATHERS[s.weather].0.clone() },
@@ -343,6 +348,8 @@ priv fn Game.pick(mut g: Game, w: flight.combat.Weapon) {
         .Gun => true
         .Heat => l.heat > 0
         .Radar => l.radar > 0
+        .Bomb => l.bombs > 0
+        .Rocket => l.rockets > 0
     }
     if has { g.weapon = w } else { g.say("This aircraft carries none of those") }
 }
@@ -352,13 +359,61 @@ priv fn Game.aim(mut g: Game, t: Triggers) -> flight.combat.Order {
     if t.pick is .Some(w) { g.pick(w) }
     if t.cycle {
         let l = g.mission.player().loadout
-        g.weapon = match g.weapon {
-            .Gun => if l.heat > 0 { .Heat } else if l.radar > 0 { .Radar } else { .Gun }
-            .Heat => if l.radar > 0 { .Radar } else { .Gun }
-            .Radar => .Gun
+        let all: [(flight.combat.Weapon, u32); 5] = [(.Gun, 1), (.Heat, l.heat), (.Radar, l.radar), (.Bomb, l.bombs), (.Rocket, l.rockets)]
+        let at: u64 = 0
+        for k in 0..5u64 {
+            if all[k].0 == g.weapon { at = k }
+        }
+        for k in 1..=5u64 {
+            let (w, have) = all[(at + k) % 5]
+            if have > 0 {
+                g.weapon = w
+                break
+            }
         }
     }
-    flight.combat.Order { controls: g.hands.controls, gun: t.gun, launch: t.launch, weapon: g.weapon, flare: t.flare, next_target: t.next_target }
+    // The target key steps through whatever the weapon is for.
+    if t.next_target && g.at_ground() { g.next_mark() }
+    flight.combat.Order { controls: g.hands.controls, gun: t.gun, launch: t.launch, weapon: g.weapon, flare: t.flare, next_target: t.next_target && !g.at_ground() }
+}
+
+/// Whether the chosen weapon is for surface targets.
+pub fn Game.at_ground(g: Game) -> bool { g.weapon is .Bomb || g.weapon is .Rocket }
+
+priv fn Game.markable(g: Game, i: u64) -> bool {
+    let s = g.mission.battle.sites[i]
+    s.team is .Red && s.health > 0.0
+}
+
+/// Marks the next surface target still standing, objectives and defences alike.
+priv fn Game.next_mark(mut g: Game) {
+    let n = g.mission.battle.sites.len()
+    let from = if g.mark.to_u64() < n { g.mark.to_u64() } else { n }
+    for k in 1..=n {
+        let i = (from + k) % n
+        if g.markable(i) {
+            g.mark = i.to_u32()
+            return
+        }
+    }
+    g.mark = flight.combat.NOBODY
+}
+
+/// Keeps the mark on something that stands: when it falls, the nearest objective takes over.
+priv fn Game.keep_mark(mut g: Game) {
+    let n = g.mission.battle.sites.len()
+    if g.mark.to_u64() < n && g.markable(g.mark.to_u64()) { return }
+    g.mark = flight.combat.NOBODY
+    let least: f32 = 1.0e9
+    for i in 0..n {
+        let s = g.mission.battle.sites[i]
+        if !s.objective || !g.markable(i) { continue }
+        let d = s.pos.distance(g.state.pos)
+        if d < least {
+            least = d
+            g.mark = i.to_u32()
+        }
+    }
 }
 
 /// One frame of a combat mission.
@@ -382,8 +437,14 @@ priv fn Game.fight(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
         g.hands.update(i, g.state, g.data, g.looking(i), true, dt)
         g.order = g.aim(t)
     }
+    let up: f32 = if g.at_ground() { 1.0 } else { 0.0 }
+    g.eye.raised += (up - g.eye.raised) * (1.0 - std.f32.exp(-3.0 * dt))
     let was = g.data
+    let stage = g.mission.wave
     g.mission.step(g.world, g.wind(), g.order, dt)
+    if g.ai { g.mission.supply_ai(dt) }
+    if g.mission.wave != stage { g.mark = flight.combat.NOBODY }
+    g.keep_mark()
     // Each trigger pull counts once, however long until the next decision.
     g.order.launch = false
     g.order.flare = false
@@ -412,6 +473,9 @@ priv fn Game.fight(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
 pub fn Game.gaze_at(g: Game) -> Option<math.Vec3> {
     if !g.gaze || !g.in_combat() { return .None }
     let me = g.mission.player()
+    if g.mark != flight.combat.NOBODY && (g.at_ground() || g.mission.enemies_left() == 0) {
+        return .Some(g.mission.battle.sites[g.mark.to_u64()].pos)
+    }
     let found: Option<math.Vec3> = .None
     let nearest: f32 = 1.0e9
     for f in g.mission.battle.fighters {
@@ -453,6 +517,25 @@ pub fn Game.combat_view(g: Game, view_proj: math.Mat4, focal: f32) -> flight.ren
         })
     }
     if me.status is .Flying { v.boresight = .Some(me.state.pos.add(me.state.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -reach)))) }
+    let shooting = false
+    for i in 0..g.mission.battle.sites.len() {
+        let s = g.mission.battle.sites[i]
+        if s.health <= 0.0 { continue }
+        v.sites.push(flight.render.SiteContact {
+            site: i.to_u32(), name: site_name(s.kind), kind: s.kind, friendly: s.team is .Blue, pos: s.pos
+            distance: s.pos.distance(me.state.pos), health: s.health, objective: s.objective
+            is_target: i.to_u32() == g.mark, hostile: s.target == 0
+        })
+        shooting = true
+    }
+    if shooting && me.status is .Flying {
+        // The gun has a sight of its own while there is an aircraft to shoot at.
+        if g.at_ground() || (g.weapon is .Gun && v.lead is .None) { v.impact = flight.combat.impact_point(me, g.world, g.weapon) }
+        if g.mission.center.distance(me.state.pos) > 2500.0 {
+            v.waypoint = .Some(g.mission.center)
+            v.waypoint_name = g.mission.area.clone()
+        }
+    }
     for m in g.mission.battle.missiles {
         if m.target == 0 { v.incoming.push(m.pos) }
     }
@@ -463,8 +546,8 @@ pub fn Game.results_view(g: Game) -> flight.render.ResultsView {
     let m = g.mission
     let score = m.score()
     flight.render.ResultsView {
-        victory: m.verdict is .Won, kills: m.player().kills, waves: m.cleared().to_u32(), accuracy: m.accuracy(), time: m.time, score
+        victory: m.verdict is .Won, kills: m.player().kills, razed: m.razed, waves: m.cleared().to_u32(), accuracy: m.accuracy(), time: m.time, score
         best: if score > g.best { if g.best > 0 { "New best" } else { "" } } else { "Best ${g.best}" }
-        hint: if m.kind is .Practice { "Ready for opponents that shoot back? Pick Dogfight in the menu." } else if m.skill is .Ace { "Nobody left to fight. Try more enemies." } else { "Try a higher enemy skill in the menu." }
+        hint: if m.kind is .Strike { "Try more patrols or a higher skill for heavier defences." } else if m.kind is .Practice { "Ready for opponents that shoot back? Pick Dogfight in the menu." } else if m.skill is .Ace { "Nobody left to fight. Try more enemies." } else { "Try a higher enemy skill in the menu." }
     }
 }

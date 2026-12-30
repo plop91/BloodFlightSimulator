@@ -6,19 +6,19 @@ pub fn loadout(kind: flight.AircraftKind) -> Loadout {
         // Two 7.62 mm pods under the wings.
         .Trainer => Loadout {
             rounds: 600, fire_rate: 30.0, muzzle_speed: 830.0, dispersion: 0.0022, round_damage: 0.06
-            muzzle: math.Vec3 { x: 1.9, y: 0.1, z: -1.2 }, flares: 12
+            muzzle: math.Vec3 { x: 1.9, y: 0.1, z: -1.2 }, flares: 12, bombs: 2, rockets: 14
         }
         // Two 12.7 mm guns in the wing roots.
         .Aerobat => Loadout {
             rounds: 500, fire_rate: 26.0, muzzle_speed: 880.0, dispersion: 0.0016, round_damage: 0.14
-            muzzle: math.Vec3 { x: 1.1, y: -0.1, z: -1.6 }, heat: 2, flares: 24
+            muzzle: math.Vec3 { x: 1.1, y: -0.1, z: -1.6 }, heat: 2, flares: 24, bombs: 2, rockets: 14
         }
         .Commuter => Loadout { flares: 32 }
         .Airliner => Loadout { flares: 48 }
         // One 20 mm rotary cannon beside the cockpit.
         .Fighter => Loadout {
             rounds: 510, fire_rate: 100.0, muzzle_speed: 1050.0, dispersion: 0.0020, round_damage: 0.45
-            muzzle: math.Vec3 { x: -0.7, y: 0.25, z: -4.6 }, heat: 4, radar: 4, flares: 60
+            muzzle: math.Vec3 { x: -0.7, y: 0.25, z: -4.6 }, heat: 4, radar: 4, flares: 60, bombs: 8, rockets: 28
         }
     }
 }
@@ -30,7 +30,7 @@ pub fn fighter(id: u32, team: Team, kind: flight.AircraftKind, state: flight.Air
     Fighter {
         id, team, kind, state, loadout: l
         spec: flight.sim.spec(kind)
-        rounds: l.rounds, heat: l.heat, radar: l.radar, flares: l.flares
+        rounds: l.rounds, heat: l.heat, radar: l.radar, flares: l.flares, bombs: l.bombs, rockets: l.rockets
         data: flight.FlightData {
             airspeed: state.vel.length()
             altitude: state.pos.y

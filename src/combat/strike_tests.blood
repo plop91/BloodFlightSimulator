@@ -1,0 +1,364 @@
+/// Tests of bombs, rockets, surface targets and air defences.
+namespace flight.combat
+
+/// A quiet aircraft at `pos` flying north, nose `dive` radians below the horizon.
+priv fn striker(id: u32, pos: math.Vec3, speed: f32, dive: f32) -> Fighter {
+    let s = flight.sim.spawn_air(flight.sim.spec(.Fighter), pos, 0.0, speed)
+    let tip = math.Quat.from_rotation_x(-dive)
+    s.rot = tip.mul(s.rot)
+    s.vel = tip.mul_vec3(s.vel)
+    fighter(id, .Blue, .Fighter, s)
+}
+
+/// Releases one weapon and returns how far the result lands from the prediction, and its flight time error.
+priv fn miss_by(w: flight.world.World, pos: math.Vec3, speed: f32, dive: f32, weapon: Weapon) -> (f32, f32) {
+    let b = Battle { seed: 9 }
+    b.fighters.push(striker(0, pos, speed, dive))
+    let (want, time) = impact_point(b.fighters[0], w, weapon) ?? (math.Vec3 {}, -1.0)
+    release_store(mut b, 0, weapon)
+    // Out of the way, and only the stores move.
+    b.fighters.clear()
+    let sum = math.Vec3 {}
+    let n: f32 = 0.0
+    let took: f32 = 0.0
+    while b.stores.len() > 0 {
+        step_stores(mut b, w, STEP)
+        took += STEP
+        for e in b.events {
+            match e {
+                .Blast { at, .. } => {
+                    sum = sum.add(at)
+                    n += 1.0
+                }
+                _ => {}
+            }
+        }
+        b.events.clear()
+    }
+    if n == 0.0 { return (100000.0, 100.0) }
+    (sum.scale(1.0 / n).distance(want), (took - time).abs())
+}
+
+test "the predicted impact point is where things land" {
+    let flat = flight.world.World.flat()
+    let hills = flight.world.World.generate()
+    let (level, t0) = miss_by(flat, at(0.0, 900.0, 0.0), 220.0, 0.0, .Bomb)
+    let (diving, t1) = miss_by(flat, at(0.0, 1500.0, 0.0), 220.0, 0.6, .Bomb)
+    let (rocket, _) = miss_by(flat, at(0.0, 700.0, 0.0), 220.0, 0.35, .Rocket)
+    let (slope, _) = miss_by(hills, at(-4000.0, 2400.0, 0.0), 220.0, 0.1, .Bomb)
+    let _ = dbg("miss: level $level m, diving $diving m, rocket pair $rocket m, hills $slope m; time $t0 $t1 s")
+    assert level < 4.0 && diving < 4.0 && slope < 6.0
+    assert rocket < 25.0
+    assert t0 < 0.1 && t1 < 0.1
+    assert impact_point(striker(0, at(0.0, 9000.0, 0.0), 200.0, -1.0), flat, .Rocket) is .None
+}
+
+test "the gun pipper marks where rounds strike the ground" {
+    let w = flight.world.World.flat()
+    let b = Battle { seed: 4 }
+    b.fighters.push(striker(0, at(0.0, 300.0, 0.0), 180.0, 0.4))
+    let (want, _) = impact_point(b.fighters[0], w, .Gun) ?? (math.Vec3 {}, 0.0)
+    b.time = 1.0
+    fire_gun(mut b, 0, STEP)
+    let worst: f32 = 0.0
+    let landed: u32 = 0
+    for _ in 0..150u32 {
+        step_bullets(mut b, w, STEP)
+        for e in b.events {
+            match e {
+                .Impact { at, .. } => {
+                    worst = std.f32.max(worst, at.distance(want))
+                    landed += 1
+                }
+                _ => {}
+            }
+        }
+        b.events.clear()
+    }
+    assert landed > 0 && worst < 15.0
+}
+
+/// Health left after a warhead goes off `gap` metres beside the middle of a target's right side.
+priv fn after_blast(kind: SiteKind, weapon: Weapon, gap: f32, times: u32) -> f32 {
+    let b = Battle {}
+    b.sites.push(site(kind, .Red, math.Vec3 {}, 0.0))
+    for _ in 0..times { blast(mut b, at(site_build(kind).wide + gap, 1.0, 0.0), weapon, 0, false) }
+    b.sites[0].health
+}
+
+test "each target takes the punishment it should" {
+    assert after_blast(.Truck, .Bomb, 18.0, 1) == 0.0
+    assert after_blast(.Truck, .Bomb, 60.0, 1) > 0.8
+    assert after_blast(.Tank, .Bomb, 2.0, 1) == 0.0 && after_blast(.Tank, .Bomb, 15.0, 1) > 0.4
+    assert after_blast(.Bunker, .Bomb, 2.0, 1) == 0.0 && after_blast(.Bunker, .Bomb, 12.0, 1) > 0.4
+    assert after_blast(.Warship, .Bomb, 0.0, 3) > 0.0 && after_blast(.Warship, .Bomb, 0.0, 4) == 0.0
+    assert after_blast(.CargoShip, .Bomb, 0.0, 2) > 0.0 && after_blast(.CargoShip, .Bomb, 0.0, 3) == 0.0
+    assert after_blast(.Truck, .Rocket, 1.0, 1) == 0.0 && after_blast(.Launcher, .Rocket, 1.0, 1) == 0.0
+    assert after_blast(.Bunker, .Rocket, 0.0, 6) > 0.4 && after_blast(.Warship, .Rocket, 0.0, 10) > 0.5
+}
+
+/// Health left after `n` 20 mm rounds into the side of a target.
+priv fn after_rounds(kind: SiteKind, n: u32) -> f32 {
+    let w = flight.world.World.flat()
+    let b = Battle {}
+    b.sites.push(site(kind, .Red, math.Vec3 {}, 0.0))
+    for _ in 0..n {
+        b.bullets.push(Round { pos: at(30.0, 1.5, 0.0), vel: at(-1000.0, 0.0, 0.0), damage: 0.45 })
+        for _ in 0..4u32 { step_bullets(mut b, w, STEP) }
+    }
+    b.sites[0].health
+}
+
+test "gunfire ruins soft targets and bounces off hard ones" {
+    assert after_rounds(.Truck, 8) == 0.0
+    assert after_rounds(.AntiAir, 12) == 0.0 && after_rounds(.Launcher, 10) == 0.0 && after_rounds(.RadarPost, 18) == 0.0
+    assert after_rounds(.Bunker, 50) == 1.0
+    assert after_rounds(.Tank, 20) > 0.7 && after_rounds(.Warship, 50) > 0.8
+}
+
+test "a burning fuel tank takes the trucks beside it along" {
+    let b = Battle {}
+    b.sites.push(site(.FuelTank, .Red, math.Vec3 {}, 0.0))
+    b.sites.push(site(.Truck, .Red, at(20.0, 0.0, 0.0), 0.0))
+    b.sites.push(site(.FuelTank, .Red, at(-24.0, 0.0, 0.0), 0.0))
+    hurt_site(mut b, 0, 0, 1.0, math.Vec3 {})
+    assert b.sites[1].health == 0.0 && b.sites[2].health == 0.0
+    let razed: u32 = 0
+    for e in b.events { if e is .Razed { at: _, site: _, by: _ } { razed += 1 } }
+    assert razed == 3
+}
+
+test "a bomb dropped too low hurts the one who dropped it" {
+    let b = Battle {}
+    b.fighters.push(striker(0, at(0.0, 40.0, 0.0), 200.0, 0.0))
+    b.fighters.push(striker(1, at(0.0, 250.0, 0.0), 200.0, 0.0))
+    blast(mut b, math.Vec3 {}, .Bomb, 0, false)
+    assert b.fighters[0].health < 0.7 && b.fighters[1].health > 0.95
+}
+
+test "launching needs no lock, alternates wings and runs dry" {
+    let w = flight.world.World.flat()
+    let b = Battle {}
+    b.fighters.push(striker(0, at(0.0, 2000.0, 0.0), 220.0, 0.0))
+    let bombs = b.fighters[0].bombs
+    let rockets = b.fighters[0].rockets
+    let hold: [Order; 1] = [Order { controls: cruise(), weapon: .Bomb }]
+    for k in 0..(4 * bombs) {
+        hold[0].launch = k % 2 == 0
+        b.step(w, flight.Wind {}, hold[..], STEP)
+    }
+    assert b.fighters[0].bombs == 0 && b.stores.len() == bombs.to_u64()
+    hold[0] = Order { controls: cruise(), weapon: .Rocket, launch: true }
+    for _ in 0..5u32 { b.step(w, flight.Wind {}, hold[..], STEP) }
+    // Held down, the trigger still counts once.
+    assert b.fighters[0].rockets == rockets - 2
+}
+
+test "vehicles follow the ground and ships stay afloat" {
+    let w = flight.world.World.generate()
+    let b = Battle {}
+    for k in 0..8u32 {
+        let r = k.to_f32() * 0.785
+        let p = at(3200.0 + 900.0 * r.cos(), 0.0, 7000.0 + 900.0 * r.sin())
+        p.y = w.ground(p.x, p.z)
+        let s = site(.Truck, .Red, p, r)
+        s.speed = 14.0
+        if !w.is_water(p.x, p.z) { b.sites.push(s) }
+        // Out from the middle until the sea starts.
+        let d: f32 = 6000.0
+        while d < 20000.0 && w.terrain(d * r.cos(), d * r.sin()) > -12.0 { d += 100.0 }
+        let ship = site(.CargoShip, .Red, at(d * r.cos(), 0.0, d * r.sin()), r)
+        ship.speed = 9.0
+        if d < 19500.0 { b.sites.push(ship) }
+    }
+    assert b.sites.len() > 8
+    let start: Vec<math.Vec3> = []
+    for s in b.sites { start.push(s.pos) }
+    let moved: u32 = 0
+    for _ in 0..9000u32 {
+        step_sites(mut b, w, 0.0333)
+        for s in b.sites { assert w.is_water(s.pos.x, s.pos.z) == afloat(s.kind) }
+    }
+    for i in 0..b.sites.len() {
+        assert (b.sites[i].pos.y - w.ground(b.sites[i].pos.x, b.sites[i].pos.z)).abs() < 0.01
+        if b.sites[i].pos.distance(start[i]) > 100.0 { moved += 1 }
+    }
+    assert moved.to_u64() * 4 >= b.sites.len() * 3
+}
+
+@derive(Copy)
+priv struct Ordeal { health: f32, time: f32, launches: u32 }
+
+/// Sends a jet north past defences at the origin and reports how it fared.
+priv fn run_past(w: flight.world.World, kinds: [SiteKind], skill: Skill, from: math.Vec3, weave: bool, seconds: f32, seed: u64) -> Ordeal {
+    let b = Battle { seed }
+    b.fighters.push(striker(0, from, 230.0, 0.0))
+    for i in 0..kinds.len() {
+        let s = site(kinds[i], .Red, at(250.0 * i.to_f32(), w.ground(250.0 * i.to_f32(), 0.0), 0.0), 0.0)
+        s.skill = skill
+        b.sites.push(s)
+    }
+    let r = Ordeal { health: 1.0, time: seconds, launches: 0 }
+    while b.time < seconds {
+        let c = cruise()
+        let f = b.fighters[0]
+        if weave {
+            // Banks from side to side with a steady pull that also holds the height.
+            let bank = if std.f32.fract(b.time / 5.0) < 0.5 { 1.15 } else { -1.15 }
+            c.roll = std.f32.clamp(2.0 * (bank - f.data.bank) + 0.3 * f.state.omega.z, -1.0, 1.0)
+            let g = 3.2 + 0.004 * (from.y - f.state.pos.y) - 0.02 * f.state.vel.y
+            c.pitch = std.f32.clamp(0.25 * (g - f.data.g_load), -1.0, 1.0)
+            c.throttle = 1.0
+        } else {
+            c.pitch = std.f32.clamp(0.004 * (from.y - f.state.pos.y) - 0.02 * f.state.vel.y, -0.3, 0.3)
+        }
+        let chaff = weave && f.threats > 0 && f.threat_range < 2500.0 && std.f32.fract(b.time) < 0.5
+        b.step(w, flight.Wind {}, [Order { controls: c, flare: chaff }][..], STEP)
+        for e in b.events {
+            match e {
+                .Launched { by, .. } => if is_site(by) { r.launches += 1 }
+                .Downed { by, .. } => assert is_site(by)
+                _ => {}
+            }
+        }
+        r.health = b.fighters[0].health
+        if !(b.fighters[0].status is .Flying) {
+            r.time = b.time
+            break
+        }
+    }
+    r
+}
+
+/// Mean health left over several runs.
+priv fn mean_health(kinds: [SiteKind], skill: Skill, height: f32, weave: bool) -> f32 {
+    let w = flight.world.World.flat()
+    let sum: f32 = 0.0
+    for n in 0..12u64 { sum += run_past(w, kinds, skill, at(400.0, height, 3500.0), weave, 32.0, n * 131 + 7).health }
+    sum / 12.0
+}
+
+test "anti-aircraft guns punish flying straight, and aces most" {
+    let guns: [SiteKind; 2] = [.AntiAir, .AntiAir]
+    let rookie = mean_health(guns[..], .Rookie, 1000.0, false)
+    let veteran = mean_health(guns[..], .Veteran, 1000.0, false)
+    let ace = mean_health(guns[..], .Ace, 1000.0, false)
+    let dodged = mean_health(guns[..], .Ace, 1000.0, true)
+    let all: [SiteKind; 4] = [.AntiAir, .AntiAir, .Launcher, .RadarPost]
+    let w = flight.world.World.flat()
+    let easy = mean_health(all[..], .Rookie, 1000.0, false)
+    let careful = mean_health(all[..], .Rookie, 1000.0, true)
+    assert careful > 0.6 && careful > easy
+    let deadly = run_past(w, all[..], .Ace, at(400.0, 1000.0, 9000.0), false, 60.0, 5)
+    let _ = dbg("health left: rookie $rookie veteran $veteran ace $ace ace-weaving $dodged; whole rookie site straight $easy weaving $careful; whole ace site after ${deadly.time} s")
+    assert rookie > 0.7 && veteran < rookie && ace < veteran && ace < 0.85
+    assert dodged > ace + 0.05
+    assert deadly.health == 0.0 && deadly.time < 40.0
+}
+
+test "launchers shoot at high flyers, not at low ones or hidden ones" {
+    let w = flight.world.World.flat()
+    let sam: [SiteKind; 1] = [.Launcher]
+    let high = run_past(w, sam[..], .Veteran, at(400.0, 1500.0, 6500.0), false, 40.0, 1)
+    let low = run_past(w, sam[..], .Veteran, at(400.0, 55.0, 6500.0), false, 18.0, 1)
+    assert high.launches > 0 && low.launches == 0
+
+    // Behind a ridge: the same height that is seen over flat land.
+    let ridge = flight.world.World { n: 41, cell: 500.0 }
+    for iz in 0..41u64 { for _ in 0..41u64 { ridge.heights.push(if iz == 24 { 1500.0 } else { 1.0 }) } }
+    let masked = run_past(ridge, sam[..], .Ace, at(400.0, 500.0, 6500.0), false, 8.0, 1)
+    let open = run_past(w, sam[..], .Ace, at(400.0, 500.0, 6500.0), false, 8.0, 1)
+    assert open.launches > 0 && masked.launches == 0
+}
+
+test "a radar post makes launchers see further, until it is gone" {
+    let w = flight.world.World.flat()
+    let from = at(400.0, 2000.0, 9500.0)
+    let alone: [SiteKind; 1] = [.Launcher]
+    let helped: [SiteKind; 2] = [.Launcher, .RadarPost]
+    assert run_past(w, alone[..], .Veteran, from, false, 8.0, 1).launches == 0
+    assert run_past(w, helped[..], .Veteran, from, false, 8.0, 1).launches > 0
+}
+
+test "the player is warned of launchers, and their missiles fall blind when they die" {
+    let w = flight.world.World.flat()
+    let b = Battle { seed: 2 }
+    b.fighters.push(striker(0, at(0.0, 2500.0, 6000.0), 230.0, 0.0))
+    b.sites.push(site(.Launcher, .Red, math.Vec3 {}, 0.0))
+    b.sites[0].skill = .Ace
+    let painted = false
+    while b.missiles.len() == 0 && b.time < 20.0 {
+        b.step(w, flight.Wind {}, [Order { controls: cruise() }][..], STEP)
+        painted = painted || b.fighters[0].painted
+    }
+    assert painted && b.missiles.len() == 1 && is_site(b.missiles[0].owner)
+    b.step(w, flight.Wind {}, [Order { controls: cruise() }][..], STEP)
+    assert b.fighters[0].threats == 1
+    hurt_site(mut b, 0, 0, 1.0, math.Vec3 {})
+    b.step(w, flight.Wind {}, [Order { controls: cruise() }][..], STEP)
+    b.step(w, flight.Wind {}, [Order { controls: cruise() }][..], STEP)
+    assert b.fighters[0].threats == 0
+}
+
+test "being shot down by a site is credited to it and to no aircraft" {
+    let w = flight.world.World.flat()
+    let b = Battle {}
+    b.fighters.push(striker(0, at(0.0, 300.0, 0.0), 230.0, 0.0))
+    b.sites.push(site(.AntiAir, .Red, at(9000.0, 0.0, 0.0), 0.0))
+    hurt(mut b, 0, SITE_IDS, 2.0, 0.0, 0.0, math.Vec3 {})
+    let by = NOBODY
+    for e in b.events {
+        match e {
+            .Downed { by: who, .. } => by = who
+            _ => {}
+        }
+    }
+    assert by == SITE_IDS && b.fighters[0].last_hit_by == SITE_IDS && b.fighters[0].kills == 0
+    for _ in 0..1200u32 { b.step(w, flight.Wind {}, [Order {}][..], STEP) }
+    assert b.fighters[0].status is .Wreck
+}
+
+/// A busy scene over the real map: four jets with weapons and thirty sites of every kind.
+priv fn havoc(w: flight.world.World, seconds: f32) -> (Battle, f32) {
+    let b = Battle { seed: 77 }
+    let orders: Vec<Order> = []
+    for i in 0..6u32 {
+        let f = striker(i, at(2000.0 + 200.0 * i.to_f32(), 1100.0, 10500.0), 220.0, 0.05)
+        if i > 3 { f.team = .Red }
+        b.fighters.push(f)
+        orders.push(Order { controls: cruise(), gun: true })
+    }
+    let kinds: [SiteKind; 7] = [.Truck, .Tank, .FuelTank, .Bunker, .RadarPost, .AntiAir, .Launcher]
+    for i in 0..30u64 {
+        let p = at(1600.0 + 260.0 * (i % 6).to_f32(), 0.0, 6200.0 + 300.0 * (i / 6).to_f32())
+        p.y = w.ground(p.x, p.z)
+        let s = site(kinds[i % 7], .Red, p, i.to_f32())
+        s.skill = .Ace
+        s.speed = if i % 7 < 2 { 12.0 } else { 0.0 }
+        b.sites.push(s)
+    }
+    let t0 = std.perf.now_ns()
+    let n = (seconds / STEP).to_u32()
+    for k in 0..n {
+        for o in mut orders {
+            o.launch = k % 20 == 0
+            o.weapon = if k % 40 < 20 { .Bomb } else { .Rocket }
+        }
+        b.step(w, flight.Wind {}, orders[..], STEP)
+    }
+    (b, (std.perf.now_ns() - t0).to_f32() / 1000.0 / n.to_f32())
+}
+
+test "a whole strike runs fast and always the same way" {
+    let w = flight.world.World.generate()
+    let (a, cost) = havoc(w, 30.0)
+    let (b, _) = havoc(w, 30.0)
+    let dead: u32 = 0
+    for i in 0..a.sites.len() {
+        if a.sites[i].health == 0.0 { dead += 1 }
+        assert a.sites[i].health == b.sites[i].health && a.sites[i].pos == b.sites[i].pos
+    }
+    for i in 0..a.fighters.len() { assert a.fighters[i].state.pos == b.fighters[i].state.pos && a.fighters[i].health == b.fighters[i].health }
+    let _ = dbg("strike: $cost microseconds per step, $dead of 30 sites destroyed")
+    assert a.seed == b.seed && cost < 6000.0
+}

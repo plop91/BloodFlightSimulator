@@ -103,8 +103,9 @@ priv fn terrain(f: Fighter, w: flight.world.World, want: Intent, ahead: math.Vec
         return Intent { dir: unit(dir, UP), speed: 1.2 * s.v_cruise, hard: 2.0, order: i.order }
     }
     // Steepest dive that still leaves a pull-out, blended in as the ground nears.
-    let deepest = -std.f32.clamp((room - drop) / (2.2 * speed + 0.6 * radius), 0.0, 1.0)
-    let floor = std.f32.max(deepest, std.f32.min(slope + 0.05, 0.7))
+    let ease = if want.dive { 0.8 * speed + 0.25 * radius } else { 2.2 * speed + 0.6 * radius }
+    let deepest = -std.f32.clamp((room - drop) / ease, 0.0, 1.0)
+    let floor = if want.dive { deepest } else { std.f32.max(deepest, std.f32.min(slope + 0.05, 0.7)) }
     // Nor may a dive run away past the airframe's limit.
     floor = std.f32.max(floor, -std.f32.clamp((0.95 * s.v_never - speed) / (0.35 * s.v_never), 0.0, 1.0))
     if speed > 0.9 * s.v_never && ahead.y < -0.2 { i = Intent { dir: level, speed: s.v_cruise, hard: 1.6, order: i.order } }
@@ -166,7 +167,7 @@ priv fn fly_to(f: Fighter, w: flight.world.World, i: Intent, n: Nerves) -> fligh
     let turn = std.f32.min(gain * off, 1.1 * most * G / v)
     let need = side.scale(turn * v).add(i.lead.cross(ahead).scale(v)).add(UP.scale(G))
     // Small corrections downwards are pushed gently, wings level, rather than rolled into.
-    if off < 0.25 && !urgent { need.y = std.f32.max(need.y, 0.3 * G) }
+    if off < 0.25 && !urgent { need.y = std.f32.max(need.y, if i.dive { -0.4 * G } else { 0.3 * G }) }
     let body = f.state.rot.conjugate().mul_vec3(need)
 
     let size = std.f32.hypot(body.x, body.y)

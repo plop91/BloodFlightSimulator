@@ -1,4 +1,4 @@
-/// One step of a battle: everybody flies, looks, shoots and gets hurt.
+/// One step of a battle: everybody flies, drives, looks, shoots and gets hurt.
 namespace flight.combat
 
 /// Longest step taken at once, seconds; longer ones are split.
@@ -29,7 +29,10 @@ priv fn Battle.tick(mut b: Battle, w: flight.world.World, wind: flight.Wind, ord
         if order.launch && !before.launch { launch(mut b, i) }
         if order.flare && !before.flare { drop_flares(mut b, i) }
     }
+    step_sites(mut b, w, dt)
+    step_defences(mut b, w, dt)
     step_bullets(mut b, w, dt)
+    step_stores(mut b, w, dt)
     step_flares(mut b, dt)
     step_missiles(mut b, w, dt)
     collide(mut b, dt)
@@ -77,11 +80,11 @@ priv fn move_fighter(mut b: Battle, w: flight.world.World, wind: flight.Wind, i:
     if !(st.crash is .Overstress) { b.events.push(.Crashed { at: st.pos, who: f.id, water: w.is_water(st.pos.x, st.pos.z) }) }
 }
 
-/// Announces a loss and credits whoever last hurt the aircraft.
+/// Announces a loss and credits whoever last hurt the aircraft, unless that was a site.
 priv fn downed(mut b: Battle, who: u32, at: math.Vec3) {
     let by = b.fighters[who.to_u64()].last_hit_by
     b.events.push(.Downed { at, who, by })
-    if by != NOBODY && b.fighters[by.to_u64()].team != b.fighters[who.to_u64()].team { b.fighters[by.to_u64()].kills += 1 }
+    if by.to_u64() < b.fighters.len() && b.fighters[by.to_u64()].team != b.fighters[who.to_u64()].team { b.fighters[by.to_u64()].kills += 1 }
 }
 
 /// Applies damage to the airframe, the engine and the controls.

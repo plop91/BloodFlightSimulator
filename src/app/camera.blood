@@ -11,6 +11,8 @@ pub struct Eye {
     pub yaw: f32 = 0.0
     pub pitch: f32 = 0.0
     pub zoom: f32 = 1.0
+    /// Raises the chase camera, 0..1, so that the aircraft does not hide what it dives at.
+    pub raised: f32 = 0.0
     priv follow: math.Quat = math.Quat {}
     priv stand: math.Vec3 = math.Vec3 {}
     priv fresh: bool = true
@@ -98,7 +100,7 @@ pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.W
             let rot = e.follow.mul(look)
             let back = radius * 2.5 * e.zoom
             flight.render.Camera {
-                pos: s.pos.add(rot.mul_vec3(math.Vec3.new(0.0, back * 0.15, back)))
+                pos: s.pos.add(rot.mul_vec3(math.Vec3.new(0.0, back * (0.15 + 0.14 * e.raised), back)))
                 rot, fov: 0.95
             }
         }

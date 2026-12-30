@@ -108,6 +108,7 @@ pub struct Craft {
     pub far: flight.gpu.GpuMesh
     /// Missile positions in body space; see `mounts`.
     pub mounts: Vec<math.Vec3>
+    priv belly: Vec<math.Vec3>
     /// The model's cockpit eye point and bounding radius.
     pub eye: math.Vec3
     pub radius: f32
@@ -129,6 +130,11 @@ pub struct AircraftDraw {
     pub radar: u32 = 0
     pub heat_rails: u32 = 0
     pub radar_rails: u32 = 0
+    /// Bombs and rockets left, and how many it set out with. Shown as a few of each.
+    pub bombs: u32 = 0
+    pub rockets: u32 = 0
+    pub bombs_full: u32 = 0
+    pub rockets_full: u32 = 0
 }
 
 /// Paint for telling sides apart: cool for blue, rusty for red.
@@ -145,6 +151,7 @@ pub fn AircraftDraw.of(f: flight.combat.Fighter, shadow_ground: f32) -> Aircraft
     AircraftDraw {
         kind: f.kind, state: f.state, shadow_ground, tint: team_tint(f.team).scale(burnt)
         heat: f.heat, radar: f.radar, heat_rails: f.loadout.heat, radar_rails: f.loadout.radar
+        bombs: f.bombs, rockets: f.rockets, bombs_full: f.loadout.bombs, rockets_full: f.loadout.rockets
     }
 }
 
@@ -174,7 +181,11 @@ pub struct Scene {
     pub heat: flight.gpu.GpuMesh
     pub radar: flight.gpu.GpuMesh
     pub pylon: flight.gpu.GpuMesh
+    priv bomb: flight.gpu.GpuMesh
+    priv rocket: flight.gpu.GpuMesh
+    priv pod: flight.gpu.GpuMesh
     pub crafts: Vec<Craft> = []
+    pub sites: Vec<SiteGpu> = []
 }
 
 pub const MAP_SIZE: u64 = 512
@@ -191,6 +202,10 @@ pub fn Scene.new(d: flight.gpu.Device, w: flight.world.World) -> Scene needs { f
         heat: d.mesh(missile_mesh(.Heat))
         radar: d.mesh(missile_mesh(.Radar))
         pylon: d.mesh(pylon_mesh(HANG + 0.03))
+        bomb: d.mesh(bomb_mesh())
+        rocket: d.mesh(rocket_mesh())
+        pod: d.mesh(pod_mesh())
+        sites: load_sites(d)
         terrain: d.mesh(flight.world.terrain_mesh(w))
         scenery: d.mesh(flight.world.scenery_mesh(w))
         runways: d.mesh(flight.world.runway_mesh(w))
@@ -199,6 +214,15 @@ pub fn Scene.new(d: flight.gpu.Device, w: flight.world.World) -> Scene needs { f
         gate_later: d.mesh(ring_mesh(math.Vec3.new(0.75, 0.8, 0.85)))
         map: d.texture(MAP_SIZE.to_i32(), MAP_SIZE.to_i32(), flight.world.map_pixels(w, MAP_SIZE), .Mipmapped, .Clamp)
     }
+}
+
+priv fn load_sites(d: flight.gpu.Device) -> Vec<SiteGpu> needs { flight.platform.Native, flight.platform.Driver } {
+    let out: Vec<SiteGpu> = []
+    for kind in SITE_KINDS {
+        let m = site_model(kind)
+        out.push(SiteGpu { kind, base: d.mesh(m.base), head: if m.head.indices.len() > 0 { .Some(d.mesh(m.head)) } else { .None } })
+    }
+    out
 }
 
 /// Everything that varies from frame to frame.
@@ -215,6 +239,11 @@ pub struct Frame {
     /// Aircraft to draw; kinds not loaded with `Scene.ensure_kind` are skipped.
     pub aircraft: Vec<AircraftDraw> = []
     pub missiles: Vec<flight.combat.Missile> = []
+    pub sites: Vec<flight.combat.Site> = []
+    /// The ground's normal under each site, so that vehicles stand along the slope. Missing ones
+    /// count as level.
+    pub site_normals: Vec<math.Vec3> = []
+    pub stores: Vec<flight.combat.Store> = []
 }
 
 /// Metres that one pixel spans, one metre from the eye.
@@ -225,6 +254,7 @@ priv fn upload(d: flight.gpu.Device, move m: Model, kind: flight.AircraftKind, s
     let far = d.mesh(far_mesh(m, m.radius / 44.0))
     // The first part is the body, wings included.
     let rails = if m.parts.len() > 0 { mounts(m.parts[0].mesh, span) } else { [] }
+    let belly = if m.parts.len() > 0 { belly_racks(m.parts[0].mesh, 1.6 * m.radius) } else { [] }
     let Model { parts: made, eye, radius } = move m
     let parts: Vec<GpuPart> = []
     for part in move made {
@@ -233,7 +263,7 @@ priv fn upload(d: flight.gpu.Device, move m: Model, kind: flight.AircraftKind, s
         part.mesh = flight.Mesh {}
         parts.push(GpuPart { mesh, part })
     }
-    Craft { kind, single, parts, far, mounts: rails, eye, radius }
+    Craft { kind, single, parts, far, mounts: rails, belly, eye, radius }
 }
 
 priv fn free_craft(d: flight.gpu.Device, move c: Craft) needs { flight.platform.Native, flight.platform.Driver } {
@@ -360,7 +390,85 @@ pub fn Scene.draw(s: Scene, d: flight.gpu.Device, f: Frame, gates: [math.Vec3], 
         if i == next_gate { d.draw(s.gate_next) } else { d.draw(s.gate_later) }
     }
 
+    s.draw_sites(d, f, vp)
     s.draw_aircraft(d, f, vp)
+}
+
+/// Everything on the ground or afloat, with shadows.
+priv fn Scene.draw_sites(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.Mat4) needs { flight.platform.Native, flight.platform.Driver } {
+    if f.sites.len() == 0 { return }
+    let ahead = f.camera.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    let pixel = f.pixel()
+    let near: Vec<(u64, f32)> = []
+    for i in 0..f.sites.len() {
+        let site = f.sites[i]
+        if site_ship(site.kind) && site.dead_for > SITE_SINKS { continue }
+        let r = 1.4 * flight.combat.site_radius(site.kind)
+        let to = site.pos.sub(f.camera.pos)
+        let px = 2.0 * r / (std.f32.max(to.length(), 0.1) * pixel)
+        if to.dot(ahead) > -r - 60.0 && px > 1.2 { near.push((i, px)) }
+    }
+
+    d.depth(.Test)
+    d.blend(.Alpha)
+    d.cull(.None)
+    d.stencil(.Once)
+    begin(d, s.shadow, f, vp)
+    d.set_f32(s.shadow, "u_nearer", 0.997)
+    d.set_f32(s.shadow, "u_alpha", 0.5 * (1.0 - 0.7 * f.air.cloud))
+    for (i, px) in near {
+        let site = f.sites[i]
+        if px < 8.0 || (site_ship(site.kind) && site.health <= 0.0) { continue }
+        let normal = f.site_up(i)
+        let flat = site_shadow_matrix(f.air.sun, normal, site.pos.add(normal.scale(0.12)))
+        let body = site_transform(site, normal)
+        let model = s.site_gpu(site.kind)
+        d.set_mat4(s.shadow, "u_model", flat.mul(body))
+        d.draw(s.sites[model].base)
+        if s.sites[model].head is .Some(h) {
+            d.set_mat4(s.shadow, "u_model", flat.mul(site_head_transform(site, body, f.time)))
+            d.draw(h)
+        }
+    }
+    d.stencil(.Off)
+    d.depth(.TestAndWrite)
+    d.blend(.Opaque)
+    d.cull(.None)
+
+    d.use_program(s.world)
+    d.set_i32(s.world, "u_kind", 2)
+    d.set_f32(s.world, "u_alpha", 1.0)
+    for (i, _) in near {
+        let site = f.sites[i]
+        let body = site_transform(site, f.site_up(i))
+        let model = s.site_gpu(site.kind)
+        d.set_vec3(s.world, "u_tint", site_tint(site))
+        d.set_mat4(s.world, "u_model", body)
+        d.draw(s.sites[model].base)
+        if s.sites[model].head is .Some(h) {
+            d.set_mat4(s.world, "u_model", site_head_transform(site, body, f.time))
+            d.draw(h)
+        }
+    }
+    d.set_vec3(s.world, "u_tint", math.Vec3.splat(1.0))
+    for i in 0..f.stores.len() {
+        let a = f.stores[i]
+        if a.pos.distance(f.camera.pos) * pixel < 1.2 {
+            d.set_mat4(s.world, "u_model", missile_transform(a.pos, a.vel))
+            d.draw(if a.weapon == .Rocket { s.rocket } else { s.bomb })
+        }
+    }
+    d.cull(.Back)
+}
+
+priv fn Frame.site_up(f: Frame, i: u64) -> math.Vec3 { if i < f.site_normals.len() { f.site_normals[i] } else { Y_AXIS } }
+
+/// Index of a kind's model.
+priv fn Scene.site_gpu(s: Scene, kind: flight.combat.SiteKind) -> u64 {
+    for i in 0..s.sites.len() {
+        if s.sites[i].kind == kind { return i }
+    }
+    0
 }
 
 /// Sends one solid or see-through pass of an aircraft's parts.
@@ -476,7 +584,7 @@ priv fn Scene.draw_aircraft(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.M
 
 /// The missiles still under the wings, and the rails of those already gone.
 priv fn Scene.draw_mounted(s: Scene, d: flight.gpu.Device, craft: Craft, a: AircraftDraw, body: math.Mat4) needs { flight.platform.Native, flight.platform.Driver } {
-    if a.heat_rails + a.radar_rails == 0 { return }
+    if a.heat_rails + a.radar_rails + a.bombs_full + a.rockets_full == 0 { return }
     d.set_i32(s.world, "u_kind", 2)
     d.set_f32(s.world, "u_alpha", 1.0)
     d.set_vec3(s.world, "u_tint", math.Vec3.splat(1.0))
@@ -490,6 +598,30 @@ priv fn Scene.draw_mounted(s: Scene, d: flight.gpu.Device, craft: Craft, a: Airc
         } else if slot - a.heat_rails < a.radar {
             d.draw(s.radar)
         }
+    }
+    // Pods, then bombs, on the pairs of rails the missiles leave free; then bombs under the belly.
+    let at = a.heat_rails.to_u64() + a.radar_rails.to_u64()
+    at += at % 2
+    if a.rockets_full > 0 && at + 2 <= craft.mounts.len() {
+        for i in at..at + 2 {
+            d.set_mat4(s.world, "u_model", body.mul(math.Mat4.from_translation(craft.mounts[i])))
+            d.draw(s.pylon)
+            d.draw(s.pod)
+        }
+        at += 2
+    }
+    if a.bombs_full == 0 { return }
+    let wing = at + 2 <= craft.mounts.len()
+    let from = if wing { at } else { 0 }
+    let places: u64 = if wing { 2 } else { craft.belly.len() }
+    if places == 0 { return }
+    // Each place stands for its share of the load.
+    let left = (a.bombs.to_u64() * places + a.bombs_full.to_u64() - 1) / a.bombs_full.to_u64()
+    for i in 0..places {
+        let p = if wing { craft.mounts[from + i] } else { craft.belly[i] }
+        d.set_mat4(s.world, "u_model", body.mul(math.Mat4.from_translation(p)))
+        if wing { d.draw(s.pylon) }
+        if i < left { d.draw(s.bomb) }
     }
 }
 
@@ -526,7 +658,15 @@ pub fn Scene.draw_ui(s: Scene, d: flight.gpu.Device, width: i32, height: i32, v:
 
 /// Frees everything `Scene.new` made.
 pub fn Scene.close(move s: Scene, d: flight.gpu.Device) needs { flight.platform.Native, flight.platform.Driver } {
-    let Scene { world, water, sky, shadow, ui, terrain, scenery, runways, sea, gate_next, gate_later, map, sprite, heat, radar, pylon, crafts } = move s
+    let Scene { world, water, sky, shadow, ui, terrain, scenery, runways, sea, gate_next, gate_later, map, sprite, heat, radar, pylon, crafts, bomb, rocket, pod, sites } = move s
+    for g in move sites {
+        let SiteGpu { base, head, .. } = move g
+        d.free_mesh(move base)
+        if move head is .Some(h) { d.free_mesh(move h) }
+    }
+    d.free_mesh(move bomb)
+    d.free_mesh(move rocket)
+    d.free_mesh(move pod)
     for c in move crafts { free_craft(d, move c) }
     d.free_mesh(move heat)
     d.free_mesh(move radar)

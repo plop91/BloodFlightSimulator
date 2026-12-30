@@ -169,8 +169,8 @@ priv fn dim_screen(mut c: Canvas, a: f32) { c.rect(0.0, 0.0, c.width, c.height, 
 /// elsewhere `GAMEPAD` applies unchanged.
 priv const COMBAT: [(str, str, str); 10] = [
     ("Fire gun", "Left mouse / X", "A"),
-    ("Launch missile", "Space / Enter", "B"),
-    ("Choose weapon", "1 / 2 / 3", "D-pad right"),
+    ("Launch or drop", "Space / Enter", "B"),
+    ("Choose weapon", "1 to 5", "D-pad right"),
     ("Next target", "Tab", "D-pad left"),
     ("Drop flares", "Z", "X"),
     ("Look at target", "Hold Y", "Hold Y"),
@@ -180,18 +180,21 @@ priv const COMBAT: [(str, str, str); 10] = [
     ("AI pilot", "T", "-"),
 ]
 
-priv const TIPS: [(str, str); 4] = [
+priv const TIPS: [(str, str); 7] = [
     ("Gun", "Put the cross on the ringed dot, fire at SHOOT"),
     ("Heat", "Keep the target in the circle until LAUNCH"),
     ("Radar", "Works from far away; keep the lock for it"),
     ("MISSILE", "Drop flares and turn hard across its path"),
+    ("Bombs", "4: dive, put the ring on the target, then DROP"),
+    ("Rockets", "5: same ring, closer in; two fly per press"),
+    ("SAM", "Fly low behind hills; destroy the radar first"),
 ]
 
 /// The controls reference.
 pub fn help(mut c: Canvas) {
     dim_screen(mut c, 0.55)
     let w = c.px(1780.0)
-    let h = c.px(764.0)
+    let h = c.px(812.0)
     let x = (c.width - w) * 0.5
     let y = (c.height - h) * 0.5
     c.panel(Rect { x, y, w, h }, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.94 })
@@ -262,6 +265,8 @@ pub fn shot_down(mut c: Canvas, by: str) {
 pub struct ResultsView {
     pub victory: bool = false
     pub kills: u32 = 0
+    /// Surface targets destroyed; shown when there are any.
+    pub razed: u32 = 0
     /// Waves cleared.
     pub waves: u32 = 0
     /// Share of rounds that hit, 0..1. Negative when none were fired.
@@ -284,7 +289,7 @@ priv fn clock_text(seconds: f32) -> str {
 /// How the mission went.
 pub fn results(mut c: Canvas, v: ResultsView) {
     dim_screen(mut c, 0.45)
-    let w = c.px(760.0)
+    let w = c.px(if v.razed > 0 { 932.0 } else { 760.0 })
     let h = c.px(420.0)
     let x = (c.width - w) * 0.5
     let y = (c.height - h) * 0.5
@@ -297,9 +302,10 @@ pub fn results(mut c: Canvas, v: ResultsView) {
     c.text(right, y + c.px(56.0), c.px(38.0), .Right, WHITE, "${v.score}")
     c.text(right, y + c.px(90.0), c.px(18.0), .Right, AMBER, v.best)
     let hits = if v.accuracy < 0.0 { "-" } else { "${whole(flight.clamp01(v.accuracy) * 100.0)}%" }
-    let cells: [(str, str); 4] = [("Kills", "${v.kills}"), ("Waves cleared", "${v.waves}"), ("Gun accuracy", hits), ("Time", clock_text(v.time))]
+    let cells: [(str, str); 5] = [("Kills", "${v.kills}"), ("Targets", "${v.razed}"), ("Waves cleared", "${v.waves}"), ("Gun accuracy", hits), ("Time", clock_text(v.time))]
     let at = left
     for (name, value) in cells {
+        if name == "Targets" && v.razed == 0 { continue }
         c.text(at, y + c.px(174.0), c.px(44.0), .Left, WHITE, value)
         c.text(at, y + c.px(218.0), c.px(18.0), .Left, DIM, name)
         at += c.px(172.0)

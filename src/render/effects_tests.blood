@@ -27,6 +27,23 @@ priv fn busy(t: f32) -> flight.combat.Battle {
     b.events.push(.Downed { at, who: flight.combat.NOBODY, by: 0 })
     b.events.push(.Crashed { at, who: 4, water: false })
     b.events.push(.Crashed { at, who: flight.combat.NOBODY, water: true })
+    for i in 0..SITE_KINDS.len() {
+        let kind = SITE_KINDS[i]
+        b.sites.push(flight.combat.Site { kind, pos: v3(i.to_f32() * 80.0, 0.0, 0.0), firing: i % 2 == 0 })
+        b.sites.push(flight.combat.Site { kind, pos: v3(i.to_f32() * 80.0, 0.0, -200.0), health: 0.0, dead_for: t })
+        b.events.push(.Razed { at, site: i.to_u32() * 2, by: 0 })
+    }
+    b.events.push(.Razed { at, site: 9999, by: flight.combat.NOBODY })
+    b.events.push(.SiteHit { at, site: 1, by: 0 })
+    b.events.push(.Flak { at })
+    for water in [true, false] {
+        b.events.push(.Blast { at, by: 0, weapon: .Bomb, water })
+        b.events.push(.Blast { at, by: flight.combat.SITE_IDS, weapon: .Rocket, water })
+    }
+    b.events.push(.Launched { at, by: flight.combat.SITE_IDS + 3, weapon: .Radar })
+    b.bullets.push(flight.combat.Round { pos: at, vel: v3(0.0, 500.0, 0.0), age: 0.5, owner: flight.combat.SITE_IDS + 1, tracer: true })
+    b.bullets.push(flight.combat.Round { pos: at, vel: v3(0.0, 500.0, 0.0), age: 0.5, owner: flight.combat.SITE_IDS + 999, tracer: true })
+    for i in 0..8u32 { b.stores.push(flight.combat.Store { serial: 100 + i, weapon: if i % 2 == 0 { .Bomb } else { .Rocket }, pos: at, vel: v3(0.0, -50.0, -300.0), burning: true }) }
     b
 }
 
@@ -117,4 +134,15 @@ test "a missile points where it flies" {
         let nose = missile_transform(v3(1.0, 2.0, 3.0), way).transform_vector3(v3(0.0, 0.0, -1.0))
         assert nose.dot(way.normalize_or_zero()) > 0.999
     }
+}
+
+test "wreck smoke from many sites leaves room for the fight" {
+    let e = Effects {}
+    let b = flight.combat.Battle {}
+    for i in 0..30u64 { b.sites.push(flight.combat.Site { kind: SITE_KINDS[i % 9], health: 0.0, pos: v3(i.to_f32() * 50.0, 0.0, 0.0) }) }
+    for i in 0..1200u64 {
+        for s in mut b.sites { s.dead_for = i.to_f32() / 30.0 }
+        e.update(b, 1.0 / 30.0)
+    }
+    assert e.count() > 500 && e.count() < 2500
 }

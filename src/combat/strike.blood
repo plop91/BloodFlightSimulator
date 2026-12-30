@@ -1,0 +1,168 @@
+/// Surface targets: what they are made of, how they move and die, and where weapons will land.
+namespace flight.combat
+
+/// A fresh surface target standing at `pos`; defences come loaded. Set `skill`, `speed` and
+/// `objective` afterwards.
+pub fn site(kind: SiteKind, team: Team, pos: math.Vec3, heading: f32) -> Site {
+    let missiles: u32 = match kind {
+        .Launcher => 4
+        .Warship => 8
+        _ => 0
+    }
+    Site { kind, team, pos, heading, missiles }
+}
+
+/// Radius that hits on this kind are judged by, for markers and cameras, metres.
+pub fn site_radius(kind: SiteKind) -> f32 {
+    match kind {
+        .Truck | .Tank | .AntiAir | .Launcher => 4.0
+        .FuelTank | .Bunker | .RadarPost => 8.0
+        .CargoShip | .Warship => 45.0
+    }
+}
+
+/// How a kind takes punishment. The last three are amounts of damage that destroy it: bombs on
+/// target, rockets on target, and gun damage in `Loadout.round_damage`.
+@derive(Copy)
+priv struct SiteBuild { wide: f32, long: f32, high: f32, bombs: f32, rockets: f32, rounds: f32 }
+
+/// Half width, half length and height in metres, then the strengths.
+priv fn site_build(kind: SiteKind) -> SiteBuild {
+    match kind {
+        .Truck => SiteBuild { wide: 1.6, long: 4.0, high: 3.2, bombs: 0.15, rockets: 0.4, rounds: 2.0 }
+        .Tank => SiteBuild { wide: 1.9, long: 3.8, high: 2.6, bombs: 0.8, rockets: 2.4, rounds: 45.0 }
+        .FuelTank => SiteBuild { wide: 8.0, long: 8.0, high: 9.0, bombs: 0.25, rockets: 1.0, rounds: 5.0 }
+        .Bunker => SiteBuild { wide: 8.0, long: 8.0, high: 4.5, bombs: 0.85, rockets: 12.0, rounds: 1000000.0 }
+        .RadarPost => SiteBuild { wide: 5.0, long: 5.0, high: 9.0, bombs: 0.3, rockets: 1.1, rounds: 5.0 }
+        .AntiAir => SiteBuild { wide: 2.2, long: 3.5, high: 3.0, bombs: 0.25, rockets: 0.6, rounds: 3.0 }
+        .Launcher => SiteBuild { wide: 2.0, long: 4.0, high: 4.0, bombs: 0.2, rockets: 0.5, rounds: 2.5 }
+        .CargoShip => SiteBuild { wide: 8.0, long: 45.0, high: 14.0, bombs: 2.2, rockets: 14.0, rounds: 80.0 }
+        .Warship => SiteBuild { wide: 6.5, long: 45.0, high: 14.0, bombs: 3.4, rockets: 24.0, rounds: 150.0 }
+    }
+}
+
+priv fn afloat(kind: SiteKind) -> bool { kind is .CargoShip || kind is .Warship }
+
+/// `p` as seen by the site: x to its right, z towards its stern.
+priv fn site_local(s: Site, p: math.Vec3) -> math.Vec3 {
+    let f = flight.heading_dir(s.heading)
+    let d = p.sub(s.pos)
+    math.Vec3 { x: -d.x * f.z + d.z * f.x, y: d.y, z: -(d.x * f.x + d.z * f.z) }
+}
+
+/// Distance from `p` to the site's outline; 0 inside.
+priv fn site_gap(s: Site, p: math.Vec3) -> f32 {
+    let k = site_build(s.kind)
+    let l = site_local(s, p)
+    let x = std.f32.max(l.x.abs() - k.wide, 0.0)
+    let y = std.f32.max(std.f32.max(l.y - k.high, -3.0 - l.y), 0.0)
+    let z = std.f32.max(l.z.abs() - k.long, 0.0)
+    std.f32.sqrt(x * x + y * y + z * z)
+}
+
+/// The first standing site the path `p`..`q` meets, and how far along; index `sites.len()` for none.
+priv fn site_struck(b: Battle, p: math.Vec3, q: math.Vec3) -> (u64, f32) {
+    let who = b.sites.len()
+    let best: f32 = 1.0
+    let reach = p.distance(q)
+    for i in 0..b.sites.len() {
+        let near = reach + 50.0
+        if b.sites[i].pos.distance_sq(q) > near * near { continue }
+        let s = b.sites[i]
+        if s.health <= 0.0 { continue }
+        let k = site_build(s.kind)
+        let at = enter_box(site_local(s, p), site_local(s, q), math.Vec3 { x: -k.wide, y: -3.0, z: -k.long }, math.Vec3 { x: k.wide, y: k.high, z: k.long })
+        if at <= best {
+            best = at
+            who = i
+        }
+    }
+    (who, best)
+}
+
+/// Whether the shooter `by` fights for `team`. Unknown shooters fight for nobody.
+priv fn fights_for(b: Battle, by: u32, team: Team) -> bool {
+    if is_site(by) {
+        let i = (by - SITE_IDS).to_u64()
+        return i < b.sites.len() && b.sites[i].team == team
+    }
+    by.to_u64() < b.fighters.len() && b.fighters[by.to_u64()].team == team
+}
+
+/// Takes `harm` off a site, announcing its end when it comes.
+priv fn hurt_site(mut b: Battle, i: u64, by: u32, harm: f32, at: math.Vec3) {
+    if harm <= 0.0 || b.sites[i].health <= 0.0 { return }
+    b.events.push(.SiteHit { at, site: i.to_u32(), by })
+    b.sites[i].health = flight.clamp01(b.sites[i].health - harm)
+    if b.sites[i].health > 0.0 { return }
+    b.sites[i].target = NOBODY
+    b.sites[i].track = 0.0
+    b.sites[i].firing = false
+    let s = b.sites[i]
+    b.events.push(.Razed { at: s.pos, site: i.to_u32(), by })
+    // Fuel takes its neighbours along. Each tank goes up once, so this ends.
+    if s.kind is .FuelTank { blast(mut b, s.pos.add(math.Vec3 { x: 0.0, y: 4.0, z: 0.0 }), .Bomb, by, false) }
+}
+
+/// Share of a warhead's effect left `gap` metres away, for an effect that spans `reach` metres.
+priv fn fading(gap: f32, reach: f32) -> f32 {
+    let x = 1.0 + (gap / reach) * (gap / reach)
+    1.0 / (x * std.f32.sqrt(x))
+}
+
+/// Sets off a warhead: everything near it suffers, aircraft included.
+priv fn blast(mut b: Battle, at: math.Vec3, weapon: Weapon, by: u32, water: bool) {
+    b.events.push(.Blast { at, by, weapon, water })
+    let bomb = weapon is .Bomb
+    let (ground, air): (f32, f32) = if bomb { (14.0, 45.0) } else { (3.5, 8.0) }
+    for i in 0..b.sites.len() {
+        if b.sites[i].health <= 0.0 { continue }
+        let s = b.sites[i]
+        let k = site_build(s.kind)
+        let harm = fading(site_gap(s, at), ground) / (if bomb { k.bombs } else { k.rockets })
+        if harm > 0.04 { hurt_site(mut b, i, by, harm, at) }
+    }
+    for i in 0..b.fighters.len() {
+        let f = b.fighters[i]
+        if !(f.status is .Flying) { continue }
+        let gap = std.f32.max(f.state.pos.distance(at) - 0.35 * f.spec.length, 0.0)
+        let harm = 1.25 * fading(gap, air)
+        if harm > 0.03 { hurt(mut b, f.id, by, harm, 0.6 * harm, 0.6 * harm, at) }
+    }
+}
+
+/// Whether a site may stand or sail at this spot, coming from height `from`.
+priv fn passable(w: flight.world.World, ship: bool, p: math.Vec3, from: f32, far: f32) -> bool {
+    let h = w.terrain(p.x, p.z)
+    if std.f32.max(p.x.abs(), p.z.abs()) > flight.world.HALF - 200.0 { return false }
+    if ship { h < -2.0 } else { h > 0.5 && (h - from).abs() < 0.4 * far }
+}
+
+/// Drives and sails. Whatever blocks the way is steered around, or waited at.
+priv fn step_sites(mut b: Battle, w: flight.world.World, dt: f32) {
+    for i in 0..b.sites.len() {
+        if b.sites[i].health <= 0.0 {
+            b.sites[i].dead_for += dt
+            continue
+        }
+        if b.sites[i].speed <= 0.0 { continue }
+        let s = b.sites[i]
+        let ship = afloat(s.kind)
+        let (look, room, rate): (f32, f32, f32) = if ship { (260.0, 90.0, 0.06) } else { (45.0, 12.0, 0.6) }
+        let way = flight.heading_dir(s.heading)
+        if !passable(w, ship, s.pos.add(way.scale(look)), s.pos.y, look) {
+            for turn in [0.4f32, -0.4, 0.8, -0.8, 1.3, -1.3, 1.9, -1.9, 2.6, -2.6] {
+                if passable(w, ship, s.pos.add(flight.heading_dir(s.heading + turn).scale(look)), s.pos.y, look) {
+                    s.heading = flight.wrap_angle(s.heading + (if turn > 0.0 { rate } else { -rate }) * dt)
+                    break
+                }
+            }
+        }
+        way = flight.heading_dir(s.heading)
+        if passable(w, ship, s.pos.add(way.scale(room)), s.pos.y, room) {
+            s.pos = s.pos.add(way.scale(s.speed * dt))
+            s.pos.y = w.ground(s.pos.x, s.pos.z)
+        }
+        b.sites[i] = s
+    }
+}

@@ -34,18 +34,24 @@ priv const RADAR: Airframe = Airframe {
 priv const ARMING: f32 = 0.6
 /// A radar missile's own seeker takes over inside this distance.
 priv const ACTIVE: f32 = 3500.0
+/// The same for missiles launched from the surface.
+priv const SITE_ACTIVE: f32 = 1500.0
 priv const TICK: f32 = 0.0084
 priv const FLARE_LIFE: f32 = 3.6
 priv const SALVO: u32 = 4
 priv const MAX_FLARES: u64 = 256
 priv const MAX_MISSILES: u64 = 64
 
-/// Launches from alternate wings. Needs a lock and a missile on the rail.
+/// Launches from alternate wings. Missiles need a lock; everything needs to be on the rail.
 priv fn launch(mut b: Battle, i: u64) {
     let f = b.fighters[i]
     let weapon = f.order.weapon
+    if weapon is .Bomb || weapon is .Rocket {
+        release_store(mut b, i, weapon)
+        return
+    }
     let left = match weapon {
-        .Gun => 0
+        .Gun | .Bomb | .Rocket => 0
         .Heat => f.heat
         .Radar => f.radar
     }
@@ -104,8 +110,14 @@ priv fn keeps_target(mut b: Battle, w: flight.world.World, m: Missile, a: Airfra
     let gap = t.state.pos.sub(m.pos)
     let d = std.f32.max(gap.length(), 1.0)
     if m.age > 0.4 && m.vel.dot(gap) < a.gimbal * d * m.vel.length() && d > 40.0 { return false }
-    if m.weapon is .Radar && d > ACTIVE {
+    if is_site(m.owner) {
+        // Launchers steer it most of the way, so masking and destroying them both help.
+        let i = (m.owner - SITE_IDS).to_u64()
+        if i >= b.sites.len() { return false }
+        if d > SITE_ACTIVE && (b.sites[i].health <= 0.0 || b.sites[i].target != m.target) { return false }
+    } else if m.weapon is .Radar && d > ACTIVE {
         // Until its own seeker can see, it steers by the launching aircraft's radar.
+        if m.owner.to_u64() >= b.fighters.len() { return false }
         let o = b.fighters[m.owner.to_u64()]
         if !(o.status is .Flying) || o.lock.target != m.target || !o.lock.locked || o.order.weapon is .Heat { return false }
     }
@@ -126,8 +138,21 @@ priv fn keeps_target(mut b: Battle, w: flight.world.World, m: Missile, a: Airfra
     } else {
         let beam = flight.clamp01(1.0 - doppler(m.pos, t) / 70.0)
         beam * (0.8 * (bait / (bait + 4.0)) + if look_down(m.pos, t) { 0.5f32 } else { 0.05 })
+            // From below, a target close to the ground melts into its echo.
+            + (if is_site(m.owner) && t.data.agl < 70.0 { 0.5f32 } else { 0.0 })
     }
     risk <= 0.0 || chance(mut b.seed) > 1.0 - std.f32.exp(-risk * dt)
+}
+
+/// What a launch crew gets out of its missiles: share of the warhead's effect, and extra seconds by
+/// which the guidance trails a turning target.
+priv fn site_missile(b: Battle, owner: u32) -> (f32, f32) {
+    if !is_site(owner) || (owner - SITE_IDS).to_u64() >= b.sites.len() { return (1.0, 0.0) }
+    match b.sites[(owner - SITE_IDS).to_u64()].skill {
+        .Rookie => (0.35, 0.9)
+        .Veteran => (0.65, 0.4)
+        .Ace => (1.0, 0.0)
+    }
 }
 
 /// Steering demand by proportional navigation, before limits.
@@ -148,6 +173,8 @@ priv fn step_missiles(mut b: Battle, w: flight.world.World, dt: f32) {
     while i < b.missiles.len() {
         let m = b.missiles[i]
         let a = if m.weapon is .Heat { HEAT } else { RADAR }
+        let (punch, trailing) = site_missile(b, m.owner)
+        a.lag += trailing
         if m.target != NOBODY && !keeps_target(mut b, w, m, a, dt) { m.target = NOBODY }
 
         let alive = true
@@ -173,7 +200,7 @@ priv fn step_missiles(mut b: Battle, w: flight.world.World, dt: f32) {
                     let at = from.lerp(m.pos, s)
                     b.events.push(.Burst { at, who: t.id, by: m.owner })
                     let size = std.f32.clamp(std.f32.pow(11000.0 / t.spec.mass, 0.3), 0.5, 2.0)
-                    let harm = 1.35 * size * (1.0 - miss / a.blast) * (0.85 + 0.3 * chance(mut b.seed))
+                    let harm = 1.35 * size * (1.0 - miss / a.blast) * (0.85 + 0.3 * chance(mut b.seed)) * punch
                     hurt(mut b, t.id, m.owner, harm, 0.8 * harm, 0.6 * harm, at)
                     alive = false
                     break
