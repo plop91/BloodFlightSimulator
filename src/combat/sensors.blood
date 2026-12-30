@@ -11,7 +11,7 @@ priv fn tail_aspect(from: math.Vec3, t: Fighter) -> f32 {
 priv fn heat_range(from: math.Vec3, t: Fighter) -> f32 {
     let tail = tail_aspect(from, t)
     let hot: f32 = if t.spec.engine is .Jet { 1.0 } else { 0.7 }
-    (2600.0 + 4400.0 * tail) * hot * (0.65 + 0.35 * t.state.engine)
+    (2600.0 + 4400.0 * tail) * hot * (0.65 + 0.35 * t.state.engine + 0.35 * t.state.burner)
 }
 
 /// Speed at which the target closes or opens along the sight line: near 0 when it beams us.

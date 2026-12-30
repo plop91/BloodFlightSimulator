@@ -63,7 +63,7 @@ pub fn part_transform(p: Part, s: flight.AircraftState) -> math.Mat4 {
     let back = math.Mat4.from_translation(p.pivot.neg())
     if p.drive is .Fixed { return math.Mat4.IDENTITY }
     if p.drive is .Exhaust {
-        let stretch = 0.25 + 0.95 * flight.clamp01((s.engine - 0.6) * 2.5) + 0.04 * std.f32.sin(s.time * 90.0)
+        let stretch = 0.2 + 0.35 * flight.clamp01((s.engine - 0.6) * 2.5) + 1.1 * s.burner + 0.04 * std.f32.sin(s.time * 90.0)
         return there.mul(math.Mat4.from_scale(v3(1.0, 1.0, stretch))).mul(back)
     }
     there.mul(math.Mat4.from_axis_angle(p.axis, p.travel * deflection(p, s))).mul(back)

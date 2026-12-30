@@ -19,7 +19,7 @@ pub fn blurb(kind: flight.AircraftKind) -> str {
         .Aerobat => "Light aerobatic single. Snappy roll, strong airframe, little self-stability."
         .Commuter => "Twin turboprop for short hops. Climbs hard, lands on modest strips."
         .Airliner => "Twin-jet airliner. Heavy and slow to respond: plan well ahead."
-        .Fighter => "Fly-by-wire jet. Enormous thrust, fast roll, high landing speed."
+        .Fighter => "Agile fly-by-wire jet with an afterburner. High landing speed."
     }
 }
 
@@ -61,18 +61,18 @@ pub fn spec(kind: flight.AircraftKind) -> flight.AircraftSpec {
             retractable: true, thrust: 230000.0, power: 0.0
             cl0: 0.28, cl_alpha: 5.4, alpha_stall: 0.26, cl_flaps: 1.1
             cd0: 0.021, cd_flaps: 0.07, cd_gear: 0.02, k_induced: 0.042
-            roll_power: 0.04, pitch_power: 1.1, yaw_power: 0.06, g_limit: 2.5
+            roll_power: 0.05, pitch_power: 1.3, yaw_power: 0.06, g_limit: 2.5
             v_rotate: 80.0, v_approach: 72.0, v_cruise: 190.0, v_never: 255.0, spool: 5.0
             color_a: math.Vec3 { x: 0.92, y: 0.93, z: 0.95 }, color_b: math.Vec3 { x: 0.0, y: 0.28, z: 0.3 }
         }
         .Fighter => flight.AircraftSpec {
             kind: .Fighter, engine: .Jet, engines: 1
             mass: 11000.0, wing_area: 28.0, span: 9.8, chord: 3.4, length: 15.0, gear_height: 1.9
-            retractable: true, thrust: 118000.0, power: 0.0
-            cl0: 0.05, cl_alpha: 3.7, alpha_stall: 0.42, cl_flaps: 0.3
-            cd0: 0.021, cd_flaps: 0.05, cd_gear: 0.025, k_induced: 0.13
-            roll_power: 0.08, pitch_power: 0.7, yaw_power: 0.07, g_limit: 9.0
-            v_rotate: 72.0, v_approach: 80.0, v_cruise: 230.0, v_never: 420.0, spool: 2.5
+            retractable: true, thrust: 118000.0, burner: 0.45, power: 0.0
+            cl0: 0.05, cl_alpha: 4.2, alpha_stall: 0.47, cl_flaps: 0.3
+            cd0: 0.021, cd_flaps: 0.05, cd_gear: 0.025, k_induced: 0.10
+            roll_power: 0.09, pitch_power: 0.9, yaw_power: 0.08, g_limit: 10.0
+            v_rotate: 72.0, v_approach: 80.0, v_cruise: 230.0, v_never: 420.0, spool: 1.5
             color_a: math.Vec3 { x: 0.3, y: 0.33, z: 0.37 }, color_b: math.Vec3 { x: 0.12, y: 0.13, z: 0.15 }
         }
     }

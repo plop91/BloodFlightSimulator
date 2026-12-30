@@ -33,6 +33,7 @@ at about 10 degrees nose up.
 | Pitch and roll | Mouse, `W` `S` `A` `D` or arrows | Left stick |
 | Rudder and nose wheel | `Q` `E` | LB RB |
 | Throttle | `Shift` up, `Ctrl` down | RT up, LT down |
+| Afterburner (Viper J) | keep holding `Shift` at full throttle | keep holding RT |
 | Flaps down / up | `F` / `V` | D-pad down / up |
 | Gear | `G` | B |
 | Wheel brakes | `Space` or `B` | A |
@@ -48,12 +49,13 @@ In a combat mission some controller buttons change, and these are added:
 | Action | Keyboard and mouse | Controller |
 |---|---|---|
 | Fire the gun | Left button or `X` | A |
-| Launch a missile | `Enter` or middle button | B |
+| Launch a missile | `Space`, `Enter` or middle button | B |
 | Choose gun, heat, radar | `1` `2` `3` | D-pad right steps through them |
 | Next target | `Tab` | D-pad left |
 | Flares | `Z` | X |
 | Look at the target | hold `Y` | hold Y |
 | Camera, gear | `C`, `G` | click left stick, click right stick |
+| Wheel brakes | `B` only | A, on the ground |
 
 The flight assist holds the pitch and heading you leave the aircraft in. Turn it off with `L` for the raw
 aeroplane.
@@ -76,6 +78,8 @@ The other two are unarmed and always fly freely.
 - **Heat missiles** need the target in the seeker circle for a moment and work best from behind. Once
   launched they need no help. Flares can decoy them.
 - **Radar missiles** reach much further, but the target must stay locked until the missile is close.
+- **The afterburner** adds 45% thrust to win back speed after a hard turn, but makes you a much better
+  target for heat missiles.
 - **When `MISSILE` flashes,** drop flares and turn hard across its path.
 - **Damage** weakens the engine and the controls before it brings an aircraft down.
 

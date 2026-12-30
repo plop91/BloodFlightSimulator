@@ -86,7 +86,7 @@ pub fn Hands.take(old: Hands, c: Controls, pitch: f32) -> Hands {
 }
 
 /// Reads one frame of input. `looking` diverts the mouse and right stick to the camera. `combat`
-/// frees the gamepad buttons that `Triggers` needs.
+/// frees the space bar and gamepad buttons that `Triggers` needs.
 pub fn Hands.update(mut h: Hands, i: Input, s: AircraftState, d: FlightData, looking: bool, combat: bool, dt: f32) {
     let c = h.controls
     h.key_pitch = ramp(h.key_pitch, axis(i.down['W'] || i.down[KEY_UP], i.down['S'] || i.down[KEY_DOWN]), dt)
@@ -106,11 +106,13 @@ pub fn Hands.update(mut h: Hands, i: Input, s: AircraftState, d: FlightData, loo
     let roll = std.f32.clamp(h.key_roll + curve(h.mouse_x) + curve(i.pad.lx), -1.0, 1.0)
 
     let power = axis(i.down[KEY_CTRL], i.down[KEY_SHIFT]) + i.pad.rt - i.pad.lt
-    c.throttle = clamp01(c.throttle + power * 0.45 * dt)
+    c.throttle = clamp01(c.throttle + power * 0.8 * dt)
+    // Holding the lever against its stop lights the afterburner.
+    c.burner = c.throttle >= 1.0 && power > 0.3
     if i.hit('F') || i.pad.hit(PAD_DOWN) { c.flaps = std.f32.min(c.flaps + 0.25, 1.0) }
     if i.hit('V') || i.pad.hit(PAD_UP) { c.flaps = std.f32.max(c.flaps - 0.25, 0.0) }
     if i.hit('G') || i.pad.hit(if combat { PAD_RS } else { PAD_B }) { c.gear_down = !c.gear_down }
-    let brake = i.down['B'] || i.down[KEY_SPACE] || (i.pad.held(PAD_A) && (!combat || d.on_ground))
+    let brake = i.down['B'] || (i.down[KEY_SPACE] && !combat) || (i.pad.held(PAD_A) && (!combat || d.on_ground))
     // Parking brake: the start brake lets go once there is power.
     c.brake = if brake { 1.0 } else if c.throttle > 0.08 || d.ground_speed > 2.0 { 0.0 } else { c.brake }
     let trim = axis(i.down[KEY_PGUP] || (!combat && i.pad.held(PAD_LEFT)), i.down[KEY_PGDN] || (!combat && i.pad.held(PAD_RIGHT)))
@@ -147,7 +149,7 @@ pub struct Triggers {
 pub fn Input.triggers(i: Input) -> Triggers {
     Triggers {
         gun: i.down[KEY_LMB] || i.down['X'] || i.pad.held(PAD_A)
-        launch: i.hit(KEY_ENTER) || i.hit(KEY_MMB) || i.pad.hit(PAD_B)
+        launch: i.hit(KEY_SPACE) || i.hit(KEY_ENTER) || i.hit(KEY_MMB) || i.pad.hit(PAD_B)
         flare: i.hit('Z') || i.pad.hit(PAD_X)
         next_target: i.hit(KEY_TAB) || i.pad.hit(PAD_LEFT)
         pick: if i.hit('1') { .Some(.Gun) } else if i.hit('2') { .Some(.Heat) } else if i.hit('3') { .Some(.Radar) } else { .None }

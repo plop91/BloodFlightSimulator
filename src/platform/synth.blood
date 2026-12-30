@@ -18,6 +18,8 @@ pub struct Sound {
     pub engine: flight.EngineKind = .Prop
     /// Engine output, 0 idle .. 1 full; negative for a stopped engine.
     pub level: f32 = 0.0
+    /// Afterburner, 0..1.
+    pub burner: f32 = 0.0
     /// Metres per second, for wind noise.
     pub airspeed: f32 = 0.0
     pub stall: bool = false
@@ -50,6 +52,7 @@ pub struct Synth {
     priv rumble: f32 = 0.0
     priv thump: f32 = 0.0
     priv crash: f32 = 0.0
+    priv burner: f32 = 0.0
     priv gun: f32 = 0.0
     priv gun_phase: f32 = 0.0
     priv barrel: f32 = 0.0
@@ -125,6 +128,7 @@ pub fn Synth.render(mut s: Synth, p: Sound, frames: u64, mut out: Vec<i16>) {
     let want_seek: f32 = if seeker > 0.0 { 0.5 + 0.5 * seeker } else { 0.0 }
     for i in 0..frames {
         s.level += (want_level - s.level) * 0.0004
+        s.burner += (flight.clamp01(p.burner) - s.burner) * 0.0003
         s.running += (want_run - s.running) * 0.0002
         s.wind += (want_wind - s.wind) * 0.0003
         s.stall += (want_stall - s.stall) * 0.004
@@ -151,7 +155,7 @@ pub fn Synth.render(mut s: Synth, p: Sound, frames: u64, mut out: Vec<i16>) {
                 s.low += (n - s.low) * (0.04 + 0.12 * s.level)
                 s.low2 += (s.low - s.low2) * 0.2
                 let a = s.whine * TAU
-                s.low2 * (0.6 + 1.5 * s.level) + (a.sin() + 0.4 * (2.0 * a).sin()) * (0.03 - 0.018 * s.level)
+                s.low2 * (0.6 + 1.5 * s.level + 2.2 * s.burner) + (a.sin() + 0.4 * (2.0 * a).sin()) * (0.03 - 0.018 * s.level)
             }
         }
 

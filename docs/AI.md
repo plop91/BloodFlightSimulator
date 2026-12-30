@@ -139,7 +139,7 @@ pub service Tactics {
 ```
 
 `b.fighters[me]` is the aircraft to fly. An `Order` holds the flight controls and the triggers. `gun` fires
-while true; `launch`, `flare` and `next_target` act once each time they turn true. Unlike `Pilot`, it sees
+while true; `controls.burner` lights the afterburner at full throttle, which `Pilot` actions cannot do yet; `launch`, `flare` and `next_target` act once each time they turn true. Unlike `Pilot`, it sees
 the whole battle, so leave out what a fair pilot could not know. Provide your layer in `main` in place of
 `Tactics.Scripted`. `Mission.step` and `Battle.step` need no window, so fights can run headless.
 

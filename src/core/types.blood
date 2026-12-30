@@ -23,6 +23,8 @@ pub struct Controls {
     /// Elevator trim, -1 .. +1, added to `pitch` at reduced authority.
     pub trim: f32 = 0.0
     pub gear_down: bool = true
+    /// Lights the afterburner, on aircraft that have one, once the engine is at full power.
+    pub burner: bool = false
 }
 
 @derive(Copy, Eq)
@@ -46,6 +48,8 @@ pub struct AircraftSpec {
     pub retractable: bool = false
     /// Total static thrust at sea level, newtons.
     pub thrust: f32 = 3000.0
+    /// Extra share of thrust with the afterburner lit; 0 for none.
+    pub burner: f32 = 0.0
     /// Total shaft power, watts. Limits propeller thrust at speed; 0 for jets.
     pub power: f32 = 120000.0
     pub cl0: f32 = 0.25
@@ -102,6 +106,8 @@ pub struct AircraftState {
     pub gear: f32 = 1.0
     /// Engine output 0..1 after spool lag.
     pub engine: f32 = 0.0
+    /// Afterburner, 0 out .. 1 fully lit.
+    pub burner: f32 = 0.0
     /// Propeller angle, radians, for drawing.
     pub prop_angle: f32 = 0.0
     pub time: f32 = 0.0

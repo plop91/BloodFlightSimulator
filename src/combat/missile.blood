@@ -121,7 +121,7 @@ priv fn keeps_target(mut b: Battle, w: flight.world.World, m: Missile, a: Airfra
     }
     let risk = if m.weapon is .Heat {
         // A hot tailpipe outshines flares; a cool nose does not.
-        let glow = 0.35 + 0.65 * tail_aspect(m.pos, t) * (0.4 + 0.6 * t.state.engine)
+        let glow = 0.35 + 0.65 * tail_aspect(m.pos, t) * (0.4 + 0.6 * t.state.engine + 0.6 * t.state.burner)
         0.28 * (bait / (bait + 4.0)) / glow
     } else {
         let beam = flight.clamp01(1.0 - doppler(m.pos, t) / 70.0)

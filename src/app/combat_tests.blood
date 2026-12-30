@@ -43,14 +43,14 @@ test "a combat mission sends enemies, and every weapon control works" {
     }
 }
 
-test "a locked radar missile leaves on Enter" {
+test "a locked radar missile leaves on Space" {
     provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = airborne(1, 1)
         g.update(tap('3'), STEP)
         let had = g.mission.player().radar
         for i in 0..1200u64 {
             let l = g.mission.player().lock
-            g.update(if l.locked && l.in_range { tap(KEY_ENTER) } else { Input {} }, STEP)
+            g.update(if l.locked && l.in_range { tap(KEY_SPACE) } else { Input {} }, STEP)
             if g.mission.player().radar < had { break }
         }
         assert g.mission.player().radar == had - 1
@@ -142,5 +142,30 @@ test "the AI takes off from a runway into a dogfight" {
             if g.mission.wave > 0 || !(g.screen is .Flying) { break }
         }
         assert g.mission.wave == 1 && g.screen is .Flying
+    }
+}
+
+test "holding Shift lights the afterburner, and it pushes" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let shift = Input {}
+        shift.down[KEY_SHIFT] = true
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, start: 4, weather: 0 }
+        g.begin()
+        for _ in 0..180u64 { g.update(shift, STEP) }
+        assert g.state.burner == 1.0
+        let before = g.data.airspeed
+        for _ in 0..120u64 { g.update(shift, STEP) }
+        let gained = g.data.airspeed - before
+        for _ in 0..60u64 { g.update(Input {}, STEP) }
+        assert g.state.burner == 0.0 && g.controls.throttle == 1.0
+        let dry = g.data.airspeed
+        for _ in 0..120u64 { g.update(Input {}, STEP) }
+        assert gained > g.data.airspeed - dry + 4.0
+
+        g.setup.aircraft = 3
+        g.begin()
+        for _ in 0..600u64 { g.update(shift, STEP) }
+        assert g.state.burner == 0.0
     }
 }

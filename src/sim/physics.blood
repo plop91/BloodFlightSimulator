@@ -210,6 +210,8 @@ priv fn substep(
     st.rudder = slew(st.rudder, std.f32.clamp(c.yaw, -1.0, 1.0), 4.0 * dt)
     st.flaps = slew(st.flaps, flight.clamp01(c.flaps), 0.25 * dt)
     st.engine = slew(st.engine, flight.clamp01(c.throttle), dt / s.spool)
+    let lit = c.burner && s.burner > 0.0 && st.engine > 0.95
+    st.burner = slew(st.burner, if lit { 1.0 } else { 0.0 }, 2.5 * dt)
 
     // Aerodynamic forces in body axes.
     let (cl, stall) = lift(s, alpha, st.flaps)
@@ -224,7 +226,7 @@ priv fn substep(
         + wave + 1.8 * stall * sa * sa + 0.3 * sb * sb
     let force = math.Vec3.ZERO
     let qs = q * s.wing_area
-    let push = thrust(s, st.engine, speed, rho, mach)
+    let push = thrust(s, st.engine, speed, rho, mach) * (1.0 + s.burner * st.burner)
     if speed > 0.5 {
         let along = v.scale(1.0 / speed)
         let up = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }.cross(along).normalize_or_zero()
@@ -298,6 +300,7 @@ priv fn substep(
         st.vel = math.Vec3.ZERO
         st.omega = math.Vec3.ZERO
         st.engine = 0.0
+        st.burner = 0.0
     }
     readings(s, st, speed, mach, alpha, beta, agl, felt, ground.touching, stall)
 }

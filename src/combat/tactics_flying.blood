@@ -212,13 +212,15 @@ priv fn fly_to(f: Fighter, w: flight.world.World, i: Intent, n: Nerves) -> fligh
         throttle: flight.clamp01(power)
         flaps: if !urgent && !heavy && v > goal + 12.0 && turn * v < 3.0 * G { std.f32.min((v - goal - 12.0) / 30.0, 0.8) } else { 0.0 }
         gear_down: false
+        // Buys speed back, but not with a missile looking for a hot tailpipe.
+        burner: power >= 1.0 && v < goal - 5.0 && f.threats == 0
     }
 }
 
 /// Load factor at which full thrust just balances drag.
 priv fn sustained(s: flight.AircraftSpec, v: f32, rho: f32) -> f32 {
     let air = rho / 1.225
-    let push = if s.engine is .Jet { 0.85 * s.thrust * air } else { air * std.f32.min(s.thrust, 0.8 * s.power / v) }
+    let push = if s.engine is .Jet { 0.85 * s.thrust * (1.0 + s.burner) * air } else { air * std.f32.min(s.thrust, 0.8 * s.power / v) }
     let qs = 0.5 * rho * v * v * s.wing_area
     let spare = std.f32.max(push / qs - s.cd0, 0.0)
     std.f32.max(qs * std.f32.sqrt(spare / s.k_induced) / (s.mass * G), 1.0)

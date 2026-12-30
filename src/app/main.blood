@@ -163,6 +163,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         audio.update(flight.platform.Sound {
             engine: g.spec.engine
             level: if live { g.state.engine } else { -1.0 }
+            burner: if live { g.state.burner } else { 0.0 }
             airspeed: if live { g.data.airspeed } else { 0.0 }
             stall: live && g.data.stalled && !g.data.on_ground
             volume: if photo { 0.0 } else { 0.5 }

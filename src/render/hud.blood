@@ -333,13 +333,14 @@ priv fn systems(mut c: Canvas, v: HudView) {
     let row = y + c.px(30.0)
     let bx = x + c.px(78.0)
     let bw = w - c.px(150.0)
+    let lit = v.state.burner > 0.1
     for (name, want, have) in rows {
         c.text(x + c.px(18.0), row, c.px(19.0), .Left, DIM, name)
         c.rect(bx, row - c.px(5.0), bw, c.px(10.0), WHITE.alpha(0.15))
-        c.rect(bx, row - c.px(5.0), bw * flight.clamp01(have), c.px(10.0), if name == "PWR" { ACCENT } else { GOOD })
+        c.rect(bx, row - c.px(5.0), bw * flight.clamp01(have), c.px(10.0), if name != "PWR" { GOOD } else if lit { AMBER } else { ACCENT })
         let mark = bx + bw * flight.clamp01(want)
         c.rect(mark - c.px(1.5), row - c.px(9.0), c.px(3.0), c.px(18.0), WHITE)
-        c.text(x + w - c.px(16.0), row, c.px(19.0), .Right, WHITE, "${whole(want * 100.0)}%")
+        c.text(x + w - c.px(16.0), row, c.px(19.0), .Right, if lit && name == "PWR" { AMBER } else { WHITE }, if lit && name == "PWR" { "A/B" } else { "${whole(want * 100.0)}%" })
         row += c.px(34.0)
     }
     c.text(x + c.px(18.0), row, c.px(19.0), .Left, DIM, "TRIM")

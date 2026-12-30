@@ -55,6 +55,7 @@ priv fn move_fighter(mut b: Battle, w: flight.world.World, wind: flight.Wind, i:
         let power = if f.engine_health < 0.12 { 0.0 } else { 0.3 + 0.7 * f.engine_health }
         s.thrust *= power
         s.power *= power
+        if f.engine_health < 0.4 { s.burner = 0.0 }
         s.cd0 *= 1.0 + 0.8 * (1.0 - flight.clamp01(f.health))
         let grip = 0.35 + 0.65 * f.control_health
         c.pitch = std.f32.clamp(c.pitch, -1.0, 1.0) * grip
