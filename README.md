@@ -35,6 +35,7 @@ at about 10 degrees nose up.
 | Rudder and nose wheel | `Q` `E` | LB RB |
 | Throttle | `Shift` up, `Ctrl` down | RT up, LT down |
 | Afterburner (Viper J) | keep holding `Shift` at full throttle | keep holding RT |
+| Fly-by-wire override (Viper J) | hold `Alt` | hold LB + RB |
 | Flaps down / up | `F` / `V` | D-pad down / up |
 | Gear | `G` | B |
 | Wheel brakes | `Space` or `B` | A |
@@ -108,6 +109,13 @@ The game and a headless training environment ask the same service for actions:
 
 ```blood
 pub service Pilot { fn act(obs: Observation) -> Action }
+### The cobra
+
+Slow the Viper J to 250-400 knots, hold `Alt` and pull hard back. The nose swings up past vertical while the
+jet keeps flying forwards. Let go and it drops back. You lose 60 to 100 knots in under two seconds, so a
+pursuer may fly past in front of you, but you are slow afterwards. Above about 450 knots the computer refuses,
+because the wings would come off. Pull for about a second; a longer pull costs far more speed.
+
 ```
 
 Write a layer for it and name yours in `main` in place of `Pilot.Autopilot`. Opponents work the same way,

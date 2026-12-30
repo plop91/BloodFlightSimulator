@@ -246,8 +246,9 @@ pub fn Window.poll(mut w: Window) -> flight.Input needs { Win } {
             0x12 => w.closing = true
             _ => {}
         }
-        // Alt and F10 alone would open the system menu and freeze the game; Alt+F4 still works.
-        let menu_key = (m.message == 0x104 || m.message == 0x105) && (vk == 0x12 || vk == 0x79)
+        // Alt is a flight control: alone or with other keys it must not open the system menu, which
+        // freezes the game. Alt+F4 still closes the window.
+        let menu_key = (m.message == 0x104 || m.message == 0x105) && vk != 0x73
         if !menu_key { let _ = Win.dispatch(mut m) }
     }
     if Win.is_window(w.hwnd) == 0 {

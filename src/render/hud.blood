@@ -381,6 +381,10 @@ pub fn warning(v: HudView) -> Option<str> {
     let d = v.data
     if !(v.state.crash is .None) { return .None }
     if sinking(v) { return .Some("PULL UP") }
+    if v.controls.unlimited && v.spec.fbw && !d.on_ground {
+        // The override does nothing while it would break the aircraft.
+        return .Some(if flight.sim.override_room(v.spec, d.airspeed, d.altitude) < 0.3 { "TOO FAST" } else { "FBW OFF" })
+    }
     if d.stalled && !d.on_ground { return .Some("STALL") }
     if d.airspeed > v.spec.v_never { return .Some("OVERSPEED") }
     if v.spec.retractable && v.state.gear < 0.5 && d.agl < 150.0 && d.vertical_speed < -1.0 && d.airspeed < v.spec.v_approach * 1.4 {

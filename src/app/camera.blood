@@ -95,7 +95,8 @@ pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.W
                 .mul(math.Quat.from_rotation_x(d.pitch * 0.75))
                 .mul(math.Quat.from_rotation_z(-d.bank * 0.22))
             // Near-vertical flight makes heading jump; use the body's own attitude there.
-            let target = if d.pitch.abs() > 1.25 { s.rot } else { level }
+            // With the nose far off the flight path, as in a cobra, watch from along the path instead.
+            let target = if d.alpha.abs() > 0.65 && d.airspeed > 25.0 { aim(s.vel) } else if d.pitch.abs() > 1.25 { s.rot } else { level }
             e.follow = if e.fresh { target } else { e.follow.slerp(target, 1.0 - std.f32.exp(-4.5 * dt)) }
             let rot = e.follow.mul(look)
             let back = radius * 2.5 * e.zoom

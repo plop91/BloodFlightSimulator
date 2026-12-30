@@ -274,6 +274,7 @@ priv fn Game.flight_input(mut g: Game, i: Input) {
         g.hands.assist = !g.hands.assist
         g.say(if g.hands.assist { "Flight assist on" } else { "Flight assist off" })
     }
+    if i.hit(KEY_ALT) && !g.spec.fbw && !g.ai { g.say("Only the Viper J has fly-by-wire to override") }
     if i.hit('P') { g.screen = .Paused }
 }
 

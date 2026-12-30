@@ -12,6 +12,10 @@ priv const MAX_SUBSTEP: f32 = 0.004166667
 /// Wheel sink rate that breaks the gear, m/s.
 priv const HARD_LANDING: f32 = 4.5
 
+/// Share of the pitch stability that goes with the fly-by-wire limits, and sine of the nozzle's swing.
+priv const LOOSE: f32 = 0.55
+priv const NOZZLE: f32 = 0.2
+
 /// Air density at `altitude` metres (standard atmosphere, troposphere).
 pub fn air_density(altitude: f32) -> f32 {
     let h = std.f32.clamp(altitude, -500.0, 11000.0)
@@ -170,6 +174,16 @@ priv fn airframe_hit(s: flight.AircraftSpec, w: flight.world.World, st: flight.A
     .None
 }
 
+/// How much of the fly-by-wire override is available, 0..1: none at speeds where standing on the
+/// tail would tear the wings off.
+pub fn override_room(s: flight.AircraftSpec, speed: f32, altitude: f32) -> f32 {
+    if !s.fbw { return 0.0 }
+    // Load, in g, that the wing makes at its best angle.
+    let q = 0.5 * air_density(altitude) * speed * speed
+    let load = q * s.wing_area * (s.cl0 + s.cl_alpha * s.alpha_stall) / (s.mass * GRAVITY)
+    1.0 - std.f32.smoothstep(0.95 * s.g_limit, 1.35 * s.g_limit, load)
+}
+
 /// Advances the aircraft by `dt` seconds. A crashed aircraft stays where it stopped.
 pub fn step(
     s: flight.AircraftSpec, w: flight.world.World, wind: flight.Wind, controls: flight.Controls,
@@ -249,9 +263,16 @@ priv fn substep(
     let rolling = -st.omega.z
     let yawing = -st.omega.y
     let turn = 0.25 * rho * std.f32.max(speed, 5.0) * s.wing_area
-    let m_pitch = s.chord * (qs * -s.pitch_power / reach * std.f32.sin(alpha - trimmed)
-        + q_tail * s.wing_area * s.pitch_power * elevator * std.f32.min(g_room, 1.0)
+    // Overridden, the aircraft loses the stability its computer gives it, and the nozzle swivels.
+    let free = if c.unlimited { override_room(s, speed, st.pos.y) } else { 0.0 }
+    // Past the vertical the tail is in the wing's wake, which keeps a long pull from tumbling.
+    let shadow = if free > 0.0 { std.f32.smoothstep(1.3, 1.9, alpha.abs()) } else { 0.0 }
+    let steady = 1.0 - LOOSE * free * (1.0 - shadow)
+    let authority = std.f32.lerp(std.f32.min(g_room, 1.0), 1.0 - shadow, free)
+    let m_pitch = s.chord * (qs * -s.pitch_power / reach * steady * std.f32.sin(alpha - trimmed)
+        + q_tail * s.wing_area * s.pitch_power * elevator * authority
         - turn * 18.0 * s.chord * pitching)
+        + free * (1.0 - shadow) * push * NOZZLE * 0.45 * s.length * elevator
     let m_roll = s.span * (qs * (s.roll_power * st.aileron * fade * limp - 0.06 * sb)
         + turn * s.span * (0.1 * yawing - 0.5 * rolling))
     let m_yaw = s.span * (qs * (0.1 * sb - 0.08 * s.roll_power * st.aileron * fade)

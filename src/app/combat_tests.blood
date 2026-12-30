@@ -169,3 +169,33 @@ test "holding Shift lights the afterburner, and it pushes" {
         assert g.state.burner == 0.0
     }
 }
+
+test "Alt and back-stick fly a cobra, and it comes back" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for held in [false, true] {
+            g.setup = Setup { aircraft: 4, start: 4, weather: 0 }
+            g.begin()
+            // Idle down to a sensible speed first.
+            for _ in 0..1200u64 {
+                if g.data.airspeed < 170.0 { break }
+                let slow = Input {}
+                slow.down[KEY_CTRL] = true
+                g.update(slow, STEP)
+            }
+            let pull = Input {}
+            pull.down['S'] = true
+            pull.down[KEY_ALT] = held
+            let from = g.data.altitude
+            let steepest: f32 = 0.0
+            for _ in 0..84u64 {
+                g.update(pull, STEP)
+                steepest = std.f32.max(steepest, g.data.alpha)
+            }
+            assert (steepest > 1.3) == held
+            for _ in 0..180u64 { g.update(Input {}, STEP) }
+            assert g.screen is .Flying && g.data.alpha < 0.35
+            if held { assert (g.data.altitude - from).abs() < 150.0 }
+        }
+    }
+}

@@ -127,7 +127,7 @@ priv fn paragraph(mut c: Canvas, x: f32, y: f32, width: f32, size: f32, col: Col
     at + size * 1.4
 }
 
-priv const KEYBOARD: [(str, str); 18] = [
+priv const KEYBOARD: [(str, str); 19] = [
     ("W / S", "Nose down / up"),
     ("A / D", "Roll left / right"),
     ("Q / E", "Rudder and nose wheel"),
@@ -141,6 +141,7 @@ priv const KEYBOARD: [(str, str); 18] = [
     ("PgUp / PgDn", "Trim nose down / up"),
     ("C", "Change camera"),
     ("T", "Hand over to the AI pilot"),
+    ("Alt", "Hold: fly-by-wire off (cobra)"),
     ("L", "Flight assist on or off"),
     ("P", "Pause"),
     ("R", "Start again"),
@@ -148,7 +149,7 @@ priv const KEYBOARD: [(str, str); 18] = [
     ("Esc", "Menu"),
 ]
 
-priv const GAMEPAD: [(str, str); 12] = [
+priv const GAMEPAD: [(str, str); 13] = [
     ("Left stick", "Pitch and roll"),
     ("Right stick", "Look around"),
     ("LB / RB", "Rudder"),
@@ -156,6 +157,7 @@ priv const GAMEPAD: [(str, str); 12] = [
     ("D-pad up/down", "Flaps up / down"),
     ("D-pad left/right", "Trim"),
     ("A", "Wheel brakes"),
+    ("LB + RB", "Fly-by-wire off (cobra)"),
     ("B", "Landing gear"),
     ("X", "AI pilot"),
     ("Y", "Change camera"),

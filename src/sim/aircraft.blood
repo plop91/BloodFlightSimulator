@@ -71,7 +71,7 @@ pub fn spec(kind: flight.AircraftKind) -> flight.AircraftSpec {
             retractable: true, thrust: 118000.0, burner: 0.45, power: 0.0
             cl0: 0.05, cl_alpha: 4.2, alpha_stall: 0.47, cl_flaps: 0.3
             cd0: 0.021, cd_flaps: 0.05, cd_gear: 0.025, k_induced: 0.10
-            roll_power: 0.09, pitch_power: 0.9, yaw_power: 0.08, g_limit: 10.0
+            roll_power: 0.09, pitch_power: 0.9, yaw_power: 0.08, g_limit: 10.0, fbw: true
             v_rotate: 72.0, v_approach: 80.0, v_cruise: 230.0, v_never: 420.0, spool: 1.5
             color_a: math.Vec3 { x: 0.3, y: 0.33, z: 0.37 }, color_b: math.Vec3 { x: 0.12, y: 0.13, z: 0.15 }
         }

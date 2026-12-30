@@ -25,6 +25,9 @@ pub struct Controls {
     pub gear_down: bool = true
     /// Lights the afterburner, on aircraft that have one, once the engine is at full power.
     pub burner: bool = false
+    /// Switches the fly-by-wire limits off while held, on aircraft that have them: the nose may go
+    /// far past the stall.
+    pub unlimited: bool = false
 }
 
 @derive(Copy, Eq)
@@ -70,6 +73,8 @@ pub struct AircraftSpec {
     pub yaw_power: f32 = 0.05
     /// Structural/FBW limit; elevator authority fades so it is not exceeded.
     pub g_limit: f32 = 4.0
+    /// Has a fly-by-wire system that `Controls.unlimited` overrides, and a swivelling nozzle.
+    pub fbw: bool = false
     /// Reference speeds, m/s: rotate, approach, cruise, never-exceed.
     pub v_rotate: f32 = 28.0
     pub v_approach: f32 = 33.0
