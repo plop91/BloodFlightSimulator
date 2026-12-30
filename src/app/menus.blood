@@ -1,0 +1,156 @@
+/// The main menu, the pause menu and the settings they share.
+namespace flight
+
+/// What the player asked of a list of rows this frame.
+@derive(Copy, Eq)
+enum Act {
+    Nothing
+    Back
+    Press(u64)
+    Step(u64, i32)
+    Slide(u64)
+}
+
+const TITLE: [str; 4] = ["Fly", "Settings", "Controls", "Quit"]
+const PAUSE: [str; 6] = ["Resume", "Restart flight", "Settings", "Controls", "Change aircraft", "Main menu"]
+
+/// The menu row under the pointer.
+pub fn Zone.row(z: Zone) -> Option<u64> {
+    match z {
+        .Item(r) | .Less(r) | .More(r) | .Slide(r) => .Some(r)
+        _ => .None
+    }
+}
+
+/// The pointer moved or clicked, so it, not the keyboard, picks the row.
+pub fn Input.pointing(i: Input) -> bool { i.mouse_dx != 0.0 || i.mouse_dy != 0.0 || i.down[KEY_LMB] }
+
+/// Moves `cursor` through `n` rows and reports what was chosen.
+fn Input.walk(i: Input, mut cursor: u64, n: u64) -> Act {
+    if i.hit(KEY_DOWN) || i.hit('S') || i.pad.hit(PAD_DOWN) { cursor = (cursor + 1) % n }
+    if i.hit(KEY_UP) || i.hit('W') || i.pad.hit(PAD_UP) { cursor = (cursor + n - 1) % n }
+    if i.pointing() && i.over is .Some(z) {
+        if z.row() is .Some(r) {
+            if r < n { cursor = r }
+        }
+        if i.down[KEY_LMB] && z is .Slide(r) { return .Slide(r) }
+        if i.hit(KEY_LMB) {
+            match z {
+                .Item(r) => return .Press(r)
+                .Less(r) => return .Step(r, -1)
+                .More(r) => return .Step(r, 1)
+                _ => {}
+            }
+        }
+    }
+    if i.hit(KEY_ESC) || i.pad.hit(PAD_B) { return .Back }
+    if i.hit(KEY_ENTER) || i.hit(KEY_SPACE) || i.pad.hit(PAD_A) { return .Press(cursor) }
+    if i.hit(KEY_LEFT) || i.hit('A') || i.pad.hit(PAD_LEFT) { return .Step(cursor, -1) }
+    if i.hit(KEY_RIGHT) || i.hit('D') || i.pad.hit(PAD_RIGHT) { return .Step(cursor, 1) }
+    .Nothing
+}
+
+/// Applies new settings to the flight in progress.
+pub fn Game.configure(mut g: Game, s: Settings) {
+    g.settings = s
+    if g.hands.mouse_fly != s.mouse_fly {
+        g.hands.mouse_x = 0.0
+        g.hands.mouse_y = 0.0
+    }
+    g.hands.mouse_fly = s.mouse_fly
+    g.hands.assist = s.assist
+    g.hands.mouse_speed = s.mouse_speed.to_f32() * 0.01
+    g.hands.invert_mouse = s.invert_mouse
+    g.hands.invert_stick = s.invert_stick
+    g.eye.wide = s.fov.to_f32() * 0.01
+}
+
+pub fn Game.open_title(mut g: Game) {
+    g.open_menu()
+    g.screen = .Title
+    g.cursor = 0
+}
+
+pub fn Game.pause(mut g: Game) {
+    g.screen = .Paused
+    g.cursor = 0
+}
+
+/// Whether the parked aircraft, not a flight, is behind the menu.
+pub fn Game.in_showroom(g: Game) -> bool { g.screen is .Title || g.screen is .Menu }
+
+fn Game.open_settings(mut g: Game) {
+    g.settings_open = true
+    g.settings_cursor = 0
+}
+
+fn Game.title_input(mut g: Game, i: Input) {
+    match i.walk(mut g.cursor, TITLE.len()) {
+        .Press(0) => g.screen = .Menu
+        .Press(1) => g.open_settings()
+        .Press(2) => g.help = true
+        .Press(_) | .Back => g.quit = true
+        _ => {}
+    }
+}
+
+fn Game.pause_input(mut g: Game, i: Input) {
+    if i.hit('P') || i.pad.hit(PAD_START) {
+        g.screen = .Flying
+        return
+    }
+    if i.hit('R') || i.pad.hit(PAD_BACK) {
+        g.begin()
+        return
+    }
+    match i.walk(mut g.cursor, PAUSE.len()) {
+        .Press(0) | .Back => g.screen = .Flying
+        .Press(1) => g.begin()
+        .Press(2) => g.open_settings()
+        .Press(3) => g.help = true
+        .Press(4) => g.open_menu()
+        .Press(_) => g.open_title()
+        _ => {}
+    }
+}
+
+fn Game.settings_input(mut g: Game, i: Input) {
+    let s = g.settings
+    match i.walk(mut g.settings_cursor, SETTINGS_ROWS) {
+        .Back | .Press(SETTINGS_BACK) => g.settings_open = false
+        .Press(SETTINGS_RESET) => s = Settings {}
+        // Pressing a switch flips it; a slider only answers to its arrows and bar.
+        .Press(row) => if s.items()[row].bar is .None { s.nudge(row, 1) }
+        .Step(row, by) => s.nudge(row, by)
+        .Slide(row) => s.slide(row, i.over_at)
+        .Nothing => {}
+    }
+    if s != g.settings { g.configure(s) }
+}
+
+priv fn plain(labels: [str]) -> Vec<flight.render.MenuItem> {
+    let list: Vec<flight.render.MenuItem> = []
+    for l in labels { list.push(flight.render.MenuItem { label: l.clone() }) }
+    list
+}
+
+pub fn Game.title_view(g: Game, gamepad: bool) -> flight.render.ListView {
+    flight.render.ListView {
+        items: plain(TITLE), cursor: g.cursor
+        hint: if gamepad { "D-pad: choose    A: select" } else { "Arrows or mouse: choose    Enter: select    Esc: quit" }
+    }
+}
+
+pub fn Game.pause_view(g: Game, gamepad: bool) -> flight.render.ListView {
+    flight.render.ListView {
+        title: "Paused", items: plain(PAUSE), cursor: g.cursor
+        hint: if gamepad { "A: select    B: resume    Back: restart" } else { "Enter: select    Esc or P: resume    R: restart" }
+    }
+}
+
+pub fn Game.settings_view(g: Game, gamepad: bool) -> flight.render.ListView {
+    flight.render.ListView {
+        title: "Settings", items: g.settings.items(), cursor: g.settings_cursor
+        hint: if gamepad { "D-pad: choose and change    B: back" } else { "Arrows or mouse: choose and change    Esc: back" }
+    }
+}

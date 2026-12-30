@@ -17,6 +17,20 @@ pub struct Gamepad {
     pub pressed: u32 = 0
 }
 
+/// Something on screen the mouse can click. Rows count from 0 in the order they are shown, except in
+/// the aircraft menu, whose option rows start at 1.
+@derive(Copy, Eq)
+pub enum Zone {
+    /// A menu row, its two arrows, and its slider.
+    Item(u64)
+    Less(u64)
+    More(u64)
+    Slide(u64)
+    /// An aircraft in the list, and the button that starts the flight.
+    Aircraft(u64)
+    Go
+}
+
 /// Keys are Windows virtual-key codes (letters and digits are their ASCII capitals).
 @derive(Copy)
 pub struct Input {
@@ -27,5 +41,8 @@ pub struct Input {
     pub mouse_dy: f32 = 0.0
     pub wheel: f32 = 0.0
     pub focused: bool = false
+    /// What a free pointer is over, and how far along it, 0..1 from the left.
+    pub over: Option<Zone> = .None
+    pub over_at: f32 = 0.0
     pub pad: Gamepad = Gamepad {}
 }

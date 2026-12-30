@@ -23,6 +23,17 @@ priv fn sample_menu(cursor: u64) -> MenuView {
     }
 }
 
+priv fn sample_list() -> ListView {
+    ListView {
+        title: "Settings", cursor: 1, hint: "Esc: back"
+        items: [
+            MenuItem { label: "Sound volume", value: "70%", bar: .Some(0.7) },
+            MenuItem { label: "Full screen", value: "Off" },
+            MenuItem { label: "Back" },
+        ]
+    }
+}
+
 priv fn sample_view(style: HudStyle) -> HudView {
     HudView {
         spec: sample_specs()[4]
@@ -59,7 +70,8 @@ test "every screen draws finite triangles at any size" {
         gate_marker(mut c, math.Mat4.IDENTITY, v3(4.0, 0.3, 0.0), 1200.0, "GATE 1")
         menu(mut c, sample_menu(1))
         help(mut c)
-        pause(mut c)
+        title(mut c, sample_list())
+        list(mut c, sample_list())
         crashed(mut c, .Water)
         assert c.verts.len() > 1000 && c.verts.len() % 3 == 0
         assert finite(c)
@@ -132,4 +144,34 @@ test "the override shows, and says when it will not work" {
     v.spec = flight.sim.spec(.Trainer)
     v.data.airspeed = 50.0
     assert warning(v) is .None
+}
+
+/// Every zone on screen, found by probing a grid as the mouse would.
+priv fn probe(c: Canvas) -> Vec<flight.Zone> {
+    let found: Vec<flight.Zone> = []
+    for i in 0..320u64 {
+        for j in 0..180u64 {
+            let hit = c.zone_at(i.to_f32() * c.width / 320.0, j.to_f32() * c.height / 180.0) ?? continue
+            let known = false
+            for z in found { known = known || z == hit.0 }
+            if !known { found.push(hit.0) }
+        }
+    }
+    found
+}
+
+test "every menu row, arrow and slider can be clicked" {
+    for size in [(1920.0f32, 1080.0f32), (1280.0, 720.0)] {
+        let c = Canvas.new(Font {})
+        c.begin(size.0, size.1)
+        list(mut c, sample_list())
+        // Three rows, two of them with arrows, one with a slider.
+        assert probe(c).len() == 8
+        c.begin(size.0, size.1)
+        menu(mut c, sample_menu(1))
+        // Five aircraft, seven rows with arrows, and the fly button.
+        assert probe(c).len() == 27
+        c.begin(size.0, size.1)
+        assert c.zone_at(size.0 * 0.5, size.1 * 0.5) is .None
+    }
 }

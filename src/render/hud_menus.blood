@@ -1,0 +1,87 @@
+/// Lists of rows to pick from: the main menu, the pause menu and the settings.
+namespace flight.render
+
+pub struct MenuItem {
+    pub label: str
+    /// Shown between arrows. Empty for a plain command.
+    pub value: str = ""
+    /// How full the slider is, 0..1, for rows that have one.
+    pub bar: Option<f32> = .None
+}
+
+pub struct ListView {
+    pub title: str = ""
+    pub items: Vec<MenuItem> = []
+    pub cursor: u64 = 0
+    pub hint: str = ""
+}
+
+priv const ROW: f32 = 58.0
+
+/// Draws the rows from `y` down and marks them for the pointer; returns the y below them.
+priv fn rows(mut c: Canvas, x: f32, y: f32, w: f32, v: ListView) -> f32 {
+    let at = y
+    for i in 0..v.items.len() {
+        let item = v.items[i]
+        let on = i == v.cursor
+        let r = Rect { x, y: at, w, h: c.px(ROW - 8.0) }
+        if on {
+            c.panel(r, c.px(7.0), ACCENT.alpha(0.2))
+            c.outline(r, c.px(7.0), c.px(1.8), ACCENT)
+        }
+        c.zone(r, .Item(i))
+        let mid = r.y + r.h * 0.5
+        c.text(x + c.px(20.0), mid, c.px(25.0), .Left, if on { WHITE } else { DIM }, item.label)
+        at += c.px(ROW)
+        if item.value.is_empty() { continue }
+        let more = Rect { x: x + w - c.px(56.0), w: c.px(56.0), ..r }
+        let less = Rect { x: x + w - c.px(420.0), w: c.px(56.0), ..r }
+        let arrow = if on { ACCENT } else { DIM.alpha(0.5) }
+        c.text(more.x + more.w * 0.5, mid, c.px(25.0), .Center, arrow, ">")
+        c.text(less.x + less.w * 0.5, mid, c.px(25.0), .Center, arrow, "<")
+        c.zone(more, .More(i))
+        c.zone(less, .Less(i))
+        if item.bar is .Some(full) {
+            let track = Rect { x: less.x + less.w + c.px(8.0), w: c.px(160.0), ..r }
+            c.rect(track.x, mid - c.px(3.0), track.w, c.px(6.0), WHITE.alpha(0.16))
+            c.rect(track.x, mid - c.px(3.0), track.w * flight.clamp01(full), c.px(6.0), ACCENT)
+            c.disc(track.x + track.w * flight.clamp01(full), mid, c.px(8.0), WHITE)
+            c.zone(track, .Slide(i))
+            c.text(more.x - c.px(4.0), mid, c.px(22.0), .Right, WHITE, item.value)
+        } else {
+            c.text((less.x + more.x + more.w) * 0.5, mid, c.px(22.0), .Center, WHITE, item.value)
+        }
+    }
+    at
+}
+
+/// The main menu, beside the parked aircraft.
+pub fn title(mut c: Canvas, v: ListView) {
+    let w = c.px(700.0)
+    let dark = Color { r: 0.02, g: 0.035, b: 0.06, a: 0.9 }
+    c.rect(0.0, 0.0, w, c.height, dark)
+    c.gradient(w, 0.0, c.px(160.0), c.height, dark, dark.alpha(0.0))
+    let x = c.px(64.0)
+    let y = c.height * 0.5 - c.px(250.0)
+    c.text(x, y, c.px(84.0), .Left, WHITE, "BLOOD")
+    c.text(x, y + c.px(84.0), c.px(84.0), .Left, RED, "FLIGHT")
+    c.text(x, y + c.px(150.0), c.px(21.0), .Left, DIM, "Fly, fight and strike.")
+    let end = rows(mut c, x - c.px(20.0), y + c.px(210.0), w - c.px(120.0), v)
+    c.text(x, end + c.px(40.0), c.px(17.0), .Left, DIM, v.hint)
+}
+
+/// A list in a panel in the middle of the dimmed picture: the pause menu or the settings.
+pub fn list(mut c: Canvas, v: ListView) {
+    dim_screen(mut c, 0.45)
+    let wide = false
+    for item in v.items { wide = wide || !item.value.is_empty() }
+    let w = c.px(if wide { 920.0 } else { 620.0 })
+    let h = c.px(204.0 + ROW * v.items.len().to_f32())
+    let x = (c.width - w) * 0.5
+    let y = (c.height - h) * 0.5
+    c.panel(Rect { x, y, w, h }, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.94 })
+    c.text(x + c.px(48.0), y + c.px(58.0), c.px(40.0), .Left, ACCENT, v.title)
+    c.rect(x + c.px(48.0), y + c.px(92.0), c.px(56.0), c.px(4.0), ACCENT)
+    let _ = rows(mut c, x + c.px(28.0), y + c.px(122.0), w - c.px(56.0), v)
+    c.text(x + c.px(48.0), y + h - c.px(40.0), c.px(17.0), .Left, DIM, v.hint)
+}

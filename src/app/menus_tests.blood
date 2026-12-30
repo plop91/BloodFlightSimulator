@@ -1,0 +1,144 @@
+/// Works the menus and settings through simulated input devices.
+namespace flight
+
+priv const BEAT: f32 = 1.0 / 60.0
+
+priv fn press(mut g: Game, key: u64) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let i = Input { focused: true }
+    i.down[key] = true
+    i.pressed[key] = true
+    g.update(i, BEAT)
+}
+
+priv fn click(mut g: Game, z: Zone, at: f32) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let i = Input { focused: true, over: .Some(z), over_at: at }
+    i.down[KEY_LMB] = true
+    i.pressed[KEY_LMB] = true
+    g.update(i, BEAT)
+}
+
+priv fn pad(mut g: Game, bit: u32) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    g.update(Input { focused: true, pad: Gamepad { connected: true, buttons: bit, pressed: bit } }, BEAT)
+}
+
+test "the main menu leads everywhere, by mouse and by controller" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        click(mut g, .Item(2), 0.5)
+        assert g.help && g.screen is .Title
+        press(mut g, KEY_ESC)
+        assert !g.help && !g.quit
+        click(mut g, .Item(1), 0.5)
+        assert g.settings_open
+        press(mut g, KEY_ESC)
+        assert !g.settings_open && g.screen is .Title && !g.quit
+        pad(mut g, PAD_UP)
+        pad(mut g, PAD_A)
+        assert g.screen is .Menu
+        pad(mut g, PAD_B)
+        assert g.screen is .Title
+        click(mut g, .Item(0), 0.5)
+        click(mut g, .Aircraft(3), 0.5)
+        assert g.setup.aircraft == 3 && g.setup.cursor == 0
+        let time = g.setup.time
+        click(mut g, .More(5), 0.5)
+        assert g.setup.time == time + 1 && g.setup.cursor == 5
+        click(mut g, .Less(5), 0.5)
+        assert g.setup.time == time
+        click(mut g, .Go, 0.5)
+        assert g.screen is .Flying
+        g.open_title()
+        click(mut g, .Item(3), 0.5)
+        assert g.quit
+    }
+}
+
+test "the pause menu resumes, restarts and opens the settings" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 2, start: 4, weather: 0 }
+        g.begin()
+        for _ in 0..240u64 { g.update(Input {}, BEAT) }
+        let at = g.state.pos
+        pad(mut g, PAD_START)
+        assert g.screen is .Paused
+        click(mut g, .Item(2), 0.5)
+        assert g.settings_open && g.screen is .Paused
+        press(mut g, KEY_ESC)
+        assert !g.settings_open && g.screen is .Paused && g.state.pos == at
+        // The click that resumes does not fire, however long it lasts; the next one does.
+        click(mut g, .Item(0), 0.5)
+        assert g.screen is .Flying
+        let held = Input { focused: true }
+        held.down[KEY_LMB] = true
+        for _ in 0..30u64 { g.update(held, BEAT) }
+        assert g.mission.shots == 0
+        g.update(Input { focused: true }, BEAT)
+        for _ in 0..30u64 { g.update(held, BEAT) }
+        assert g.mission.shots > 0
+        press(mut g, KEY_ESC)
+        click(mut g, .Item(1), 0.5)
+        assert g.screen is .Flying && g.mission.shots == 0 && g.state.pos.distance(at) > 50.0
+        press(mut g, 'P')
+        click(mut g, .Item(5), 0.5)
+        assert g.screen is .Title && !g.quit
+    }
+}
+
+test "settings change the flight at once and survive a restart" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.begin()
+        g.pause()
+        g.settings_open = true
+        click(mut g, .Slide(0), 0.32)
+        assert g.settings.volume == 30
+        click(mut g, .Slide(0), 0.0)
+        assert g.settings.loudness() == 0.0
+        click(mut g, .Slide(4), 1.0)
+        click(mut g, .More(2), 0.5)
+        click(mut g, .Item(3), 0.5)
+        click(mut g, .Item(5), 0.5)
+        click(mut g, .Item(7), 0.5)
+        press(mut g, KEY_ESC)
+        press(mut g, 'R')
+        assert g.screen is .Flying
+        assert !g.hands.mouse_fly && g.hands.invert_mouse && !g.hands.assist
+        assert g.hands.mouse_speed == 3.0 && g.eye.wide > 1.04
+        // The keys used in flight change the same settings.
+        press(mut g, 'M')
+        press(mut g, 'L')
+        assert g.settings.mouse_fly && g.settings.assist
+        g.pause()
+        g.settings_open = true
+        click(mut g, .Item(SETTINGS_RESET), 0.5)
+        assert g.settings == Settings {}
+        click(mut g, .Item(SETTINGS_BACK), 0.5)
+        assert !g.settings_open
+    }
+}
+
+priv fn turn(mouse: bool, stick: bool, i: Input) -> f32 {
+    let h = Hands { assist: false, invert_mouse: mouse, invert_stick: stick }
+    h.update(i, AircraftState {}, FlightData {}, false, false, BEAT)
+    h.controls.pitch
+}
+
+test "inverting swaps up and down for the mouse and the stick" {
+    let slide = Input { mouse_dy: 100.0 }
+    assert turn(false, false, slide) > 0.05 && turn(true, false, slide) == -turn(false, false, slide)
+    let push = Input { pad: Gamepad { connected: true, ly: 0.8 } }
+    assert turn(false, false, push) < -0.05 && turn(false, true, push) == -turn(false, false, push)
+}
+
+test "settings are saved, and damaged files are harmless" {
+    provide { std.sys.MemFs } {
+        assert Settings.load("home/BloodFlight") == Settings {}
+        let s = Settings { volume: 0, muted: true, fullscreen: true, fov: 120, mouse_fly: false, mouse_speed: 180, invert_mouse: true, invert_stick: true, assist: false }
+        assert s.save("home/BloodFlight")
+        assert Settings.load("home/BloodFlight") == s
+    }
+    assert Settings.from_text("") == Settings {}
+    assert Settings.from_text("volume=loud\nfov=\n=\nnonsense\nmouse_speed=-4\n") == Settings {}
+    assert Settings.from_text("volume=900\r\nfov=9999\r\nmouse_speed=1\r\n") == Settings { volume: 100, fov: 130, mouse_speed: 20 }
+}

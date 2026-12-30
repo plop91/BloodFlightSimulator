@@ -1,0 +1,150 @@
+/// Preferences the player can change from the main and pause menus, and the file that keeps them.
+namespace flight
+
+@derive(Copy, Eq)
+pub struct Settings {
+    /// Percent.
+    pub volume: u64 = 70
+    pub muted: bool = false
+    pub fullscreen: bool = false
+    /// Field of view of the chase and cockpit cameras, percent of normal.
+    pub fov: u64 = 100
+    pub mouse_fly: bool = true
+    /// Mouse sensitivity, percent.
+    pub mouse_speed: u64 = 100
+    pub invert_mouse: bool = false
+    pub invert_stick: bool = false
+    pub assist: bool = true
+}
+
+/// Rows of the settings menu, top to bottom.
+priv const VOLUME: u64 = 0
+priv const FULLSCREEN: u64 = 1
+priv const FOV: u64 = 2
+priv const MOUSE_FLY: u64 = 3
+priv const MOUSE_SPEED: u64 = 4
+priv const INVERT_MOUSE: u64 = 5
+priv const INVERT_STICK: u64 = 6
+priv const ASSIST: u64 = 7
+pub const SETTINGS_RESET: u64 = 8
+pub const SETTINGS_BACK: u64 = 9
+pub const SETTINGS_ROWS: u64 = 10
+
+/// Lowest, highest and step of a slider row; `None` for the others.
+priv fn span(row: u64) -> Option<(u64, u64, u64)> {
+    match row {
+        VOLUME => .Some((0, 100, 10))
+        FOV => .Some((70, 130, 5))
+        MOUSE_SPEED => .Some((20, 300, 20))
+        _ => .None
+    }
+}
+
+/// How loud to play, 0..1.
+pub fn Settings.loudness(s: Settings) -> f32 { if s.muted { 0.0 } else { s.volume.to_f32() * 0.007 } }
+
+priv fn Settings.level(s: Settings, row: u64) -> u64 {
+    match row {
+        VOLUME => if s.muted { 0 } else { s.volume }
+        FOV => s.fov
+        _ => s.mouse_speed
+    }
+}
+
+priv fn Settings.set_level(mut s: Settings, row: u64, value: u64) {
+    match row {
+        VOLUME => {
+            s.volume = value
+            s.muted = false
+        }
+        FOV => s.fov = value
+        _ => s.mouse_speed = value
+    }
+}
+
+/// Moves a row one step down (-1) or up (1); switches flip either way.
+pub fn Settings.nudge(mut s: Settings, row: u64, step: i32) {
+    if span(row) is .Some((low, high, by)) {
+        let now = s.level(row)
+        s.set_level(row, if step > 0 { std.num.min(now + by, high) } else if now < low + by { low } else { now - by })
+        return
+    }
+    match row {
+        FULLSCREEN => s.fullscreen = !s.fullscreen
+        MOUSE_FLY => s.mouse_fly = !s.mouse_fly
+        INVERT_MOUSE => s.invert_mouse = !s.invert_mouse
+        INVERT_STICK => s.invert_stick = !s.invert_stick
+        ASSIST => s.assist = !s.assist
+        _ => {}
+    }
+}
+
+/// Puts a slider row at `at`, 0..1 along its bar.
+pub fn Settings.slide(mut s: Settings, row: u64, at: f32) {
+    if span(row) is .Some((low, high, by)) {
+        let steps = std.f32.round(clamp01(at) * ((high - low) / by).to_f32()).to_u64()
+        s.set_level(row, low + steps * by)
+    }
+}
+
+/// The rows as the menu shows them.
+pub fn Settings.items(s: Settings) -> Vec<flight.render.MenuItem> {
+    let labels: [str; 8] = ["Sound volume", "Full screen", "Field of view", "Fly with the mouse", "Mouse sensitivity", "Invert mouse up/down", "Invert stick up/down", "Flight assist"]
+    let on = [false, s.fullscreen, false, s.mouse_fly, false, s.invert_mouse, s.invert_stick, s.assist]
+    let list: Vec<flight.render.MenuItem> = []
+    for row in 0..8u64 {
+        let item = flight.render.MenuItem { label: labels[row].clone(), value: if on[row] { "On" } else { "Off" } }
+        if span(row) is .Some((low, high, _)) {
+            let now = s.level(row)
+            item.value = if row == VOLUME && now == 0 { "Off" } else { "$now%" }
+            item.bar = .Some((now - low).to_f32() / (high - low).to_f32())
+        }
+        list.push(item)
+    }
+    list.push(flight.render.MenuItem { label: "Reset to defaults" })
+    list.push(flight.render.MenuItem { label: "Back" })
+    list
+}
+
+pub fn Settings.to_text(s: Settings) -> str {
+    "volume=${s.volume}\nmuted=${s.muted}\nfullscreen=${s.fullscreen}\nfov=${s.fov}\nmouse_fly=${s.mouse_fly}\nmouse_speed=${s.mouse_speed}\ninvert_mouse=${s.invert_mouse}\ninvert_stick=${s.invert_stick}\nassist=${s.assist}\n"
+}
+
+/// Reads what `to_text` wrote. Unknown or damaged lines keep their defaults.
+pub fn Settings.from_text(text: str) -> Settings {
+    let s = Settings {}
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() != 2 { continue }
+        let value = parts[1].trim()
+        let yes = value == "true"
+        let number = std.num.parse_u64(value) catch { _ => 0 }
+        match parts[0].trim() {
+            "volume" => if number > 0 || value == "0" { s.volume = std.num.min(number, 100) }
+            "muted" => s.muted = yes
+            "fullscreen" => s.fullscreen = yes
+            "fov" => if number > 0 { s.fov = std.num.clamp(number, 70, 130) }
+            "mouse_speed" => if number > 0 { s.mouse_speed = std.num.clamp(number, 20, 300) }
+            "mouse_fly" => s.mouse_fly = value != "false"
+            "invert_mouse" => s.invert_mouse = yes
+            "invert_stick" => s.invert_stick = yes
+            "assist" => s.assist = value != "false"
+            _ => {}
+        }
+    }
+    s
+}
+
+/// The player's saved settings, or the defaults when there are none to read.
+pub fn Settings.load(folder: str) -> Settings needs { std.sys.Fs } {
+    Settings.from_text(std.sys.Fs.read_text("$folder/settings.txt") catch { _ => "" })
+}
+
+/// Saves for next time; returns whether it worked.
+pub fn Settings.save(s: Settings, folder: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("$folder/settings.txt", s.to_text())?
+        true
+    } catch { _ => false }
+}

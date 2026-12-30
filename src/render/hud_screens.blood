@@ -1,4 +1,4 @@
-/// Full-screen overlays: start menu, help, pause, crash and mission results.
+/// Full-screen overlays: aircraft menu, help, crash and mission results.
 namespace flight.render
 
 pub struct MenuAircraft {
@@ -14,7 +14,7 @@ pub struct MenuRow {
     pub value: str
 }
 
-/// The start menu. The app keeps the selection and draws the aircraft on the free right side.
+/// The aircraft menu. The app keeps the selection and draws the aircraft on the free right side.
 pub struct MenuView {
     pub aircraft: Vec<MenuAircraft> = []
     pub selected: u64 = 0
@@ -42,6 +42,7 @@ pub fn menu(mut c: Canvas, m: MenuView) {
     for i in 0..m.aircraft.len() {
         let on = i == m.selected
         let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(43.0) }
+        c.zone(r, .Aircraft(i))
         if on {
             c.panel(r, c.px(7.0), ACCENT.alpha(if active { 0.2 } else { 0.09 }))
             if active { c.outline(r, c.px(7.0), c.px(1.8), ACCENT) }
@@ -88,6 +89,9 @@ pub fn menu(mut c: Canvas, m: MenuView) {
     for i in 0..m.rows.len() {
         let on = m.cursor == i + 1
         let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(37.0) }
+        c.zone(r, .Item(i + 1))
+        c.zone(Rect { x: r.x + r.w - c.px(330.0), w: c.px(90.0), ..r }, .Less(i + 1))
+        c.zone(Rect { x: r.x + r.w - c.px(60.0), w: c.px(60.0), ..r }, .More(i + 1))
         if on {
             c.panel(r, c.px(7.0), ACCENT.alpha(0.2))
             c.outline(r, c.px(7.0), c.px(1.8), ACCENT)
@@ -103,9 +107,10 @@ pub fn menu(mut c: Canvas, m: MenuView) {
     }
     y += c.px(18.0)
     let go = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(54.0) }
+    c.zone(go, .Go)
     c.panel(go, c.px(8.0), RED.alpha(0.85))
     c.text(go.x + go.w * 0.5, y + go.h * 0.5, c.px(24.0), .Center, WHITE, if m.gamepad { "PRESS A TO FLY" } else { "PRESS ENTER TO FLY" })
-    let hint = if m.gamepad { "D-pad: choose and change" } else { "Arrows: choose and change    H: controls    Esc: quit" }
+    let hint = if m.gamepad { "D-pad: choose and change    B: main menu" } else { "Arrows or mouse: choose    H: controls    Esc: main menu" }
     c.text(x, y + c.px(76.0), c.px(17.0), .Left, DIM, hint)
 }
 
@@ -127,7 +132,7 @@ priv fn paragraph(mut c: Canvas, x: f32, y: f32, width: f32, size: f32, col: Col
     at + size * 1.4
 }
 
-priv const KEYBOARD: [(str, str); 19] = [
+priv const KEYBOARD: [(str, str); 18] = [
     ("W / S", "Nose down / up"),
     ("A / D", "Roll left / right"),
     ("Q / E", "Rudder and nose wheel"),
@@ -136,32 +141,31 @@ priv const KEYBOARD: [(str, str); 19] = [
     ("Right button", "Hold to look around"),
     ("Wheel", "Zoom"),
     ("F / V", "Flaps down / up"),
+    ("Alt", "Hold: fly-by-wire off (cobra)"),
     ("G", "Landing gear"),
     ("Space / B", "Wheel brakes"),
     ("PgUp / PgDn", "Trim nose down / up"),
     ("C", "Change camera"),
     ("T", "Hand over to the AI pilot"),
-    ("Alt", "Hold: fly-by-wire off (cobra)"),
     ("L", "Flight assist on or off"),
-    ("P", "Pause"),
+    ("Esc / P", "Pause menu and settings"),
     ("R", "Start again"),
     ("N / F11", "Sound / full screen"),
-    ("Esc", "Menu"),
 ]
 
 priv const GAMEPAD: [(str, str); 13] = [
     ("Left stick", "Pitch and roll"),
     ("Right stick", "Look around"),
     ("LB / RB", "Rudder"),
+    ("LB + RB", "Fly-by-wire off (cobra)"),
     ("RT / LT", "Throttle; hold RT: burner"),
     ("D-pad up/down", "Flaps up / down"),
     ("D-pad left/right", "Trim"),
     ("A", "Wheel brakes"),
-    ("LB + RB", "Fly-by-wire off (cobra)"),
     ("B", "Landing gear"),
     ("X", "AI pilot"),
     ("Y", "Change camera"),
-    ("Start", "Menu"),
+    ("Start", "Pause menu"),
     ("Back", "Start again"),
 ]
 
@@ -237,11 +241,6 @@ priv fn notice_box(mut c: Canvas, title: str, tone: Color, detail: str, hint: st
     c.text(r.x + c.px(48.0), r.y + c.px(62.0), c.px(40.0), .Left, tone, title)
     c.text(r.x + c.px(48.0), r.y + c.px(132.0), c.px(21.0), .Left, WHITE, detail)
     c.text(r.x + c.px(48.0), r.y + c.px(182.0), c.px(18.0), .Left, DIM, hint)
-}
-
-pub fn pause(mut c: Canvas) {
-    dim_screen(mut c, 0.45)
-    notice_box(mut c, "Paused", ACCENT, "P resumes the flight.", "R: start again    H: controls    Esc: menu")
 }
 
 /// Explains how the flight ended. Draws nothing while the aircraft is intact.

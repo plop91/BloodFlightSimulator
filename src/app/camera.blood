@@ -13,6 +13,8 @@ pub struct Eye {
     pub zoom: f32 = 1.0
     /// Raises the chase camera, 0..1, so that the aircraft does not hide what it dives at.
     pub raised: f32 = 0.0
+    /// Field of view of the chase and cockpit cameras, 1 is normal.
+    pub wide: f32 = 1.0
     priv follow: math.Quat = math.Quat {}
     priv stand: math.Vec3 = math.Vec3 {}
     priv fresh: bool = true
@@ -68,7 +70,7 @@ priv fn aim(to: math.Vec3) -> math.Quat {
 pub fn Eye.track(mut e: Eye, s: AircraftState, w: flight.world.World, seat: math.Vec3, radius: f32, target: math.Vec3, dt: f32) -> flight.render.Camera {
     if e.view is .Cockpit {
         let pos = s.pos.add(s.rot.mul_vec3(seat.add(math.Vec3.new(0.0, 0.14, 0.0))))
-        return flight.render.Camera { pos, rot: aim(target.sub(pos)), fov: 1.0 }
+        return flight.render.Camera { pos, rot: aim(target.sub(pos)), fov: 1.0 * e.wide }
     }
     let want = aim(target.sub(s.pos))
     // Letting go eases back from here, as `camera` follows on from the same rotation.
@@ -77,7 +79,7 @@ pub fn Eye.track(mut e: Eye, s: AircraftState, w: flight.world.World, seat: math
     let back = radius * 2.5
     let pos = s.pos.add(e.follow.mul_vec3(math.Vec3.new(0.0, back * 0.28, back)))
     pos.y = std.f32.max(pos.y, std.f32.max(w.ground(pos.x, pos.z), 0.0) + 1.2)
-    flight.render.Camera { pos, rot: e.follow, fov: 0.95 }
+    flight.render.Camera { pos, rot: e.follow, fov: 0.95 * e.wide }
 }
 
 /// Places the camera for this frame.
@@ -87,7 +89,7 @@ pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.W
         .Cockpit => flight.render.Camera {
             pos: s.pos.add(s.rot.mul_vec3(seat.add(math.Vec3.new(0.0, 0.14, 0.0))))
             rot: s.rot.mul(look)
-            fov: std.f32.clamp(1.15 * e.zoom, 0.35, 1.7)
+            fov: std.f32.clamp(1.15 * e.zoom * e.wide, 0.35, 1.7)
         }
         .Chase => {
             // Follow heading and pitch, and only a little of the bank.
@@ -102,7 +104,7 @@ pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.W
             let back = radius * 2.5 * e.zoom
             flight.render.Camera {
                 pos: s.pos.add(rot.mul_vec3(math.Vec3.new(0.0, back * (0.15 + 0.14 * e.raised), back)))
-                rot, fov: 0.95
+                rot, fov: 0.95 * e.wide
             }
         }
         .Orbit => {

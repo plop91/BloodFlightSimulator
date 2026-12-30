@@ -32,6 +32,8 @@ priv fn take_off(mut g: Game, seconds: f32) -> f32 needs { flight.ai.Pilot, flig
 test "the menu picks an aircraft and options" {
     provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
+        assert g.screen is .Title
+        hit(mut g, KEY_ENTER)
         assert g.screen is .Menu
         hit(mut g, KEY_DOWN)
         assert g.setup.aircraft == 1
@@ -49,8 +51,15 @@ test "the menu picks an aircraft and options" {
         for _ in 0..30u64 { g.update(keys([], []), DT) }
         assert g.state.pos.distance(at) == 0.0
         hit(mut g, 'P')
+        assert g.screen is .Flying
         hit(mut g, KEY_ESC)
+        assert g.screen is .Paused
+        // Change aircraft, then back out to the main menu.
+        for _ in 0..4u64 { hit(mut g, KEY_DOWN) }
+        hit(mut g, KEY_ENTER)
         assert g.screen is .Menu && !g.quit
+        hit(mut g, KEY_ESC)
+        assert g.screen is .Title && !g.quit
         hit(mut g, KEY_ESC)
         assert g.quit
     }

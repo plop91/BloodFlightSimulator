@@ -14,7 +14,6 @@ pub struct Audio {
     priv memory: u64 = 0
     priv scratch: Vec<i16> = []
     pub synth: Synth = Synth {}
-    pub muted: bool = false
 }
 
 /// Opens the default device. Without one the game simply runs silent.
@@ -41,7 +40,6 @@ pub fn Audio.is_open(a: Audio) -> bool { a.device != 0 }
 /// Refills whichever blocks the device has finished with. Call once per frame.
 pub fn Audio.update(mut a: Audio, sound: Sound) needs { Win, Memory } {
     if a.device == 0 { return }
-    let heard = if a.muted { Sound { volume: 0.0, ..sound } } else { sound }
     for i in 0..BLOCKS {
         let at = a.memory + i * HEADER_BYTES
         let header = WaveHeader {}
@@ -49,7 +47,7 @@ pub fn Audio.update(mut a: Audio, sound: Sound) needs { Win, Memory } {
         // WHDR_INQUEUE: still playing.
         if (header.flags & 0x10) == 0 {
             a.scratch.clear()
-            a.synth.render(heard, FRAMES, mut a.scratch)
+            a.synth.render(sound, FRAMES, mut a.scratch)
             Memory.write_samples(header.data, a.scratch, BLOCK_BYTES)
             if Win.wave_write(a.device, at, HEADER_BYTES.to_u32()) != 0 {
                 // The device went away, for example unplugged headphones.

@@ -57,6 +57,10 @@ pub struct Hands {
     /// The mouse's virtual stick, -1..1.
     pub mouse_x: f32 = 0.0
     pub mouse_y: f32 = 0.0
+    /// Mouse sensitivity, 1 is normal, and whether up and down swap.
+    pub mouse_speed: f32 = 1.0
+    pub invert_mouse: bool = false
+    pub invert_stick: bool = false
     priv key_pitch: f32 = 0.0
     priv key_roll: f32 = 0.0
     priv key_yaw: f32 = 0.0
@@ -80,13 +84,18 @@ pub fn Hands.ready(old: Hands, on_ground: bool, throttle: f32, flaps: f32, pitch
         controls: Controls { throttle, flaps, gear_down: on_ground, brake: if on_ground { 1.0 } else { 0.0 } }
         mouse_fly: old.mouse_fly
         assist: old.assist
+        mouse_speed: old.mouse_speed
+        invert_mouse: old.invert_mouse
+        invert_stick: old.invert_stick
         held_pitch: pitch
     }
 }
 
 /// Takes over from another pilot without moving any lever.
 pub fn Hands.take(old: Hands, c: Controls, pitch: f32) -> Hands {
-    Hands { controls: Controls { pitch: 0.0, roll: 0.0, yaw: 0.0, ..c }, mouse_fly: old.mouse_fly, assist: old.assist, held_pitch: pitch }
+    let h = old.ready(false, 0.0, 0.0, pitch)
+    h.controls = Controls { pitch: 0.0, roll: 0.0, yaw: 0.0, ..c }
+    h
 }
 
 /// Reads one frame of input. `looking` diverts the mouse and right stick to the camera. `combat`
@@ -98,15 +107,15 @@ pub fn Hands.update(mut h: Hands, i: Input, s: AircraftState, d: FlightData, loo
     h.key_yaw = ramp(h.key_yaw, axis(i.down['Q'] || i.pad.held(PAD_LB), i.down['E'] || i.pad.held(PAD_RB)), dt)
 
     if h.mouse_fly && !looking {
-        h.mouse_x = std.f32.clamp(h.mouse_x + i.mouse_dx / 420.0, -1.0, 1.0)
-        h.mouse_y = std.f32.clamp(h.mouse_y + i.mouse_dy / 420.0, -1.0, 1.0)
+        h.mouse_x = std.f32.clamp(h.mouse_x + i.mouse_dx * h.mouse_speed / 420.0, -1.0, 1.0)
+        h.mouse_y = std.f32.clamp(h.mouse_y + i.mouse_dy * h.mouse_speed * flip(h.invert_mouse) / 420.0, -1.0, 1.0)
     }
     // The virtual stick eases back to the middle.
     let ease = std.f32.exp(-0.9 * dt)
     h.mouse_x *= ease
     h.mouse_y *= ease
 
-    let pitch = std.f32.clamp(h.key_pitch + curve(h.mouse_y) - curve(i.pad.ly), -1.0, 1.0)
+    let pitch = std.f32.clamp(h.key_pitch + curve(h.mouse_y) - curve(i.pad.ly) * flip(h.invert_stick), -1.0, 1.0)
     let roll = std.f32.clamp(h.key_roll + curve(h.mouse_x) + curve(i.pad.lx), -1.0, 1.0)
 
     let power = axis(i.down[KEY_CTRL], i.down[KEY_SHIFT]) + i.pad.rt - i.pad.lt
@@ -122,6 +131,7 @@ pub fn Hands.update(mut h: Hands, i: Input, s: AircraftState, d: FlightData, loo
     let trim = axis(i.down[KEY_PGUP] || (!combat && i.pad.held(PAD_LEFT)), i.down[KEY_PGDN] || (!combat && i.pad.held(PAD_RIGHT)))
     c.trim = std.f32.clamp(c.trim + trim * 0.25 * dt, -1.0, 1.0)
 
+    c.unlimited = i.overrides()
     c.pitch = pitch
     c.roll = roll
     c.yaw = h.key_yaw
@@ -132,7 +142,6 @@ pub fn Hands.update(mut h: Hands, i: Input, s: AircraftState, d: FlightData, loo
         c.yaw = std.f32.clamp(4.0 * wrap_angle(h.held_heading - d.heading) + 1.5 * s.omega.y, -1.0, 1.0)
         if c.roll.abs() < 0.04 { c.roll = std.f32.clamp(-3.0 * d.bank, -0.6, 0.6) }
     } else {
-    c.unlimited = i.overrides()
         h.held_heading = d.heading
     }
     h.controls = c
@@ -163,6 +172,8 @@ pub fn Input.triggers(i: Input) -> Triggers {
         gaze: i.down['Y'] || i.pad.held(PAD_Y)
     }
 }
+
+priv fn flip(on: bool) -> f32 { if on { -1.0 } else { 1.0 } }
 
 /// Softens an axis around the centre.
 priv fn curve(x: f32) -> f32 { x * (0.45 + 0.55 * x.abs()) }

@@ -44,6 +44,7 @@ pub struct Canvas {
     pub scale: f32 = 1.0
     pub font: Font = Font {}
     priv clip: Option<Rect> = .None
+    priv zones: Vec<(Rect, flight.Zone)> = []
 }
 
 pub fn Canvas.new(font: Font) -> Canvas { Canvas { font } }
@@ -51,10 +52,23 @@ pub fn Canvas.new(font: Font) -> Canvas { Canvas { font } }
 /// Starts a new frame, keeping the vertex buffer's storage.
 pub fn Canvas.begin(mut c: Canvas, width: f32, height: f32) {
     c.verts.clear()
+    c.zones.clear()
     c.width = std.f32.max(width, 1.0)
     c.height = std.f32.max(height, 1.0)
     c.scale = std.f32.max(std.f32.min(c.width / 1920.0, c.height / 1080.0), 0.4)
     c.clip = .None
+}
+
+/// Marks `r` as clickable this frame. Later zones lie on top of earlier ones.
+pub fn Canvas.zone(mut c: Canvas, r: Rect, z: flight.Zone) { c.zones.push((r, z)) }
+
+/// The zone at a point in pixels, and how far along it the point is, 0..1 from the left.
+pub fn Canvas.zone_at(c: Canvas, x: f32, y: f32) -> Option<(flight.Zone, f32)> {
+    let found: Option<(flight.Zone, f32)> = .None
+    for (r, z) in c.zones {
+        if x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h { found = .Some((z, (x - r.x) / r.w)) }
+    }
+    found
 }
 
 /// Design units to pixels.

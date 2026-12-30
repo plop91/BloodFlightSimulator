@@ -15,7 +15,8 @@ struct Options {
     /// Write a BMP here after `at` simulated seconds, then quit.
     shot: Option<str> = .None
     at: f32 = 5.0
-    menu: bool = false
+    /// Picture this menu instead of a flight.
+    menu: Option<str> = .None
 }
 
 priv const USAGE: str = """
@@ -33,7 +34,7 @@ priv const USAGE: str = """
       --weather 0..3     clear, fair, breezy, overcast
       --view 0..3        chase, cockpit, orbit, fly-by
       --shot FILE.bmp    save a picture after --at seconds (default 5) and quit
-      --menu             with --shot: picture the start menu instead
+      --menu NAME        open at a menu: main, aircraft, pause, settings or controls
     """
 
 priv fn parse(args: Vec<str>) -> Options fails { std.Malformed, std.Overflow } {
@@ -44,10 +45,6 @@ priv fn parse(args: Vec<str>) -> Options fails { std.Malformed, std.Overflow } {
         i += 1
         if flag == "--demo" {
             o.demo = true
-            continue
-        }
-        if flag == "--menu" {
-            o.menu = true
             continue
         }
         if i >= args.len() { fail std.Malformed { at: i } }
@@ -64,6 +61,7 @@ priv fn parse(args: Vec<str>) -> Options fails { std.Malformed, std.Overflow } {
             "--view" => o.view = std.num.min(std.num.parse_u64(value)?, 3)
             "--at" => o.at = std.num.parse_f64(value)?.to_f32()
             "--shot" => o.shot = .Some(value)
+            "--menu" => o.menu = .Some(value)
             _ => fail std.Malformed { at: i }
         }
     }
@@ -100,7 +98,7 @@ priv fn canvas_font(f: flight.gpu.Font) -> flight.render.Font {
     flight.render.Font { cell_w: f.cell_w, cell_h: f.cell_h, u0: a.0, v0: a.1, du: next.0 - a.0, dv: below.1 - a.1 }
 }
 
-priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, flight.ai.Pilot, flight.combat.Tactics, std.sys.Fs, std.sys.Stdio }
+priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, flight.ai.Pilot, flight.combat.Tactics, std.sys.Fs, std.sys.Stdio, std.sys.Env }
     fails { flight.gpu.GpuError, flight.platform.WindowError, std.sys.IoError } {
     let window = flight.platform.Window.open("Blood Flight", flight.platform.WindowOptions { width: 1600, height: 900 })?
     defer flight.platform.Window.close(move window)
@@ -116,7 +114,27 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
     let scene = flight.render.Scene.new(gpu, g.world)?
     let canvas = flight.render.Canvas.new(canvas_font(font))
     let photo = o.shot.is_some()
-    if o.demo || (photo && !o.menu) { g.begin() } else { g.open_menu() }
+    // Photos and demos ignore the player's own settings, so that they repeat exactly.
+    let folder = if photo || o.demo { "" } else if std.sys.Env.var("APPDATA") is .Some(home) { "$home/BloodFlight" } else { "" }
+    if !folder.is_empty() { g.configure(Settings.load(folder)) }
+    let saved = g.settings
+    match o.menu ?? (if o.demo || photo { "" } else { "main" }) {
+        "" => g.begin()
+        "aircraft" => g.open_menu()
+        "pause" => {
+            g.begin()
+            g.pause()
+        }
+        "settings" => {
+            g.open_title()
+            g.settings_open = true
+        }
+        "controls" => {
+            g.open_title()
+            g.help = true
+        }
+        _ => g.open_title()
+    }
 
     let effects = flight.render.Effects.new()
     let flight_time: f32 = 0.0
@@ -131,20 +149,37 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         elapsed += dt
         if photo { input = Input {} }
         // A window dragged behind others should not fly itself into a hill.
-        if !input.focused && !photo && !o.demo && g.screen is .Flying && !g.ai { g.screen = .Paused }
-        if input.hit(KEY_F11) { window.toggle_fullscreen() }
+        if !input.focused && !photo && !o.demo && g.screen is .Flying && !g.ai { g.pause() }
+        if input.focused && !window.mouse_captured() {
+            // The picture on screen is last frame's, and so are its zones.
+            let (x, y) = window.cursor()
+            if canvas.zone_at(x, y) is .Some((zone, at)) {
+                input.over = .Some(zone)
+                input.over_at = at
+            }
+        }
+        if input.hit(KEY_F11) { g.settings.fullscreen = !g.settings.fullscreen }
         if input.hit('N') {
-            audio.muted = !audio.muted
-            g.say(if audio.muted { "Sound off" } else { "Sound on" })
+            g.settings.muted = !g.settings.muted
+            g.say(if g.settings.muted { "Sound off" } else { "Sound on" })
         }
 
         let flying = g.screen is .Flying && !g.help
         window.capture_mouse(flying && input.focused && !photo && ((g.hands.mouse_fly && !g.ai) || g.looking(input)))
         if flying { g.eye.look(input, g.looking(input), dt) }
         g.update(input, dt)
+        if window.fullscreen != g.settings.fullscreen {
+            window.toggle_fullscreen()
+            g.settings.fullscreen = window.fullscreen
+        }
+        // Dragging a slider saves once, at the end.
+        if g.settings != saved && !input.down[KEY_LMB] && !folder.is_empty() {
+            saved = g.settings
+            if !saved.save(folder) { std.sys.Stdio.eprintln("Could not save the settings in $folder") }
+        }
 
         // The mission clock running backwards means a new flight.
-        if g.mission.time < flight_time || g.screen is .Menu { effects.clear() }
+        if g.mission.time < flight_time || g.in_showroom() { effects.clear() }
         flight_time = g.mission.time
         if !(g.screen is .Paused) && !g.help { effects.update(g.mission.battle, dt) }
         // The battle reports its own wrecks, except for airframes that broke up in the air.
@@ -166,7 +201,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
             burner: if live { g.state.burner } else { 0.0 }
             airspeed: if live { g.data.airspeed } else { 0.0 }
             stall: live && g.data.stalled && !g.data.on_ground
-            volume: if photo { 0.0 } else { 0.5 }
+            volume: if photo { 0.0 } else { g.settings.loudness() }
             gun: live && me.firing
             seeker: if live && g.weapon is .Heat && me.heat > 0 { me.lock.progress } else { 0.0 }
             warning: if !live { .None } else if me.threats > 0 { .Missile } else if me.painted { .Painted } else { .None }
@@ -189,7 +224,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
 /// Draws one frame: the world, then the overlay.
 priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.render.Canvas, mut g: Game, mut fx: flight.render.Effects, font: flight.gpu.Font,
     width: i32, height: i32, pad: bool, seat: math.Vec3, radius: f32, dt: f32) needs { flight.platform.Native, flight.platform.Driver } {
-    let menu = g.screen is .Menu
+    let menu = g.in_showroom()
     let still: f32 = if g.screen is .Paused { 0.0 } else { dt }
     let camera = if menu { showroom(g, radius) } else if g.gaze_at() is .Some(target) {
         g.eye.track(g.state, g.world, seat, radius, target, still)
@@ -212,7 +247,7 @@ priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.r
 
     c.begin(width.to_f32(), height.to_f32())
     if menu {
-        flight.render.menu(mut c, g.menu_view(pad))
+        if g.screen is .Menu { flight.render.menu(mut c, g.menu_view(pad)) } else if !g.settings_open && !g.help { flight.render.title(mut c, g.title_view(pad)) }
     } else {
         if !combat {
             // The map picture goes under its markers.
@@ -220,8 +255,9 @@ priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.r
             scene.draw_ui(gpu, width, height, c.verts, scene.map, true)
             c.begin(width.to_f32(), height.to_f32())
         }
-        overlay(mut c, g, frame)
+        overlay(mut c, g, frame, pad)
     }
+    if g.settings_open && !g.help { flight.render.list(mut c, g.settings_view(pad)) }
     if g.help { flight.render.help(mut c) }
     scene.draw_ui(gpu, width, height, c.verts, font.texture, false)
 }
@@ -240,7 +276,7 @@ priv fn aircraft(g: Game) -> Vec<flight.render.AircraftDraw> {
     let list: Vec<flight.render.AircraftDraw> = []
     if !g.in_combat() {
         let l = flight.combat.loadout(g.kind())
-        let armed = g.screen is .Menu && !(g.chosen() is .Free)
+        let armed = g.in_showroom() && !(g.chosen() is .Free)
         list.push(flight.render.AircraftDraw {
             kind: g.kind(), state: g.state, shadow_ground: g.surface(g.state.pos)
             heat: if armed { l.heat } else { 0 }, radar: if armed { l.radar } else { 0 }
@@ -283,7 +319,7 @@ priv fn battle_sounds(mut synth: flight.platform.Synth, g: Game) {
 }
 
 /// Flight instruments, map markers and messages.
-priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame) {
+priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame, pad: bool) {
     let combat = g.in_combat()
     let cockpit = g.eye.view is .Cockpit && g.gaze_at() is .None
     let focal = 0.5 * c.height / std.f32.tan(frame.camera.fov * 0.5)
@@ -309,7 +345,7 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
     }
     if !g.help {
         match g.screen {
-            .Paused => flight.render.pause(mut c)
+            .Paused => if !g.settings_open { flight.render.list(mut c, g.pause_view(pad)) }
             .Crashed => {
                 let by = g.killer()
                 if by.is_empty() { flight.render.crashed(mut c, g.state.crash) } else { flight.render.shot_down(mut c, by) }

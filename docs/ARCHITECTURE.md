@@ -11,7 +11,7 @@ look upward in this list:
 | `ai` | `flight.ai` | Observations, actions, training environment, autopilot | no |
 | `render` | `flight.render` | Aircraft models, HUD draw list, shaders, scene | through `flight.gpu` |
 | `platform` | `flight.platform`, `flight.gpu` | Window, input, sound, OpenGL 3.3 | yes, Win32 FFI |
-| `app` | `flight` | Game loop, menus, cameras, input mapping | wires services |
+| `app` | `flight` | Game loop, menus, settings, cameras, input mapping | wires services |
 
 ## Interfaces
 
@@ -29,6 +29,7 @@ flight.sim    KINDS: [AircraftKind; 5]   spec(kind) -> AircraftSpec
               step(spec, w: World, wind, controls, mut state, dt) -> FlightData
 flight.render model(spec) -> Model       // meshes for body, propeller, gear, control surfaces
               Canvas + hud(...)          // builds Vec<Vertex2>
+              Canvas.zone(r, z)          // marks what the mouse can click; next frame's Input.over
 flight.gpu    Device, Program, GpuMesh, Texture
 flight.platform  Window, Audio
 flight.ai     Observation, Action, Env (reset/step), service Pilot
