@@ -70,6 +70,8 @@ test "every screen draws finite triangles at any size" {
         gate_marker(mut c, math.Mat4.IDENTITY, v3(4.0, 0.3, 0.0), 1200.0, "GATE 1")
         menu(mut c, sample_menu(1))
         help(mut c)
+        aim_marks(mut c, math.Mat4.IDENTITY, v3(0.2, 0.3, 0.0), .Some(v3(0.1, 0.0, 0.0)))
+        aim_marks(mut c, math.Mat4.IDENTITY, v3(4.0, 0.3, 0.0), .None)
         title(mut c, sample_list())
         list(mut c, sample_list())
         crashed(mut c, .Water)

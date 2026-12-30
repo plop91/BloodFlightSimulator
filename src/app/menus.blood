@@ -53,11 +53,12 @@ fn Input.walk(i: Input, mut cursor: u64, n: u64) -> Act {
 /// Applies new settings to the flight in progress.
 pub fn Game.configure(mut g: Game, s: Settings) {
     g.settings = s
-    if g.hands.mouse_fly != s.mouse_fly {
+    if g.hands.steering != s.steering {
+        g.hands.face(g.state.rot)
         g.hands.mouse_x = 0.0
         g.hands.mouse_y = 0.0
     }
-    g.hands.mouse_fly = s.mouse_fly
+    g.hands.steering = s.steering
     g.hands.assist = s.assist
     g.hands.mouse_speed = s.mouse_speed.to_f32() * 0.01
     g.hands.invert_mouse = s.invert_mouse

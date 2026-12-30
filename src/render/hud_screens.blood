@@ -137,7 +137,7 @@ priv const KEYBOARD: [(str, str); 18] = [
     ("A / D", "Roll left / right"),
     ("Q / E", "Rudder and nose wheel"),
     ("Shift / Ctrl", "Throttle; hold Shift: burner"),
-    ("Mouse", "Fly (M turns it on or off)"),
+    ("Mouse", "Aim (M changes steering)"),
     ("Right button", "Hold to look around"),
     ("Wheel", "Zoom"),
     ("F / V", "Flaps down / up"),

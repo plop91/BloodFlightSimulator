@@ -26,12 +26,13 @@ Windows 10 or 11, with a graphics card that supports OpenGL 3.3.
 If PowerShell refuses to run it, use `powershell -ExecutionPolicy Bypass -File blood.ps1 ...`.
 
 **Your first take-off:** hold `Shift` until the throttle is full. The assist keeps you straight. When the
-speed tape leaves the red (about 60 knots in the Kestrel 160), ease the mouse back or tap `S`, then let go
-at about 10 degrees nose up.
+speed tape leaves the red (about 60 knots in the Kestrel 160), move the mouse up until the circle sits a
+little above the horizon. The aircraft lifts off and follows it.
 
 | Action | Keyboard and mouse | Controller |
 |---|---|---|
-| Pitch and roll | Mouse, `W` `S` `A` `D` or arrows | Left stick |
+| Steer | Mouse: point the circle where you want to go | Left stick |
+| Pitch and roll by hand | `W` `S` `A` `D` or arrows | Left stick |
 | Rudder and nose wheel | `Q` `E` | LB RB |
 | Throttle | `Shift` up, `Ctrl` down | RT up, LT down |
 | Afterburner (Viper J) | keep holding `Shift` at full throttle | keep holding RT |
@@ -42,7 +43,7 @@ at about 10 degrees nose up.
 | Trim down / up | `PgUp` / `PgDn` | D-pad left / right |
 | Camera, look, zoom | `C`, right button, wheel | Y, right stick |
 | AI pilot on or off | `T` | X |
-| Mouse flying, flight assist | `M`, `L` | |
+| Change steering, flight assist | `M`, `L` | |
 | Pause menu, restart | `Esc` or `P`, `R` | Start, Back |
 | Help, sound, full screen | `H`, `N`, `F11` | |
 
@@ -59,13 +60,28 @@ In a combat mission some controller buttons change, and these are added:
 | Camera, gear | `C`, `G` | click left stick, click right stick |
 | Wheel brakes | `B` only | A, on the ground |
 
-The flight assist holds the pitch and heading you leave the aircraft in. Turn it off with `L` for the raw
-aeroplane.
+Outside mouse aim, the flight assist holds the pitch and heading you leave the aircraft in. Turn it off with
+`L` for the raw aeroplane.
+
+### Steering
+
+`M` or the settings choose what the mouse does:
+
+- **Mouse aim** (the default) works as in War Thunder. The mouse moves a circle and the camera looks along
+  it. An instructor flies the nose, shown by a cross, onto the circle: it rolls into the turn, pulls as hard
+  as the wing and the airframe allow, and levels out. `W` `S` `A` `D` `Q` `E` take over for as long as you hold
+  them, for a roll, a loop or a tighter pull; then the nose returns to the circle. Hold the right button to
+  look around without turning.
+- **Mouse stick** moves the stick itself, which springs back to the middle. The flight assist holds the
+  attitude you leave.
+- **Keys only** ignores the mouse.
+
+Moving a controller's stick takes over from the mouse aim until you move the mouse again.
 
 ### Menus and settings
 
 The game opens on a main menu; `Fly` leads to the aircraft and mission. `Esc` during a flight opens the
-pause menu. Both lead to the settings: sound volume, full screen, field of view, mouse flying and
+pause menu. Both lead to the settings: sound volume, full screen, field of view, steering, mouse
 sensitivity, inverted mouse or stick, and flight assist. Work the menus with the arrows, the mouse or a
 controller. Settings apply at once and are kept in `%APPDATA%\BloodFlight\settings.txt`; delete that file to
 start afresh.
@@ -111,7 +127,7 @@ Rookies and veterans carry fewer missiles and weaker ammunition than you. Aces h
 
 ### The cobra
 
-Slow the Viper J to 250-400 knots, hold `Alt` and pull hard back. The nose swings up past vertical while the
+Slow the Viper J to 250-400 knots, hold `Alt` and pull hard back with `S`, or throw the mouse aim straight up. The nose swings up past vertical while the
 jet keeps flying forwards. Let go and it drops back. You lose 60 to 100 knots in under two seconds, so a
 pursuer may fly past in front of you, but you are slow afterwards. Above about 450 knots the computer refuses,
 because the wings would come off. Pull for about a second; a longer pull costs far more speed.

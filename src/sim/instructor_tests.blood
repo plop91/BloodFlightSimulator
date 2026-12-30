@@ -1,0 +1,99 @@
+namespace flight.sim
+
+priv const FRAME: f32 = 1.0 / 60.0
+
+/// How a turn onto a new aim went.
+@derive(Copy)
+priv struct Trial {
+    /// Seconds until the nose stayed within a degree of the aim; 99 if never.
+    settle: f32 = 99.0
+    /// Furthest past the aim afterwards, radians, and the error at the end.
+    past: f32 = 0.0
+    error: f32 = 9.0
+    bank: f32 = 0.0
+    peak_g: f32 = 0.0
+    peak_alpha: f32 = 0.0
+    climb: f32 = 0.0
+    /// Sign changes of the roll rate in the last five seconds, above a slow 0.05 rad/s.
+    wobbles: u32 = 0
+    crash: flight.Crash = .None
+}
+
+/// Cruises, then points `right` and `up` radians away for `seconds`.
+priv fn trial(kind: flight.AircraftKind, right: f32, up: f32, wind: flight.Wind, seconds: f32) -> Trial {
+    let s = spec(kind)
+    let w = flight.world.World.flat()
+    let st = spawn_air(s, math.Vec3.new(0.0, 2500.0, 0.0), 0.0, 0.9 * s.v_cruise)
+    let c = flight.Controls { throttle: 0.8, gear_down: false }
+    let d = step(s, w, wind, c, mut st, FRAME)
+    let nose = st.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    for _ in 0..180u64 { d = step(s, w, wind, instruct(s, st, d, nose, c, false), mut st, FRAME) }
+    let pitch = std.f32.asin(nose.y) + up
+    let aim = flight.heading_dir(right).scale(std.f32.cos(pitch))
+    aim.y = std.f32.sin(pitch)
+    let r = Trial {}
+    let from = d.altitude
+    let near = false
+    let sign: f32 = 0.0
+    for i in 0..(seconds / FRAME).to_u64() {
+        d = step(s, w, wind, instruct(s, st, d, aim, c, false), mut st, FRAME)
+        if !(st.crash is .None) {
+            r.crash = st.crash
+            break
+        }
+        let off = std.f32.acos(std.f32.clamp(st.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)).dot(aim), -1.0, 1.0))
+        r.peak_g = std.f32.max(r.peak_g, d.g_load.abs())
+        r.peak_alpha = std.f32.max(r.peak_alpha, d.alpha)
+        if off < 0.0175 {
+            if !near && r.settle > 98.0 { r.settle = i.to_f32() * FRAME }
+            near = true
+        } else if near {
+            r.past = std.f32.max(r.past, off)
+            r.settle = 99.0
+            near = false
+        }
+        r.error = off
+        if i.to_f32() * FRAME > seconds - 5.0 && st.omega.z.abs() > 0.05 && st.omega.z * sign <= 0.0 {
+            if sign != 0.0 { r.wobbles += 1 }
+            sign = st.omega.z
+        }
+    }
+    r.bank = d.bank
+    r.climb = d.altitude - from
+    r
+}
+
+priv fn gusts(on: bool) -> flight.Wind { if on { flight.Wind { steady: math.Vec3.new(7.0, 0.0, 0.0), turbulence: 1.8 } } else { flight.Wind {} } }
+
+test "every aircraft puts its nose on the aim and keeps it there" {
+    for gusty in [false, true] {
+        for kind in KINDS {
+            let slow: f32 = if kind is .Airliner { 2.0 } else { 1.0 }
+            for (right, up, limit) in [(0.0f32, 0.05f32, 1.2f32), (0.03, 0.0, 0.9), (-0.1, 0.0, 2.6), (0.4, 0.0, 4.0), (-1.57, 0.0, 9.0), (0.0, -0.3, 5.0)] {
+                let r = trial(kind, right, up, gusts(gusty), 22.0)
+                assert r.crash is .None
+                assert r.settle < limit * slow
+                assert r.error < 0.0175 && r.past < 0.04
+                assert r.bank.abs() < 0.6 && r.peak_alpha < spec(kind).alpha_stall
+                assert r.peak_g < 0.97 * spec(kind).g_limit
+                // Calm air leaves nothing to correct, so the wings must not rock.
+                if !gusty { assert r.wobbles <= 2 }
+            }
+        }
+    }
+}
+
+test "turning round keeps the height" {
+    for kind in KINDS {
+        let r = trial(kind, 3.1, 0.0, gusts(false), 40.0)
+        assert r.crash is .None && r.settle < 38.0
+        assert r.climb.abs() < 500.0
+    }
+}
+
+test "pointing straight up in a small aeroplane ends in a stall, not a wreck" {
+    for kind in KINDS {
+        let r = trial(kind, 0.0, 1.5, gusts(true), 20.0)
+        assert r.crash is .None
+    }
+}

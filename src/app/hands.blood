@@ -47,12 +47,37 @@ pub fn Gamepad.held(p: Gamepad, bit: u32) -> bool { (p.buttons & bit) != 0 }
 /// The fly-by-wire override is held: Alt, or both shoulder buttons.
 pub fn Input.overrides(i: Input) -> bool { i.down[KEY_ALT] || (i.pad.held(PAD_LB) && i.pad.held(PAD_RB)) }
 
+/// What the mouse does in flight.
+@derive(Copy, Eq)
+pub enum Steering {
+    /// Moves an aim that the instructor flies the nose onto.
+    Aim
+    /// Moves the stick itself.
+    Stick
+    /// Nothing: keys or a controller fly.
+    Keys
+}
+
+/// Radians the aim turns per pixel of mouse travel.
+priv const AIM_RATE: f32 = 0.0018
+/// Furthest the aim may stray from the nose in the cockpit, radians, so that it stays in view.
+priv const SEAT_CONE: f32 = 0.45
+
 /// The human pilot's hands: lever positions and smoothed stick axes.
 @derive(Copy)
 pub struct Hands {
     pub controls: Controls = Controls {}
-    /// Whether mouse motion moves the stick, and whether the flight assist is on.
-    pub mouse_fly: bool = true
+    pub steering: Steering = .Aim
+    /// Where the mouse aims: a view direction with its own idea of up.
+    pub aim: math.Quat = math.Quat {}
+    /// The view is from the cockpit, and its field of view, 1 for normal.
+    pub seated: bool = false
+    pub fine: f32 = 1.0
+    /// Seconds since the mouse last moved the aim.
+    priv rested: f32 = 0.0
+    /// A controller's stick took over from the mouse.
+    priv by_stick: bool = false
+    /// Whether the flight assist is on.
     pub assist: bool = true
     /// The mouse's virtual stick, -1..1.
     pub mouse_x: f32 = 0.0
@@ -82,7 +107,8 @@ priv fn ramp(now: f32, want: f32, dt: f32) -> f32 {
 pub fn Hands.ready(old: Hands, on_ground: bool, throttle: f32, flaps: f32, pitch: f32) -> Hands {
     Hands {
         controls: Controls { throttle, flaps, gear_down: on_ground, brake: if on_ground { 1.0 } else { 0.0 } }
-        mouse_fly: old.mouse_fly
+        steering: old.steering
+        aim: old.aim
         assist: old.assist
         mouse_speed: old.mouse_speed
         invert_mouse: old.invert_mouse
@@ -98,15 +124,65 @@ pub fn Hands.take(old: Hands, c: Controls, pitch: f32) -> Hands {
     h
 }
 
+/// Whether the mouse aim has the aircraft.
+pub fn Hands.aiming(h: Hands) -> bool { h.steering is .Aim && !h.by_stick }
+
+/// Aims where the aircraft points.
+pub fn Hands.face(mut h: Hands, rot: math.Quat) {
+    let nose = rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
+    h.aim = math.Quat.from_rotation_y(std.f32.atan2(-nose.x, -nose.z)).mul(math.Quat.from_rotation_x(std.f32.asin(std.f32.clamp(nose.y, -1.0, 1.0))))
+}
+
+pub fn Hands.aim_dir(h: Hands) -> math.Vec3 { h.aim.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }) }
+
+/// Swings the aim with the mouse, in the frame the player sees it in.
+priv fn Hands.point(mut h: Hands, i: Input, rot: math.Quat, looking: bool, dt: f32) {
+    h.rested += dt
+    if !looking && (i.mouse_dx != 0.0 || i.mouse_dy != 0.0) {
+        h.rested = 0.0
+        let k = AIM_RATE * h.mouse_speed * h.fine
+        let turn = math.Quat.from_rotation_y(-i.mouse_dx * k).mul(math.Quat.from_rotation_x(-i.mouse_dy * k * flip(h.invert_mouse)))
+        let frame = if h.seated { rot } else { h.aim }
+        h.aim = frame.mul(turn).mul(frame.conjugate()).mul(h.aim).normalize_or_identity()
+    }
+    if h.seated {
+        let nose = rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
+        let off = std.f32.acos(std.f32.clamp(nose.dot(h.aim_dir()), -1.0, 1.0))
+        if off > SEAT_CONE {
+            // Straight behind has no nearest way round; start again from the nose.
+            if off > 3.0 { h.face(rot) } else {
+                let from = h.aim_dir()
+                let axis = from.cross(nose).normalize_or_zero()
+                h.aim = math.Quat.from_axis_angle(axis, off - SEAT_CONE).mul(h.aim).normalize_or_identity()
+            }
+        }
+    }
+    // Bring the horizon level again, except near the vertical, where level means nothing. Upside
+    // down, wait for the mouse to rest: turning the view over would spoil a loop.
+    let right = h.aim.mul_vec3(math.Vec3 { x: 1.0, y: 0.0, z: 0.0 })
+    let up = h.aim.mul_vec3(math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    if up.y < 0.0 && h.rested < 0.3 { return }
+    let flat = std.f32.hypot(right.y, up.y)
+    let tilt = std.f32.atan2(-right.y, up.y)
+    h.aim = h.aim.mul(math.Quat.from_rotation_z(tilt * (1.0 - std.f32.exp(-4.0 * flat * flat * flat * dt)))).normalize_or_identity()
+}
+
 /// Reads one frame of input. `looking` diverts the mouse and right stick to the camera. `combat`
 /// frees the space bar and gamepad buttons that `Triggers` needs.
-pub fn Hands.update(mut h: Hands, i: Input, s: AircraftState, d: FlightData, looking: bool, combat: bool, dt: f32) {
+pub fn Hands.update(mut h: Hands, i: Input, spec: AircraftSpec, s: AircraftState, d: FlightData, looking: bool, combat: bool, dt: f32) {
     let c = h.controls
     h.key_pitch = ramp(h.key_pitch, axis(i.down['W'] || i.down[KEY_UP], i.down['S'] || i.down[KEY_DOWN]), dt)
     h.key_roll = ramp(h.key_roll, axis(i.down['A'] || i.down[KEY_LEFT], i.down['D'] || i.down[KEY_RIGHT]), dt)
     h.key_yaw = ramp(h.key_yaw, axis(i.down['Q'] || i.pad.held(PAD_LB), i.down['E'] || i.pad.held(PAD_RB)), dt)
 
-    if h.mouse_fly && !looking {
+    // Whichever of the mouse and the controller moved last flies.
+    if i.pad.lx.abs() + i.pad.ly.abs() > 0.05 {
+        h.by_stick = true
+    } else if h.by_stick && !looking && i.mouse_dx.abs() + i.mouse_dy.abs() > 1.0 {
+        h.by_stick = false
+        h.face(s.rot)
+    }
+    if h.steering is .Stick && !looking {
         h.mouse_x = std.f32.clamp(h.mouse_x + i.mouse_dx * h.mouse_speed / 420.0, -1.0, 1.0)
         h.mouse_y = std.f32.clamp(h.mouse_y + i.mouse_dy * h.mouse_speed * flip(h.invert_mouse) / 420.0, -1.0, 1.0)
     }
@@ -135,6 +211,18 @@ pub fn Hands.update(mut h: Hands, i: Input, s: AircraftState, d: FlightData, loo
     c.pitch = pitch
     c.roll = roll
     c.yaw = h.key_yaw
+    if h.aiming() {
+        h.point(i, s.rot, looking, dt)
+        // The instructor flies whatever the keys leave alone.
+        let own = flight.sim.instruct(spec, s, d, h.aim_dir(), c, h.key_pitch.abs() > 0.3)
+        c.pitch = std.f32.lerp(own.pitch, h.key_pitch, h.key_pitch.abs())
+        c.roll = std.f32.lerp(own.roll, h.key_roll, h.key_roll.abs())
+        c.yaw = std.f32.lerp(own.yaw, h.key_yaw, h.key_yaw.abs())
+        h.held_pitch = d.pitch
+        h.held_heading = d.heading
+        h.controls = c
+        return
+    }
     // With the limits off the pilot has the nose; the assist takes it up again where they leave it.
     if h.assist && !d.on_ground && !c.unlimited { h.steady(mut c, s, d, dt) } else { h.held_pitch = d.pitch }
     if h.assist && d.on_ground && d.ground_speed > 1.0 && c.yaw.abs() < 0.04 {

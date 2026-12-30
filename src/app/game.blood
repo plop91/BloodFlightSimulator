@@ -160,6 +160,7 @@ pub fn Game.begin(mut g: Game) {
     }
     g.data = FlightData { heading: field.heading, on_ground: grounded, airspeed: g.state.vel.length(), altitude: g.state.pos.y }
     g.hands = g.hands.ready(grounded, if grounded { 0.0 } else { 0.7 }, if grounded { 0.25 } else { 0.0 }, 0.0)
+    g.hands.face(g.state.rot)
     g.controls = g.hands.controls
     g.course = flight.ai.Course { gates: flight.world.course(g.world), looped: true, runway_heading: field.heading }
     g.mission = Mission.new(g.chosen(), SKILLS[g.setup.skill].1, g.setup.enemies - (if g.chosen() is .Strike { 1 } else { 0 }), g.kind(), g.state)
@@ -174,7 +175,7 @@ pub fn Game.begin(mut g: Game) {
     g.screen = .Flying
     g.help = false
     g.eye.jump()
-    g.say(if g.ai { "The AI pilot is flying. Press T to take over." } else if grounded { "Hold Shift for throttle, then pull back gently." } else if g.in_combat() { "Weapons free. Tab picks a target, 1 2 3 a weapon." } else { "You have control." })
+    g.say(if g.ai { "The AI pilot is flying. Press T to take over." } else if grounded { if g.hands.aiming() { "Hold Shift for throttle, then aim above the horizon." } else { "Hold Shift for throttle, then pull back gently." } } else if g.in_combat() { "Weapons free. Tab picks a target, 1 2 3 a weapon." } else { "You have control." })
 }
 
 priv fn cycle(at: u64, n: u64, step: i32) -> u64 { (at + n + (if step > 0 { 1u64 } else { n - 1 })) % n }
@@ -287,12 +288,19 @@ priv fn Game.flight_input(mut g: Game, i: Input) {
     if i.hit('T') || (!combat && i.pad.hit(PAD_X)) {
         g.ai = !g.ai
         g.ai_clock = 0.0
-        if !g.ai { g.hands = g.hands.take(g.controls, g.data.pitch) }
+        if !g.ai {
+            g.hands = g.hands.take(g.controls, g.data.pitch)
+            g.hands.face(g.state.rot)
+        }
         g.say(if g.ai { "The AI pilot has control" } else { "You have control" })
     }
     if i.hit('M') {
-        g.configure(Settings { mouse_fly: !g.hands.mouse_fly, ..g.settings })
-        g.say(if g.hands.mouse_fly { "Mouse flying on" } else { "Mouse flying off" })
+        g.configure(Settings { steering: g.settings.steering.next(1), ..g.settings })
+        g.say(match g.settings.steering {
+            .Aim => "Mouse aim: the nose follows the circle"
+            .Stick => "Mouse stick: the mouse moves the stick"
+            .Keys => "Keys only: the mouse does nothing"
+        })
     }
     if i.hit('L') {
         g.configure(Settings { assist: !g.hands.assist, ..g.settings })
@@ -347,6 +355,15 @@ pub fn Game.update(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
     }
 }
 
+priv fn Game.hold_stick(mut g: Game, i: Input, combat: bool, dt: f32) {
+    g.hands.seated = g.eye.view is .Cockpit
+    g.hands.fine = if g.hands.seated { std.f32.min(g.eye.zoom, 1.0) } else { 1.0 }
+    g.hands.update(i, g.spec, g.state, g.data, g.looking(i), combat, dt)
+}
+
+/// The mouse aim, while the player flies by it.
+pub fn Game.aim_frame(g: Game) -> Option<math.Quat> { if !g.ai && g.hands.aiming() { .Some(g.hands.aim) } else { .None } }
+
 priv fn Game.fly(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flight.combat.Tactics } {
     if g.in_combat() {
         g.fight(i, dt)
@@ -360,7 +377,7 @@ priv fn Game.fly(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flight
             g.controls = flight.ai.Pilot.act(seen).to_controls()
         }
     } else {
-        g.hands.update(i, g.state, g.data, g.looking(i), false, dt)
+        g.hold_stick(i, false, dt)
         g.controls = g.hands.controls
     }
 
@@ -470,7 +487,7 @@ priv fn Game.fight(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
             g.weapon = g.order.weapon
         }
     } else {
-        g.hands.update(i, g.state, g.data, g.looking(i), true, dt)
+        g.hold_stick(i, true, dt)
         g.order = g.aim(t)
     }
     let up: f32 = if g.at_ground() { 1.0 } else { 0.0 }

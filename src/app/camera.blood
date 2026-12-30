@@ -82,8 +82,8 @@ pub fn Eye.track(mut e: Eye, s: AircraftState, w: flight.world.World, seat: math
     flight.render.Camera { pos, rot: e.follow, fov: 0.95 * e.wide }
 }
 
-/// Places the camera for this frame.
-pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.World, seat: math.Vec3, radius: f32, dt: f32) -> flight.render.Camera {
+/// Places the camera for this frame. With a mouse aim the chase camera looks along it.
+pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.World, seat: math.Vec3, radius: f32, aim_frame: Option<math.Quat>, dt: f32) -> flight.render.Camera {
     let look = math.Quat.from_rotation_y(e.yaw).mul(math.Quat.from_rotation_x(e.pitch))
     let cam = match e.view {
         .Cockpit => flight.render.Camera {
@@ -98,12 +98,14 @@ pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.W
                 .mul(math.Quat.from_rotation_z(-d.bank * 0.22))
             // Near-vertical flight makes heading jump; use the body's own attitude there.
             // With the nose far off the flight path, as in a cobra, watch from along the path instead.
-            let target = if d.alpha.abs() > 0.65 && d.airspeed > 25.0 { aim(s.vel) } else if d.pitch.abs() > 1.25 { s.rot } else { level }
-            e.follow = if e.fresh { target } else { e.follow.slerp(target, 1.0 - std.f32.exp(-4.5 * dt)) }
+            let target = if aim_frame is .Some(q) { q } else if d.alpha.abs() > 0.65 && d.airspeed > 25.0 { aim(s.vel) } else if d.pitch.abs() > 1.25 { s.rot } else { level }
+            e.follow = if e.fresh { target } else { e.follow.slerp(target, 1.0 - std.f32.exp(-(if aim_frame.is_some() { 10.0f32 } else { 4.5 }) * dt)) }
             let rot = e.follow.mul(look)
             let back = radius * 2.5 * e.zoom
+            // A mouse aim sits mid-screen; look over the aircraft so as not to hide it.
+            let height = std.f32.max(0.15 + 0.14 * e.raised, if aim_frame.is_some() { 0.21 } else { 0.0 })
             flight.render.Camera {
-                pos: s.pos.add(rot.mul_vec3(math.Vec3.new(0.0, back * (0.15 + 0.14 * e.raised), back)))
+                pos: s.pos.add(rot.mul_vec3(math.Vec3.new(0.0, back * height, back)))
                 rot, fov: 0.95 * e.wide
             }
         }

@@ -26,6 +26,7 @@ flight.sim    KINDS: [AircraftKind; 5]   spec(kind) -> AircraftSpec
               name(kind) -> str          blurb(kind) -> str
               spawn_runway(spec, airport) -> AircraftState
               spawn_air(spec, pos, heading, speed) -> AircraftState
+              instruct(spec, state, data, aim: Vec3, controls, hold_roll) -> Controls  // mouse aim
               step(spec, w: World, wind, controls, mut state, dt) -> FlightData
 flight.render model(spec) -> Model       // meshes for body, propeller, gear, control surfaces
               Canvas + hud(...)          // builds Vec<Vertex2>

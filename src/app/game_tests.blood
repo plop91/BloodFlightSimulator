@@ -68,6 +68,7 @@ test "the menu picks an aircraft and options" {
 test "a keyboard pilot can take off in every aircraft" {
     provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
+        g.configure(Settings { steering: .Keys })
         for k in 0..flight.sim.KINDS.len() {
             g.setup.aircraft = k
             g.begin()
@@ -83,6 +84,7 @@ test "a keyboard pilot can take off in every aircraft" {
 test "the assist holds pitch and wings hands-off" {
     provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
+        g.configure(Settings { steering: .Stick })
         for k in 0..flight.sim.KINDS.len() {
             g.setup = Setup { aircraft: k, start: 4, weather: 1 }
             g.begin()
@@ -99,6 +101,7 @@ test "mouse and gamepad both steer" {
     provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
         g.setup = Setup { start: 4, weather: 0 }
+        g.configure(Settings { steering: .Stick })
         g.begin()
         for _ in 0..60u64 { g.update(Input { mouse_dx: 12.0, focused: true }, DT) }
         assert g.data.bank > 0.15

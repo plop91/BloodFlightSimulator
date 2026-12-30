@@ -165,7 +165,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         }
 
         let flying = g.screen is .Flying && !g.help
-        window.capture_mouse(flying && input.focused && !photo && ((g.hands.mouse_fly && !g.ai) || g.looking(input)))
+        window.capture_mouse(flying && input.focused && !photo && ((!(g.hands.steering is .Keys) && !g.ai) || g.looking(input)))
         if flying { g.eye.look(input, g.looking(input), dt) }
         g.update(input, dt)
         if window.fullscreen != g.settings.fullscreen {
@@ -229,7 +229,7 @@ priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.r
     let camera = if menu { showroom(g, radius) } else if g.gaze_at() is .Some(target) {
         g.eye.track(g.state, g.world, seat, radius, target, still)
     } else {
-        g.eye.camera(g.state, g.data, g.world, seat, radius, still)
+        g.eye.camera(g.state, g.data, g.world, seat, radius, g.aim_frame(), still)
     }
     fx.build(camera)
     let frame = flight.render.Frame {
@@ -330,9 +330,9 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
         style: if cockpit { .Conformal } else { .Compact }
         focal
         title: flight.sim.name(g.kind())
-        subtitle: if g.ai { "AI PILOT" } else if g.hands.assist { "ASSIST ON" } else { "ASSIST OFF" }
+        subtitle: if g.ai { "AI PILOT" } else if g.hands.aiming() { "MOUSE AIM" } else if g.hands.assist { "ASSIST ON" } else { "ASSIST OFF" }
         notice: g.notice.clone()
-        stick: if g.hands.mouse_fly && !g.ai { .Some((g.hands.mouse_x, g.hands.mouse_y)) } else { .None }
+        stick: if g.hands.steering is .Stick && !g.ai { .Some((g.hands.mouse_x, g.hands.mouse_y)) } else { .None }
     })
     if combat {
         flight.render.combat_hud(mut c, g.combat_view(frame.view_proj(), focal))
@@ -342,6 +342,11 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
             pos: g.state.pos, heading: g.data.heading
             airports: g.world.airports.clone(), gate: .Some(target)
         })
+    }
+    if g.aim_frame().is_some() && g.screen is .Flying {
+        // Both marks sit far ahead of the aircraft, so that they meet when the nose is on.
+        let nose = g.state.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+        flight.render.aim_marks(mut c, frame.view_proj(), g.state.pos.add(g.hands.aim_dir().scale(1500.0)), if combat { .None } else { .Some(g.state.pos.add(nose.scale(1500.0))) })
     }
     if !g.help {
         match g.screen {

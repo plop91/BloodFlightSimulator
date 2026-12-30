@@ -1,0 +1,162 @@
+/// Flies by mouse aim through simulated input devices.
+namespace flight
+
+priv const SLICE: f32 = 1.0 / 60.0
+
+/// In the air with mouse aim, the default, in calm weather.
+priv fn aloft(aircraft: u64) -> Game {
+    let g = Game.new(flight.world.World.generate())
+    g.setup = Setup { aircraft, start: 4, weather: 0 }
+    g.begin()
+    g
+}
+
+/// Moves the mouse by `(dx, dy)` pixels over half a second, then leaves it alone for `wait` seconds.
+priv fn sweep(mut g: Game, dx: f32, dy: f32, wait: f32) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    for _ in 0..30u64 { g.update(Input { focused: true, mouse_dx: dx / 30.0, mouse_dy: dy / 30.0 }, SLICE) }
+    for _ in 0..(wait / SLICE).to_u64() { g.update(Input { focused: true }, SLICE) }
+}
+
+priv fn hold(mut g: Game, key: u64, seconds: f32) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let i = Input { focused: true }
+    i.down[key] = true
+    for _ in 0..(seconds / SLICE).to_u64() { g.update(i, SLICE) }
+}
+
+priv fn miss(g: Game) -> f32 {
+    let nose = g.state.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    std.f32.acos(std.f32.clamp(nose.dot(g.hands.aim_dir()), -1.0, 1.0))
+}
+
+test "the nose follows the mouse, right and up" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        for k in 0..flight.sim.KINDS.len() {
+            let g = aloft(k)
+            assert g.hands.aiming()
+            let (heading, pitch) = (g.data.heading, g.data.pitch)
+            sweep(mut g, 150.0, -60.0, 9.0)
+            assert g.screen is .Flying && miss(g) < 0.02
+            assert (wrap_angle(g.data.heading - heading) - 0.27).abs() < 0.04
+            assert (g.data.pitch - pitch - 0.108).abs() < 0.04
+            assert g.data.bank.abs() < 0.1
+        }
+    }
+}
+
+test "inverting and slowing the mouse work on the aim" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = aloft(4)
+        g.configure(Settings { invert_mouse: true, mouse_speed: 40 })
+        let from = g.hands.aim_dir()
+        sweep(mut g, 0.0, -100.0, 0.0)
+        assert (std.f32.asin(g.hands.aim_dir().y) - std.f32.asin(from.y) + 0.072).abs() < 0.01
+    }
+}
+
+test "holding the look button leaves the aim alone" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = aloft(4)
+        let from = g.hands.aim_dir()
+        let i = Input { focused: true, mouse_dx: 20.0, mouse_dy: 5.0 }
+        i.down[KEY_RMB] = true
+        for _ in 0..60u64 { g.update(i, SLICE) }
+        assert g.hands.aim_dir().distance(from) < 0.001
+    }
+}
+
+test "keys override the instructor, which then comes back to the aim" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = aloft(4)
+        sweep(mut g, 0.0, 0.0, 2.0)
+        let level = g.hands.aim_dir()
+        hold(mut g, 'D', 1.0)
+        assert g.data.bank.abs() > 0.8
+        sweep(mut g, 0.0, 0.0, 4.0)
+        assert miss(g) < 0.02 && g.data.bank.abs() < 0.1
+        hold(mut g, 'S', 1.2)
+        assert miss(g) > 0.5
+        sweep(mut g, 0.0, 0.0, 6.0)
+        assert g.screen is .Flying && miss(g) < 0.02 && g.hands.aim_dir().distance(level) < 0.001
+    }
+}
+
+test "the mouse can lead a loop, and the view ends upright" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = aloft(4)
+        let top: f32 = 0.0
+        let over = false
+        for _ in 0..1500u64 {
+            // Keep the aim a steady reach ahead of the nose until the loop is done.
+            let i = Input { focused: true }
+            i.down[KEY_SHIFT] = true
+            if !over && miss(g) < 0.5 { i.mouse_dy = -14.0 }
+            g.update(i, SLICE)
+            top = std.f32.max(top, g.data.pitch)
+            let up = g.state.rot.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0))
+            if up.y < -0.5 { over = true }
+        }
+        assert top > 1.1 && over
+        assert g.screen is .Flying && g.data.bank.abs() < 0.1
+        assert g.hands.aim.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0)).y.abs() < 0.02
+    }
+}
+
+test "in the cockpit the aim stays in view" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = aloft(4)
+        g.eye.view = .Cockpit
+        for _ in 0..90u64 {
+            g.update(Input { focused: true, mouse_dx: 60.0 }, SLICE)
+            assert miss(g) < 0.5
+        }
+        assert g.data.bank > 0.7
+    }
+}
+
+test "the mouse alone takes off in every aircraft" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        for k in 0..flight.sim.KINDS.len() {
+            let g = Game.new(flight.world.World.generate())
+            g.setup = Setup { aircraft: k, start: 0, weather: 1 }
+            g.begin()
+            let ground = g.data.altitude
+            let heading = g.data.heading
+            sweep(mut g, 0.0, -90.0, 0.0)
+            hold(mut g, KEY_SHIFT, 50.0)
+            assert g.screen is .Flying && g.data.altitude - ground > 50.0
+            assert wrap_angle(g.data.heading - heading).abs() < 0.1 && g.data.bank.abs() < 0.15
+        }
+    }
+}
+
+test "a controller takes over from the mouse and hands back" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = aloft(4)
+        for _ in 0..40u64 { g.update(Input { focused: true, pad: Gamepad { connected: true, lx: 0.7 } }, SLICE) }
+        assert !g.hands.aiming() && g.data.bank > 0.3
+        // Centring the stick does not give the aircraft back to an aim left long ago.
+        for _ in 0..60u64 { g.update(Input { focused: true, pad: Gamepad { connected: true } }, SLICE) }
+        assert !g.hands.aiming() && g.data.bank > 0.2
+        g.update(Input { focused: true, mouse_dx: 3.0 }, SLICE)
+        assert g.hands.aiming() && miss(g) < 0.05
+    }
+}
+
+test "Alt and a mouse flick up fly a cobra too" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = aloft(4)
+        hold(mut g, KEY_CTRL, 9.0)
+        let from = g.data.altitude
+        let peak: f32 = 0.0
+        for k in 0..80u64 {
+            let i = Input { focused: true, mouse_dy: if k < 10 { -80.0 } else { 0.0 } }
+            i.down[KEY_ALT] = true
+            g.update(i, SLICE)
+            peak = std.f32.max(peak, g.data.alpha)
+        }
+        assert peak > 1.2
+        // Point back at the horizon.
+        sweep(mut g, 0.0, 800.0, 6.0)
+        assert g.screen is .Flying && g.data.alpha < 0.35 && (g.data.altitude - from).abs() < 400.0
+    }
+}

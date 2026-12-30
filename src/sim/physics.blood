@@ -184,6 +184,15 @@ pub fn override_room(s: flight.AircraftSpec, speed: f32, altitude: f32) -> f32 {
     1.0 - std.f32.smoothstep(0.95 * s.g_limit, 1.35 * s.g_limit, load)
 }
 
+/// Moments of inertia about the body axes.
+priv fn inertia(s: flight.AircraftSpec) -> math.Vec3 {
+    math.Vec3 {
+        x: 0.036 * s.mass * s.length * s.length
+        y: 0.0095 * s.mass * (s.span + s.length) * (s.span + s.length)
+        z: 0.0156 * s.mass * s.span * s.span
+    }
+}
+
 /// Advances the aircraft by `dt` seconds. A crashed aircraft stays where it stopped.
 pub fn step(
     s: flight.AircraftSpec, w: flight.world.World, wind: flight.Wind, controls: flight.Controls,
@@ -297,11 +306,7 @@ priv fn substep(
 
     // Integrate.
     let torque = math.Vec3 { x: m_pitch, y: -m_yaw, z: -m_roll }.add(st.rot.conjugate().mul_vec3(ground.torque))
-    let inertia = math.Vec3 {
-        x: 0.036 * s.mass * s.length * s.length
-        y: 0.0095 * s.mass * (s.span + s.length) * (s.span + s.length)
-        z: 0.0156 * s.mass * s.span * s.span
-    }
+    let inertia = inertia(s)
     let gyro = st.omega.cross(st.omega.mul(inertia))
     let om = st.omega.add(torque.sub(gyro).div(inertia).scale(dt))
     st.omega = om.clamp(math.Vec3.splat(-12.0), math.Vec3.splat(12.0))

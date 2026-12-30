@@ -9,7 +9,7 @@ pub struct Settings {
     pub fullscreen: bool = false
     /// Field of view of the chase and cockpit cameras, percent of normal.
     pub fov: u64 = 100
-    pub mouse_fly: bool = true
+    pub steering: Steering = .Aim
     /// Mouse sensitivity, percent.
     pub mouse_speed: u64 = 100
     pub invert_mouse: bool = false
@@ -21,7 +21,7 @@ pub struct Settings {
 priv const VOLUME: u64 = 0
 priv const FULLSCREEN: u64 = 1
 priv const FOV: u64 = 2
-priv const MOUSE_FLY: u64 = 3
+priv const STEERING: u64 = 3
 priv const MOUSE_SPEED: u64 = 4
 priv const INVERT_MOUSE: u64 = 5
 priv const INVERT_STICK: u64 = 6
@@ -37,6 +37,23 @@ priv fn span(row: u64) -> Option<(u64, u64, u64)> {
         FOV => .Some((70, 130, 5))
         MOUSE_SPEED => .Some((20, 300, 20))
         _ => .None
+    }
+}
+
+/// The next way to steer, or with a negative `step` the one before.
+pub fn Steering.next(s: Steering, step: i32) -> Steering {
+    match s {
+        .Aim => if step > 0 { .Stick } else { .Keys }
+        .Stick => if step > 0 { .Keys } else { .Aim }
+        .Keys => if step > 0 { .Aim } else { .Stick }
+    }
+}
+
+pub fn Steering.name(s: Steering) -> str {
+    match s {
+        .Aim => "Mouse aim"
+        .Stick => "Mouse stick"
+        .Keys => "Keys only"
     }
 }
 
@@ -71,7 +88,7 @@ pub fn Settings.nudge(mut s: Settings, row: u64, step: i32) {
     }
     match row {
         FULLSCREEN => s.fullscreen = !s.fullscreen
-        MOUSE_FLY => s.mouse_fly = !s.mouse_fly
+        STEERING => s.steering = s.steering.next(step)
         INVERT_MOUSE => s.invert_mouse = !s.invert_mouse
         INVERT_STICK => s.invert_stick = !s.invert_stick
         ASSIST => s.assist = !s.assist
@@ -89,11 +106,12 @@ pub fn Settings.slide(mut s: Settings, row: u64, at: f32) {
 
 /// The rows as the menu shows them.
 pub fn Settings.items(s: Settings) -> Vec<flight.render.MenuItem> {
-    let labels: [str; 8] = ["Sound volume", "Full screen", "Field of view", "Fly with the mouse", "Mouse sensitivity", "Invert mouse up/down", "Invert stick up/down", "Flight assist"]
-    let on = [false, s.fullscreen, false, s.mouse_fly, false, s.invert_mouse, s.invert_stick, s.assist]
+    let labels: [str; 8] = ["Sound volume", "Full screen", "Field of view", "Steering", "Mouse sensitivity", "Invert mouse up/down", "Invert stick up/down", "Flight assist"]
+    let on = [false, s.fullscreen, false, false, false, s.invert_mouse, s.invert_stick, s.assist]
     let list: Vec<flight.render.MenuItem> = []
     for row in 0..8u64 {
         let item = flight.render.MenuItem { label: labels[row].clone(), value: if on[row] { "On" } else { "Off" } }
+        if row == STEERING { item.value = s.steering.name() }
         if span(row) is .Some((low, high, _)) {
             let now = s.level(row)
             item.value = if row == VOLUME && now == 0 { "Off" } else { "$now%" }
@@ -107,7 +125,12 @@ pub fn Settings.items(s: Settings) -> Vec<flight.render.MenuItem> {
 }
 
 pub fn Settings.to_text(s: Settings) -> str {
-    "volume=${s.volume}\nmuted=${s.muted}\nfullscreen=${s.fullscreen}\nfov=${s.fov}\nmouse_fly=${s.mouse_fly}\nmouse_speed=${s.mouse_speed}\ninvert_mouse=${s.invert_mouse}\ninvert_stick=${s.invert_stick}\nassist=${s.assist}\n"
+    let steering = match s.steering {
+        .Aim => "aim"
+        .Stick => "stick"
+        .Keys => "keys"
+    }
+    "volume=${s.volume}\nmuted=${s.muted}\nfullscreen=${s.fullscreen}\nfov=${s.fov}\nsteering=$steering\nmouse_speed=${s.mouse_speed}\ninvert_mouse=${s.invert_mouse}\ninvert_stick=${s.invert_stick}\nassist=${s.assist}\n"
 }
 
 /// Reads what `to_text` wrote. Unknown or damaged lines keep their defaults.
@@ -125,7 +148,9 @@ pub fn Settings.from_text(text: str) -> Settings {
             "fullscreen" => s.fullscreen = yes
             "fov" => if number > 0 { s.fov = std.num.clamp(number, 70, 130) }
             "mouse_speed" => if number > 0 { s.mouse_speed = std.num.clamp(number, 20, 300) }
-            "mouse_fly" => s.mouse_fly = value != "false"
+            "steering" => s.steering = if value == "stick" { .Stick } else if value == "keys" { .Keys } else { .Aim }
+            // Written before mouse aim existed.
+            "mouse_fly" => if value == "false" { s.steering = .Keys }
             "invert_mouse" => s.invert_mouse = yes
             "invert_stick" => s.invert_stick = yes
             "assist" => s.assist = value != "false"

@@ -103,12 +103,12 @@ test "settings change the flight at once and survive a restart" {
         press(mut g, KEY_ESC)
         press(mut g, 'R')
         assert g.screen is .Flying
-        assert !g.hands.mouse_fly && g.hands.invert_mouse && !g.hands.assist
+        assert g.hands.steering is .Stick && g.hands.invert_mouse && !g.hands.assist
         assert g.hands.mouse_speed == 3.0 && g.eye.wide > 1.04
         // The keys used in flight change the same settings.
         press(mut g, 'M')
         press(mut g, 'L')
-        assert g.settings.mouse_fly && g.settings.assist
+        assert g.settings.steering is .Keys && g.settings.assist
         g.pause()
         g.settings_open = true
         click(mut g, .Item(SETTINGS_RESET), 0.5)
@@ -119,8 +119,8 @@ test "settings change the flight at once and survive a restart" {
 }
 
 priv fn turn(mouse: bool, stick: bool, i: Input) -> f32 {
-    let h = Hands { assist: false, invert_mouse: mouse, invert_stick: stick }
-    h.update(i, AircraftState {}, FlightData {}, false, false, BEAT)
+    let h = Hands { steering: .Stick, assist: false, invert_mouse: mouse, invert_stick: stick }
+    h.update(i, AircraftSpec {}, AircraftState {}, FlightData {}, false, false, BEAT)
     h.controls.pitch
 }
 
@@ -134,10 +134,12 @@ test "inverting swaps up and down for the mouse and the stick" {
 test "settings are saved, and damaged files are harmless" {
     provide { std.sys.MemFs } {
         assert Settings.load("home/BloodFlight") == Settings {}
-        let s = Settings { volume: 0, muted: true, fullscreen: true, fov: 120, mouse_fly: false, mouse_speed: 180, invert_mouse: true, invert_stick: true, assist: false }
+        let s = Settings { volume: 0, muted: true, fullscreen: true, fov: 120, steering: .Stick, mouse_speed: 180, invert_mouse: true, invert_stick: true, assist: false }
         assert s.save("home/BloodFlight")
         assert Settings.load("home/BloodFlight") == s
     }
+    // From before mouse aim: a player who had turned the mouse off keeps it off.
+    assert Settings.from_text("mouse_fly=false\n").steering is .Keys && Settings.from_text("mouse_fly=true\n").steering is .Aim
     assert Settings.from_text("") == Settings {}
     assert Settings.from_text("volume=loud\nfov=\n=\nnonsense\nmouse_speed=-4\n") == Settings {}
     assert Settings.from_text("volume=900\r\nfov=9999\r\nmouse_speed=1\r\n") == Settings { volume: 100, fov: 130, mouse_speed: 20 }

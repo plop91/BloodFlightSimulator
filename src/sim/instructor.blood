@@ -1,0 +1,131 @@
+/// The instructor behind mouse aim: puts the nose where the player points.
+///
+/// It knows the flight model, so it works out the turn it wants and solves the simulator's own moment
+/// equations for the stick that gives it. That needs no tuning per aircraft beyond how brisk to be.
+namespace flight.sim
+
+/// How briskly an aircraft answers: turn rate per radian of error, and roll rate per radian of tilt.
+priv fn temper(s: flight.AircraftSpec) -> (f32, f32) {
+    match s.kind {
+        .Fighter => (3.0, 4.5)
+        .Aerobat => (2.6, 4.0)
+        .Trainer => (1.8, 2.4)
+        .Commuter => (1.2, 1.6)
+        .Airliner => (0.8, 1.1)
+    }
+}
+
+/// Stick and rudder that bring the nose onto `aim`, a unit world vector, within the stall and load
+/// limits. Everything else in `c` is kept. `hold_roll` leaves the bank alone, for when the player is
+/// pulling by hand.
+pub fn instruct(s: flight.AircraftSpec, st: flight.AircraftState, d: flight.FlightData, aim: math.Vec3, c: flight.Controls, hold_roll: bool) -> flight.Controls {
+    let out = c
+    if d.on_ground { return roll_out(s, st, d, aim, c) }
+    let (brisk, snap) = temper(s)
+    let rho = air_density(st.pos.y)
+    let v = std.f32.max(d.airspeed, 15.0)
+    let qs = 0.5 * rho * v * v * s.wing_area
+    let weight = s.mass * GRAVITY
+    let turn = 0.25 * rho * v * s.wing_area
+    let fade = std.f32.min(1.0, 1.6 * s.v_approach / v)
+    let wash = if s.engine is .Jet { 0.0 } else { 0.5 * thrust(s, st.engine, v, rho, d.mach) }
+    let tail = qs + wash
+    let pitching = st.omega.x
+    let rolling = -st.omega.z
+    let yawing = -st.omega.y
+
+    // The aim and straight up, seen from the seat: +x right, +y up, -z ahead.
+    let to_body = st.rot.conjugate()
+    let t = to_body.mul_vec3(aim)
+    let up = to_body.mul_vec3(math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    let off = std.f32.atan2(std.f32.hypot(t.x, t.y), -t.z)
+    // Almost straight behind, every way round is as good as another: turn level, the way it already banks.
+    if off > 2.2 {
+        let round = if up.x.abs() > 0.1 { -up.x.signum() } else { t.x.signum() }
+        let level = math.Vec3 { x: up.y, y: -up.x, z: 0.0 }.normalize_or_zero().scale(0.8 * round)
+        t = t.add(level)
+    }
+    let across = std.f32.max(std.f32.hypot(t.x, t.y), 0.0001)
+    let ex = t.x / across
+    let ey = t.y / across
+
+    // Angles of attack the wing and the airframe allow.
+    let base = s.cl0 + s.cl_flaps * st.flaps
+    let high = std.f32.min(0.85 * s.alpha_stall, (0.88 * s.g_limit * weight / qs - base) / s.cl_alpha)
+    let low = std.f32.max(-0.5 * s.alpha_stall, (-1.0 * weight / qs - base) / s.cl_alpha)
+    let most = qs * (base + s.cl_alpha * high) / weight
+
+    // Which way to put the lift: towards the aim and against gravity. Errors of a degree or two are
+    // the rudder's job; rolling for those would make the wings rock.
+    let lean = std.f32.smoothstep(0.015, 0.10, off)
+    let speed_up = std.f32.min(brisk * off * v, most * GRAVITY) * lean
+    let need = math.Vec3 {
+        x: ex * speed_up + up.x * GRAVITY - std.f32.clamp(d.beta * v, -0.4 * GRAVITY, 0.4 * GRAVITY)
+        y: ey * speed_up + up.y * GRAVITY
+        z: up.z * GRAVITY
+    }
+    // Push into a gentle dive with the wings level; roll over and pull only for a steep one.
+    let world = st.rot.mul_vec3(need)
+    let floor = GRAVITY * (0.25 - 12.0 * std.f32.smoothstep(0.7, 1.1, off))
+    if world.y < floor && st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }).y.abs() < 0.9 {
+        world.y = floor
+        need = to_body.mul_vec3(world)
+    }
+    let tilt = std.f32.atan2(need.x, need.y)
+    // Pointing straight up or down there is no wings-level to return to.
+    let sure = flight.clamp01(std.f32.hypot(need.x, need.y) / (0.4 * GRAVITY))
+    let fastest = std.f32.min(0.85 * 4.0 * v * s.roll_power * fade / s.span, 3.6)
+    let roll_rate = if hold_roll || d.alpha.abs() > s.alpha_stall + 0.1 { 0.0 } else { std.f32.clamp(snap * tilt * sure, -fastest, fastest) }
+
+    // Pitch: turn the nose at a rate that shrinks with the error, but never past the wing's limits.
+    let path = (d.g_load - up.y) * GRAVITY / v
+    let pitch_rate = brisk * off * ey
+    if tilt.abs() > 1.2 && off > 0.25 { pitch_rate = std.f32.max(pitch_rate, 0.0) }
+    let give = 2.0 * brisk
+    pitch_rate = std.f32.max(std.f32.min(pitch_rate, path + give * (high - d.alpha)), path + give * (low - d.alpha))
+
+    // Yaw: no sideslip in a turn, but a few degrees of it to finish the aim.
+    let slide = -(up.x * GRAVITY + 0.7 * std.f32.sin(d.beta) * qs / s.mass) / v + rolling * std.f32.sin(d.alpha)
+    // Big aircraft lose too much height with a wing down and the rudder over.
+    let heavy = s.kind is .Commuter || s.kind is .Airliner
+    let slip = 0.08 * (1.0 - (if heavy { 1.0f32 } else { 0.5 }) * lean)
+    let ease = std.f32.min(give, 1.8)
+    let yaw_rate = std.f32.clamp(brisk * off * ex, slide + ease * (d.beta - slip), slide + ease * (d.beta + slip))
+
+    // Solve the moment equations in `step` for the controls.
+    let inertia = inertia(s)
+    let sharp = 2.5 * brisk
+    // Spinning about two axes at once drags the third along.
+    let gyro = st.omega.cross(st.omega.mul(inertia))
+    let reach = 1.25 * s.alpha_stall
+    let room = std.f32.min((s.g_limit - 1.0) * weight / (qs * s.cl_alpha * reach), 1.0)
+    let trimmed = level_alpha(s, s.v_cruise, RHO0)
+    let lift_nose = (inertia.x * sharp * (pitch_rate - pitching) + gyro.x) / s.chord
+        + qs * s.pitch_power / reach * std.f32.sin(d.alpha - trimmed) + turn * 18.0 * s.chord * pitching
+    out.pitch = std.f32.clamp(lift_nose / (tail * s.pitch_power * room) - 0.5 * c.trim, -1.0, 1.0)
+
+    let sb = std.f32.sin(d.beta)
+    let drop_wing = (inertia.z * 1.6 * snap * (roll_rate - rolling) - gyro.z) / s.span + 0.06 * qs * sb - turn * s.span * (0.1 * yawing - 0.5 * rolling)
+    out.roll = std.f32.clamp(drop_wing / (qs * s.roll_power * fade), -1.0, 1.0)
+
+    let swing = (inertia.y * std.f32.min(sharp, 4.0) * (yaw_rate - yawing) - gyro.y) / s.span - qs * (0.1 * sb - 0.08 * s.roll_power * st.aileron * fade) + turn * s.span * 0.17 * yawing
+    out.yaw = std.f32.clamp(swing / (tail * s.yaw_power * fade), -1.0, 1.0)
+
+    if c.unlimited {
+        // The limits are off: haul the nose straight at the aim, with some in hand for the wing's
+        // urge to swing back.
+        out.pitch = std.f32.clamp(6.0 * off * ey + std.f32.min(d.alpha, 0.8) - 0.8 * pitching, -1.0, 1.0)
+    }
+    out
+}
+
+/// On the wheels: steers for the aim's heading, and lifts the nose once there is speed for it.
+priv fn roll_out(s: flight.AircraftSpec, st: flight.AircraftState, d: flight.FlightData, aim: math.Vec3, c: flight.Controls) -> flight.Controls {
+    let out = c
+    let heading = std.f32.atan2(aim.x, -aim.z)
+    out.yaw = std.f32.clamp(4.0 * flight.wrap_angle(heading - d.heading) + 1.5 * st.omega.y, -1.0, 1.0)
+    out.roll = std.f32.clamp(-3.0 * d.bank, -0.6, 0.6)
+    let climb = std.f32.min(std.f32.asin(std.f32.clamp(aim.y, -1.0, 1.0)), 0.18)
+    out.pitch = if climb > 0.02 && d.airspeed > s.v_rotate { std.f32.clamp(4.0 * (climb - d.pitch) - st.omega.x, -0.2, 0.9) } else { 0.0 }
+    out
+}

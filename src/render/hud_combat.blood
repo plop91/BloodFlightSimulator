@@ -318,6 +318,22 @@ priv fn cue_text(mut c: Canvas, v: CombatView) {
     }
 }
 
+/// The mouse aim: a circle where the player points, and a cross where the nose is unless the gunsight
+/// already shows it.
+pub fn aim_marks(mut c: Canvas, view_proj: math.Mat4, aim: math.Vec3, nose: Option<math.Vec3>) {
+    if nose is .Some(p) {
+        let s = spot(c, view_proj, p)
+        if s.seen {
+            for side in SIDES {
+                stroke(mut c, s.x + side * c.px(6.0), s.y, s.x + side * c.px(18.0), s.y, c.px(2.4), WHITE)
+                stroke(mut c, s.x, s.y + side * c.px(6.0), s.x, s.y + side * c.px(18.0), c.px(2.4), WHITE)
+            }
+        }
+    }
+    let s = spot(c, view_proj, aim)
+    if s.seen { ring(mut c, s.x, s.y, c.px(26.0), 0.0, 2.0 * std.f32.PI, c.px(2.6), ACCENT) }
+}
+
 /// Gun cross, lead pipper, seeker circle and lock marks.
 priv fn sights(mut c: Canvas, v: CombatView) {
     let f = v.player
