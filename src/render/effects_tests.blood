@@ -1,0 +1,120 @@
+namespace flight.render
+
+/// A battle with one of everything in it, moving along with `t`.
+priv fn busy(t: f32) -> flight.combat.Battle {
+    let spec = flight.sim.spec(.Fighter)
+    let b = flight.combat.Battle { time: t }
+    for i in 0..5u32 {
+        let state = flight.AircraftState { pos: v3(i.to_f32() * 60.0, 500.0, -200.0 * t), vel: v3(0.0, 0.0, -200.0) }
+        b.fighters.push(flight.combat.Fighter {
+            id: i, spec, state, firing: i == 0, health: if i == 1 { 0.3 } else { 1.0 }
+            data: flight.FlightData { g_load: if i == 2 { 8.0 } else { 1.0 }, airspeed: 200.0 }
+            status: if i == 3 { .Falling } else if i == 4 { .Wreck } else { .Flying }
+        })
+    }
+    for i in 0..12u32 {
+        b.missiles.push(flight.combat.Missile { serial: i, pos: v3(i.to_f32() * 20.0, 600.0, -800.0 * t), vel: v3(0.0, 0.0, -800.0), burning: i % 3 != 0 })
+        b.decoys.push(flight.combat.Flare { pos: v3(i.to_f32(), 480.0, -60.0 * t), vel: v3(0.0, 0.0, -60.0), age: t % 5.0 })
+    }
+    for i in 0..60u32 { b.bullets.push(flight.combat.Round { pos: v3(i.to_f32(), 500.0, -900.0 * t), vel: v3(0.0, 0.0, -900.0), age: 0.5, owner: i, tracer: i % 4 == 0 }) }
+    let at = v3(0.0, 300.0, -200.0 * t)
+    b.events.push(.Burst { at, who: flight.combat.NOBODY, by: 0 })
+    b.events.push(.Hit { at, who: 1, by: 0 })
+    b.events.push(.Impact { at, water: false })
+    b.events.push(.Impact { at, water: true })
+    b.events.push(.Launched { at, by: 0, weapon: .Heat })
+    b.events.push(.Flared { at, by: 0 })
+    b.events.push(.Downed { at, who: flight.combat.NOBODY, by: 0 })
+    b.events.push(.Crashed { at, who: 4, water: false })
+    b.events.push(.Crashed { at, who: flight.combat.NOBODY, water: true })
+    b
+}
+
+test "particles stay bounded, finite and sorted under heavy load" {
+    let e = Effects {}
+    let camera = Camera { pos: v3(0.0, 520.0, 400.0) }
+    for i in 0..300u64 { e.update(busy(i.to_f32() / 60.0), 1.0 / 60.0) }
+    assert e.count() > 1000 && e.count() <= MAX_PUFFS
+    e.build(camera)
+    assert e.sprites.len() > 1000
+    let last: f32 = 1.0e30
+    for s in e.sprites {
+        assert s.pos.is_finite() && s.axis.is_finite() && s.color.is_finite()
+        assert s.size > 0.0 && s.size < 200.0 && s.alpha >= 0.0 && s.alpha <= 1.0 && s.glow >= 0.0 && s.glow <= 1.0
+        let depth = std.f32.max(camera.pos.z - s.pos.z, 0.0)
+        assert depth <= last + 0.01
+        last = depth
+    }
+    // All smoke clears once the battle is gone.
+    for _ in 0..200u64 { e.update(flight.combat.Battle {}, 0.1) }
+    assert e.count() == 0
+    e.build(camera)
+    assert e.sprites.len() == 0
+}
+
+test "a missile's trail lies along its path without gaps" {
+    let e = Effects {}
+    let steps: u64 = 60
+    for i in 0..steps {
+        let t = i.to_f32() / 60.0
+        let b = flight.combat.Battle {}
+        b.missiles.push(flight.combat.Missile { serial: 9, pos: v3(0.0, 1000.0, -600.0 * t), vel: v3(0.0, 0.0, -600.0) })
+        e.update(b, 1.0 / 60.0)
+    }
+    e.build(Camera { pos: v3(0.0, 1000.0, 50.0) })
+    // One segment every 7 m of the 590 m flown.
+    let covered = [false; 80]
+    for s in e.sprites {
+        if s.glow > 0.5 { continue }
+        assert s.pos.x.abs() < 3.0 && (s.pos.y - 1000.0).abs() < 1.5
+        let k = (-s.pos.z + 3.5) / 7.0
+        if k >= 0.0 && k < 80.0 { covered[k.to_u64()] = true }
+    }
+    let holes: u64 = 0
+    for c in covered { if !c { holes += 1 } }
+    assert holes <= 2
+}
+
+test "a jump in position leaves no streak and bad numbers are ignored" {
+    let e = Effects {}
+    for x in [0.0f32, 5000.0, std.f32.NAN, 5010.0] {
+        let b = flight.combat.Battle {}
+        b.missiles.push(flight.combat.Missile { serial: 1, pos: v3(x, 100.0, 0.0), vel: v3(800.0, 0.0, 0.0) })
+        e.update(b, 0.01)
+    }
+    assert e.count() < 5
+    e.explode(v3(std.f32.NAN, 0.0, 0.0), math.Vec3 {}, 1.0)
+    assert e.count() < 5
+}
+
+test "sprites match the layout the shader reads" {
+    assert std.mem.size_of<flight.gpu.Sprite>() == 56
+}
+
+test "ordnance and far-away models are well-formed" {
+    for w in [flight.combat.Weapon.Heat, flight.combat.Weapon.Radar] { check_mesh(missile_mesh(w), 200) }
+    check_mesh(pylon_mesh(0.3), 10)
+    for kind in flight.sim.KINDS {
+        let spec = flight.sim.spec(kind)
+        let m = model(spec)
+        let far = far_mesh(m, m.radius / 44.0)
+        check_mesh(far, 200)
+        assert far.vertices.len() < 60000
+        let at = mounts(m.parts[0].mesh, spec.span)
+        assert at.len() == 8
+        for p in at { assert p.is_finite() && p.x.abs() < spec.span * 0.5 && p.z.abs() < spec.length * 0.4 && p.y > -spec.gear_height }
+    }
+}
+
+priv fn check_mesh(m: flight.Mesh, least: u64) {
+    assert m.indices.len() % 3 == 0 && m.indices.len() / 3 >= least
+    for i in m.indices { assert i.to_u64() < m.vertices.len() }
+    for v in m.vertices { assert v.pos.is_finite() && (v.normal.length() - 1.0).abs() < 0.02 }
+}
+
+test "a missile points where it flies" {
+    for way in [v3(300.0, 40.0, -10.0), v3(0.0, 500.0, 0.0), v3(0.0, -1.0, 0.0)] {
+        let nose = missile_transform(v3(1.0, 2.0, 3.0), way).transform_vector3(v3(0.0, 0.0, -1.0))
+        assert nose.dot(way.normalize_or_zero()) > 0.999
+    }
+}

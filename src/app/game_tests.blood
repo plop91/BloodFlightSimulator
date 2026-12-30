@@ -13,10 +13,10 @@ priv fn keys(down: [u64], pressed: [u64]) -> Input {
     i
 }
 
-priv fn hit(mut g: Game, key: u64) needs { flight.ai.Pilot } { g.update(keys([], [key]), DT) }
+priv fn hit(mut g: Game, key: u64) needs { flight.ai.Pilot, flight.combat.Tactics } { g.update(keys([], [key]), DT) }
 
 /// Holds full throttle and eases back once past rotation speed; returns metres climbed by the end.
-priv fn take_off(mut g: Game, seconds: f32) -> f32 needs { flight.ai.Pilot } {
+priv fn take_off(mut g: Game, seconds: f32) -> f32 needs { flight.ai.Pilot, flight.combat.Tactics } {
     let ground = g.data.altitude
     for i in 0..(seconds / DT).to_u64() {
         // Tap back-stick to about 10 degrees nose up, then let the assist hold it.
@@ -30,13 +30,14 @@ priv fn take_off(mut g: Game, seconds: f32) -> f32 needs { flight.ai.Pilot } {
 }
 
 test "the menu picks an aircraft and options" {
-    provide { flight.ai.Pilot.NoOp } {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
         assert g.screen is .Menu
         hit(mut g, KEY_DOWN)
         assert g.setup.aircraft == 1
         for _ in 0..4u64 { hit(mut g, KEY_DOWN) }
         assert g.setup.aircraft == 4 && g.setup.cursor == 1
+        for _ in 0..3u64 { hit(mut g, KEY_DOWN) }
         hit(mut g, KEY_LEFT)
         assert g.setup.start == g.world.airports.len()
         hit(mut g, KEY_ENTER)
@@ -56,7 +57,7 @@ test "the menu picks an aircraft and options" {
 }
 
 test "a keyboard pilot can take off in every aircraft" {
-    provide { flight.ai.Pilot.NoOp } {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
         for k in 0..flight.sim.KINDS.len() {
             g.setup.aircraft = k
@@ -71,7 +72,7 @@ test "a keyboard pilot can take off in every aircraft" {
 }
 
 test "the assist holds pitch and wings hands-off" {
-    provide { flight.ai.Pilot.NoOp } {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
         for k in 0..flight.sim.KINDS.len() {
             g.setup = Setup { aircraft: k, start: 4, weather: 1 }
@@ -86,7 +87,7 @@ test "the assist holds pitch and wings hands-off" {
 }
 
 test "mouse and gamepad both steer" {
-    provide { flight.ai.Pilot.NoOp } {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
         g.setup = Setup { start: 4, weather: 0 }
         g.begin()
@@ -102,7 +103,7 @@ test "mouse and gamepad both steer" {
 }
 
 test "the AI pilot takes over and hands back" {
-    provide { flight.ai.Pilot.Autopilot } {
+    provide { flight.ai.Pilot.Autopilot, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
         g.setup = Setup { aircraft: 1, ai: true }
         g.begin()
@@ -116,7 +117,7 @@ test "the AI pilot takes over and hands back" {
 }
 
 test "diving into the ground ends the flight, and R restarts it" {
-    provide { flight.ai.Pilot.NoOp } {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
         g.setup = Setup { start: 4 }
         g.begin()

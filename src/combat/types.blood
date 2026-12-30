@@ -1,0 +1,168 @@
+/// Air combat: who is fighting, what they carry, and what is in the air between them.
+///
+/// Pure and deterministic, like `flight.sim`. A `Battle` owns every aircraft in the fight, the
+/// player's included, and advances them together from one `Order` each.
+namespace flight.combat
+
+@derive(Copy, Eq)
+pub enum Team { Blue, Red }
+
+@derive(Copy, Eq)
+pub enum Weapon { Gun, Heat, Radar }
+
+/// What an aircraft type carries. All zero for the unarmed ones.
+@derive(Copy)
+pub struct Loadout {
+    pub rounds: u32 = 0
+    /// Rounds per second, all barrels together.
+    pub fire_rate: f32 = 0.0
+    pub muzzle_speed: f32 = 0.0
+    /// Standard deviation of the shot direction, radians.
+    pub dispersion: f32 = 0.0
+    /// Health one round removes from an undamaged light aircraft (health runs 0..1).
+    pub round_damage: f32 = 0.0
+    /// Gun position in body space.
+    pub muzzle: math.Vec3 = math.Vec3 {}
+    pub heat: u32 = 0
+    pub radar: u32 = 0
+    pub flares: u32 = 0
+}
+
+/// What a pilot asks for this step: fly like this, and pull these triggers.
+@derive(Copy)
+pub struct Order {
+    pub controls: flight.Controls = flight.Controls {}
+    /// Held down: the gun fires for as long as this is true.
+    pub gun: bool = false
+    /// Edge-triggered: launch one of `weapon` if it is a missile.
+    pub launch: bool = false
+    pub weapon: Weapon = .Gun
+    /// Edge-triggered: drop a salvo of flares and chaff.
+    pub flare: bool = false
+    /// Edge-triggered: move the lock to the next enemy ahead.
+    pub next_target: bool = false
+}
+
+/// A fighter's sensor track. Heat and radar missiles launch only when `locked`.
+@derive(Copy)
+pub struct Lock {
+    /// `Fighter.id` of the target, or `NOBODY`.
+    pub target: u32 = NOBODY
+    /// 0 just seen .. 1 locked.
+    pub progress: f32 = 0.0
+    pub locked: bool = false
+    /// The target is inside the selected missile's launch envelope.
+    pub in_range: bool = false
+}
+
+pub const NOBODY: u32 = 0xFFFF_FFFF
+
+@derive(Copy, Eq)
+pub enum Status {
+    Flying
+    /// Shot down but still falling.
+    Falling
+    /// On the ground in pieces.
+    Wreck
+}
+
+/// One aircraft in the fight. Index 0 of `Battle.fighters` is the player; `id` equals the index.
+@derive(Copy)
+pub struct Fighter {
+    pub id: u32 = 0
+    pub team: Team = .Red
+    pub kind: flight.AircraftKind = .Fighter
+    pub spec: flight.AircraftSpec = flight.AircraftSpec {}
+    pub loadout: Loadout = Loadout {}
+    pub state: flight.AircraftState = flight.AircraftState {}
+    pub data: flight.FlightData = flight.FlightData {}
+    pub order: Order = Order {}
+    pub status: Status = .Flying
+    /// 1 untouched .. 0 destroyed; and the parts that fail on the way there.
+    pub health: f32 = 1.0
+    pub engine_health: f32 = 1.0
+    pub control_health: f32 = 1.0
+    pub rounds: u32 = 0
+    pub heat: u32 = 0
+    pub radar: u32 = 0
+    pub flares: u32 = 0
+    pub lock: Lock = Lock {}
+    /// The gun fired during the last step.
+    pub firing: bool = false
+    /// Missiles currently guiding on this aircraft, and the nearest one's distance.
+    pub threats: u32 = 0
+    pub threat_range: f32 = 0.0
+    /// An enemy radar is locked on.
+    pub painted: bool = false
+    /// Who last hurt this aircraft, for scoring.
+    pub last_hit_by: u32 = NOBODY
+    pub kills: u32 = 0
+}
+
+/// A gun round in flight.
+@derive(Copy)
+pub struct Round {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub age: f32 = 0.0
+    pub owner: u32 = 0
+    pub damage: f32 = 0.0
+    /// Draws a glowing streak.
+    pub tracer: bool = false
+}
+
+@derive(Copy)
+pub struct Missile {
+    /// Unique for the length of the battle; trails key on it.
+    pub serial: u32 = 0
+    pub weapon: Weapon = .Heat
+    pub owner: u32 = 0
+    /// A `Fighter.id`, or `NOBODY` once it has lost its target or been decoyed.
+    pub target: u32 = NOBODY
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub age: f32 = 0.0
+    /// The motor is still burning.
+    pub burning: bool = true
+}
+
+/// A burning decoy.
+@derive(Copy)
+pub struct Flare {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub age: f32 = 0.0
+}
+
+/// Things that happened during one step, for sound, effects and the message feed.
+@derive(Copy)
+pub enum Event {
+    /// `by` hit `who` with gunfire at `at`.
+    Hit { at: math.Vec3, who: u32, by: u32 }
+    /// A round struck the ground (`water`: the sea).
+    Impact { at: math.Vec3, water: bool }
+    Launched { at: math.Vec3, by: u32, weapon: Weapon }
+    /// A missile warhead went off; `who` is `NOBODY` for a miss.
+    Burst { at: math.Vec3, who: u32, by: u32 }
+    Flared { at: math.Vec3, by: u32 }
+    /// `who` was destroyed; `by` is `NOBODY` when it flew into something unaided.
+    Downed { at: math.Vec3, who: u32, by: u32 }
+    /// Wreckage reached the surface.
+    Crashed { at: math.Vec3, who: u32, water: bool }
+}
+
+pub struct Battle {
+    pub fighters: Vec<Fighter> = []
+    pub bullets: Vec<Round> = []
+    pub missiles: Vec<Missile> = []
+    pub decoys: Vec<Flare> = []
+    /// Cleared at the start of each step.
+    pub events: Vec<Event> = []
+    pub time: f32 = 0.0
+    /// State of the battle's own random numbers.
+    pub seed: u64 = 1
+    pub next_serial: u32 = 1
+}
+
+@derive(Copy, Eq)
+pub enum Skill { Rookie, Veteran, Ace }

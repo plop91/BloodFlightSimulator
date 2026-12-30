@@ -5,16 +5,19 @@ priv fn sample_menu(cursor: u64) -> MenuView {
     let aircraft: Vec<MenuAircraft> = []
     let i: u64 = 0
     for spec in sample_specs() {
-        aircraft.push(MenuAircraft { name: names[i].clone(), blurb: "Stable, slow and forgiving. The right place to learn take-offs and landings.", spec })
+        aircraft.push(MenuAircraft { name: names[i].clone(), blurb: "Stable, slow and forgiving. The right place to learn take-offs and landings.", spec, armament: "20 mm x510, 4 heat, 4 radar" })
         i += 1
     }
     MenuView {
         aircraft: move aircraft
         cursor
         rows: [
+            MenuRow { label: "Mission", value: "Dogfight" },
             MenuRow { label: "Start", value: "Runway 1" },
             MenuRow { label: "Time", value: "Afternoon" },
             MenuRow { label: "Weather", value: "Breezy" },
+            MenuRow { label: "Enemies", value: "4" },
+            MenuRow { label: "Skill", value: "Veteran" },
             MenuRow { label: "Pilot", value: "You" },
         ]
     }

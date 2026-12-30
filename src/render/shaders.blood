@@ -38,15 +38,19 @@ vec3 sky(vec3 d) {
     c += u_sun_color * (0.10 * pow(s, 6.0) + 0.25 * pow(s, 90.0));
     return c;
 }
-vec3 haze(vec3 c, vec3 world) {
+// The colour of the haze towards a point, and in w how much of it lies in between.
+vec4 murk(vec3 world) {
     vec3 ray = world - u_eye;
     float dist = length(ray);
     vec3 d = ray / max(dist, 0.001);
     // Haze thins with height, so mountains stand clear of the murk.
     float mid = max(0.5 * (world.y + u_eye.y), 0.0);
     float f = 1.0 - exp(-dist * u_haze * exp(-mid / 1800.0));
-    vec3 tint = sky(normalize(vec3(d.x, max(d.y, 0.02), d.z)));
-    return mix(c, tint, f);
+    return vec4(sky(normalize(vec3(d.x, max(d.y, 0.02), d.z))), f);
+}
+vec3 haze(vec3 c, vec3 world) {
+    vec4 m = murk(world);
+    return mix(c, m.rgb, m.w);
 }
 vec3 tonemap(vec3 c) {
     c = max(c, 0.0);
@@ -84,12 +88,13 @@ in vec3 v_color;
 in float v_w;
 uniform int u_kind;
 uniform float u_alpha;
+uniform vec3 u_tint;       // aircraft only
 out vec4 frag;
 void main() {
     gl_FragDepth = log2(max(v_w * u_nearer, 1e-6)) / 17.0;
     vec3 n = normalize(v_normal);
     vec3 view = normalize(u_eye - v_world);
-    vec3 base = v_color;
+    vec3 base = u_kind == 2 ? v_color * u_tint : v_color;
     if (u_kind == 0) {
         float dist = length(u_eye - v_world);
         float near = exp(-dist / 900.0);
@@ -209,6 +214,101 @@ out vec4 frag;
 void main() {
     gl_FragDepth = log2(max(v_w * u_nearer, 1e-6)) / 17.0;
     frag = vec4(0.0, 0.0, 0.0, u_alpha);
+}
+"""
+
+/// Expands one `flight.gpu.Sprite` into a quad that faces the camera, or lies along its axis.
+priv const SPRITE_VS_BODY: str = """
+layout(location = 0) in vec4 a_pos;      // centre, radius
+layout(location = 1) in vec4 a_axis;     // half length of a streak, noise seed
+layout(location = 2) in vec4 a_color;
+layout(location = 3) in vec2 a_light;    // glow, heat
+uniform mat4 u_view_proj;
+uniform vec3 u_right;
+uniform vec3 u_up;
+uniform float u_pixel;     // size of a pixel at one metre
+out vec2 v_at;
+out float v_w;
+flat out vec4 v_color;
+flat out vec3 v_shape;     // glow, seed, 1 for a streak
+flat out vec4 v_murk;
+flat out vec3 v_light;     // light on the sun side, then on the far side
+flat out vec3 v_dark;
+flat out vec3 v_sun;       // sun direction in the quad's own axes
+void main() {
+    vec2 q = vec2[6](vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, -1), vec2(1, 1), vec2(-1, 1))[gl_VertexID];
+    vec3 to = a_pos.xyz - u_eye;
+    float dist = max(length(to), 0.01);
+    vec3 view = to / dist;
+    float size = a_pos.w;
+    // Lights never shrink below about a pixel, so tracers and flares carry for miles.
+    if (a_light.x > 0.9) size = max(size, 1.1 * dist * u_pixel);
+    vec3 side = u_right, along = u_up, at = a_pos.xyz;
+    float streak = dot(a_axis.xyz, a_axis.xyz) > 1e-6 ? 1.0 : 0.0;
+    if (streak > 0.5) {
+        vec3 p = a_axis.xyz - view * dot(a_axis.xyz, view);
+        float half_len = length(p);
+        along = half_len > 1e-4 ? p / half_len : u_up;
+        side = normalize(cross(along, view));
+        // Seen end-on a segment is a round puff, not a sliver.
+        at += a_axis.xyz * q.y + along * (max(size - half_len, 0.0) * q.y) + side * (size * q.x);
+    } else {
+        at += (side * q.x + along * q.y) * size;
+    }
+    v_at = q;
+    v_color = a_color;
+    // Thick smoke right at the eye would flash across the whole screen.
+    if (a_light.x < 0.9) v_color.a *= smoothstep(0.1, 1.2, dist / size);
+    v_shape = vec3(a_light.x, a_axis.w, streak);
+    v_murk = murk(a_pos.xyz);
+    vec3 ambient = u_zenith * 0.45 + u_horizon * 0.35;
+    v_light = mix(a_color.rgb * (ambient + u_sun_color * 0.75), a_color.rgb, a_light.y);
+    v_dark = mix(a_color.rgb * (ambient * 0.8 + u_sun_color * 0.18), a_color.rgb, a_light.y);
+    v_sun = vec3(dot(u_sun, side), dot(u_sun, along), -dot(u_sun, view));
+    gl_Position = u_view_proj * vec4(at, 1.0);
+    // A blob is as deep as it is wide: test its near side, so the ground does not slice it.
+    v_w = 1.0 + gl_Position.w - (streak > 0.5 ? 0.0 : 0.8 * min(size, 0.5 * dist));
+}
+"""
+
+priv const SPRITE_FS_BODY: str = """
+in vec2 v_at;
+in float v_w;
+flat in vec4 v_color;
+flat in vec3 v_shape;
+flat in vec4 v_murk;
+flat in vec3 v_light;
+flat in vec3 v_dark;
+flat in vec3 v_sun;
+out vec4 frag;
+void main() {
+    float glow = v_shape.x;
+    float r2 = dot(v_at, v_at);
+    float a;
+    vec3 c;
+    if (glow > 0.9) {
+        // A white-hot core inside a coloured halo.
+        float f = v_shape.z > 0.5 ? (1.0 - v_at.x * v_at.x) * (1.0 - v_at.y * v_at.y) : max(1.0 - r2, 0.0);
+        c = v_color.rgb * f * f * f * (1.0 - 0.8 * v_murk.w);
+        a = v_color.a * f;
+    } else {
+        vec2 seed = vec2(v_shape.y, v_shape.y * 1.7);
+        float n = noise(v_at * 1.9 + seed) * 0.62 + noise(v_at * 4.7 + seed) * 0.38 - 0.5;
+        if (v_shape.z > 0.5) {
+            // Neighbouring segments overlap by half; these ramps add up to one.
+            float x = abs(v_at.x) + n * 0.5;
+            a = (1.0 - smoothstep(0.0, 1.0, abs(v_at.y))) * (1.0 - smoothstep(0.35, 1.0, x));
+        } else {
+            a = 1.0 - smoothstep(0.35, 1.0, sqrt(r2) + n * 0.75);
+        }
+        a *= v_color.a * (1.0 - smoothstep(0.8, 1.0, max(abs(v_at.x), v_shape.z > 0.5 ? 0.0 : sqrt(r2))));
+        vec3 bump = vec3(v_at + n * 0.5, sqrt(max(1.0 - r2, 0.0)));
+        float lit = clamp(0.5 + 0.5 * dot(bump, v_sun) + n * 0.5, 0.0, 1.0);
+        c = mix(mix(v_dark, v_light, lit), v_murk.rgb, v_murk.w);
+    }
+    if (a < 0.003) discard;
+    gl_FragDepth = log2(max(v_w * u_nearer, 1e-6)) / 17.0;
+    frag = vec4(tonemap(c) * a, a * (1.0 - glow));
 }
 """
 

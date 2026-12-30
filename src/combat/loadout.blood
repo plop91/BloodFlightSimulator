@@ -1,0 +1,86 @@
+/// What each aircraft type carries, and how a fighter starts its battle.
+namespace flight.combat
+
+pub fn loadout(kind: flight.AircraftKind) -> Loadout {
+    match kind {
+        // Two 7.62 mm pods under the wings.
+        .Trainer => Loadout {
+            rounds: 600, fire_rate: 30.0, muzzle_speed: 830.0, dispersion: 0.0022, round_damage: 0.06
+            muzzle: math.Vec3 { x: 1.9, y: 0.1, z: -1.2 }, flares: 12
+        }
+        // Two 12.7 mm guns in the wing roots.
+        .Aerobat => Loadout {
+            rounds: 500, fire_rate: 26.0, muzzle_speed: 880.0, dispersion: 0.0016, round_damage: 0.14
+            muzzle: math.Vec3 { x: 1.1, y: -0.1, z: -1.6 }, heat: 2, flares: 24
+        }
+        .Commuter => Loadout { flares: 32 }
+        .Airliner => Loadout { flares: 48 }
+        // One 20 mm rotary cannon beside the cockpit.
+        .Fighter => Loadout {
+            rounds: 510, fire_rate: 100.0, muzzle_speed: 1050.0, dispersion: 0.0020, round_damage: 0.45
+            muzzle: math.Vec3 { x: -0.7, y: 0.25, z: -4.6 }, heat: 4, radar: 4, flares: 60
+        }
+    }
+}
+
+/// A fresh aircraft: full magazines, no damage. `id` must equal its index in `Battle.fighters`.
+pub fn fighter(id: u32, team: Team, kind: flight.AircraftKind, state: flight.AircraftState) -> Fighter {
+    let l = loadout(kind)
+    let nose = ahead(state)
+    Fighter {
+        id, team, kind, state, loadout: l
+        spec: flight.sim.spec(kind)
+        rounds: l.rounds, heat: l.heat, radar: l.radar, flares: l.flares
+        data: flight.FlightData {
+            airspeed: state.vel.length()
+            altitude: state.pos.y
+            heading: std.f32.rem_euclid(std.f32.atan2(nose.x, -nose.z), 2.0 * std.f32.PI)
+        }
+    }
+}
+
+/// Unit vector along the nose.
+priv fn ahead(s: flight.AircraftState) -> math.Vec3 { s.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }) }
+
+/// Acceleration of a flying aircraft, from its load factor. Gravity included.
+priv fn pull(f: Fighter) -> math.Vec3 {
+    let up = f.state.rot.mul_vec3(math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    let g = flight.sim.GRAVITY
+    let a = up.scale(std.f32.clamp(f.data.g_load, -4.0, 10.0) * g)
+    math.Vec3 { x: a.x, y: a.y - g, z: a.z }
+}
+
+/// Air density relative to sea level; a cheap fit good to 11 km.
+priv fn thin(altitude: f32) -> f32 {
+    let r = 1.0 - 0.0000225577 * std.f32.clamp(altitude, 0.0, 11000.0)
+    r * r * r * r
+}
+
+/// Next number of the battle's own sequence, uniform in [0, 1).
+@overflow(wrap)
+priv fn chance(mut seed: u64) -> f32 {
+    seed += 0x9E3779B97F4A7C15
+    let z = seed
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    ((z ^ (z >> 31)) >> 40).to_f32() / 16777216.0
+}
+
+/// Roughly normal, mean 0 and deviation 1.
+priv fn bell(mut seed: u64) -> f32 {
+    let sum: f32 = 0.0
+    for _ in 0..6u32 { sum += chance(mut seed) }
+    (sum - 3.0) * 1.41421
+}
+
+/// Whether the straight line between two points clears the terrain.
+priv fn sees(w: flight.world.World, a: math.Vec3, b: math.Vec3) -> bool {
+    let d = b.sub(a)
+    let n = std.f32.clamp(d.length() / 120.0, 2.0, 80.0).to_u32()
+    for i in 1..n {
+        let p = a.add(d.scale(i.to_f32() / n.to_f32()))
+        // Nothing on the map is higher than this.
+        if p.y < 2300.0 && p.y < w.ground(p.x, p.z) { return false }
+    }
+    true
+}

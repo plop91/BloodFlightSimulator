@@ -1,0 +1,156 @@
+/// Whole engagements flown by the scripted pilots, without a window.
+namespace flight.combat
+
+@derive(Copy)
+priv struct Corner {
+    kind: flight.AircraftKind
+    skill: Skill
+    count: u32
+}
+
+@derive(Copy)
+priv struct Outcome {
+    blue: u32 = 0
+    red: u32 = 0
+    /// Aircraft lost without an enemy's help.
+    unaided: u32 = 0
+    downed: u32 = 0
+}
+
+/// Fights until one side is gone or `limit` seconds pass; returns the survivors. Blue and Red start
+/// `gap` metres apart, facing each other; `gun_only` takes the missiles away.
+priv fn engage(w: flight.world.World, blue: Corner, red: Corner, seed: u64, gap: f32, limit: f32, gun_only: bool) -> Outcome {
+    let start = (seed * 2909 % 1009).to_f32() * 0.77
+    let b = Battle { seed: seed * 7919 + 13, time: start }
+    let turn = (seed * 137 % 360).to_f32() * 0.01745
+    let dir = flight.heading_dir(turn)
+    let centre = math.Vec3.new((seed * 71 % 13).to_f32() * 1500.0 - 9000.0, 0.0, (seed * 91 % 13).to_f32() * 1500.0 - 9000.0)
+    let total = blue.count + red.count
+    let orders: Vec<Order> = []
+    for i in 0..total {
+        let mine = i < blue.count
+        let c = if mine { blue } else { red }
+        let place = (if mine { i } else { i - blue.count }).to_f32()
+        let at = centre.add(dir.scale(if mine { -0.5 * gap } else { 0.5 * gap }))
+            .add(flight.heading_dir(turn + 1.57).scale(150.0 * place))
+        at.y = std.f32.max(1400.0 + (seed * 53 % 10).to_f32() * 250.0, w.ground(at.x, at.z) + 500.0)
+        let s = flight.sim.spec(c.kind)
+        let st = flight.sim.spawn_air(s, at, if mine { turn } else { turn + 3.1416 }, s.v_cruise)
+        let f = fighter(i, if mine { .Blue } else { .Red }, c.kind, st)
+        if gun_only {
+            f.heat = 0
+            f.radar = 0
+        }
+        b.fighters.push(f)
+        orders.push(Order {})
+    }
+    let out = Outcome {}
+    let frame: u64 = 0
+    while b.time < start + limit {
+        for i in 0..total.to_u64() {
+            if frame % 2 == 0 {
+                orders[i] = scripted(b, i.to_u32(), w, if i < blue.count.to_u64() { blue.skill } else { red.skill })
+            } else {
+                orders[i].launch = false
+                orders[i].flare = false
+                orders[i].next_target = false
+            }
+        }
+        b.step(w, flight.Wind {}, orders, 1.0 / 60.0)
+        frame += 1
+        for e in b.events {
+            if e is .Downed { at: _, who: _, by } {
+                out.downed += 1
+                if by == NOBODY { out.unaided += 1 }
+            }
+        }
+        out.blue = 0
+        out.red = 0
+        for f in b.fighters {
+            assert f.state.pos.is_finite()
+            if f.status is .Flying { if f.team is .Blue { out.blue += 1 } else { out.red += 1 } }
+        }
+        if red.count > 0 && (out.blue == 0 || out.red == 0) { break }
+    }
+    out
+}
+
+priv fn corner(kind: flight.AircraftKind, skill: Skill, count: u32) -> Corner { Corner { kind, skill, count } }
+
+test "an armed pilot shoots down a cruising airliner within two minutes" {
+    let w = flight.world.World.generate()
+    let kills: u32 = 0
+    for seed in 1..=10u64 {
+        let r = engage(w, corner(.Fighter, .Veteran, 1), corner(.Airliner, .Veteran, 1), seed, 5000.0, 120.0, false)
+        assert r.blue == 1
+        if r.red == 0 { kills += 1 }
+    }
+    assert kills >= 8
+}
+
+test "nobody flies into the ground alone" {
+    let w = flight.world.World.generate()
+    for seed in 1..=10u64 {
+        for kind in flight.sim.KINDS {
+            let r = engage(w, corner(kind, .Ace, 1), corner(kind, .Ace, 0), seed, 5000.0, 180.0, false)
+            assert r.blue == 1
+        }
+    }
+}
+
+test "equal pilots shoot each other down instead of crashing" {
+    let w = flight.world.World.generate()
+    let decided: u32 = 0
+    for seed in 1..=16u64 {
+        let r = engage(w, corner(.Fighter, .Veteran, 1), corner(.Fighter, .Veteran, 1), seed, 7000.0, 180.0, false)
+        assert r.unaided == 0
+        if r.downed > 0 { decided += 1 }
+    }
+    assert decided >= 14
+}
+
+test "an ace beats a rookie" {
+    let w = flight.world.World.generate()
+    let wins: u32 = 0
+    for seed in 1..=20u64 {
+        if engage(w, corner(.Fighter, .Ace, 1), corner(.Fighter, .Rookie, 1), seed, 7000.0, 180.0, false).red == 0 { wins += 1 }
+    }
+    assert wins >= 15
+}
+
+test "an ace with only a gun does not lose to a rookie" {
+    let w = flight.world.World.generate()
+    let wins: i32 = 0
+    for seed in 1..=16u64 {
+        let r = engage(w, corner(.Fighter, .Ace, 1), corner(.Fighter, .Rookie, 1), seed, 5000.0, 180.0, true)
+        if r.red == 0 { wins += 1 }
+        if r.blue == 0 { wins -= 1 }
+    }
+    assert wins >= 3
+}
+
+test "pairs and uneven fights stay sane" {
+    let w = flight.world.World.generate()
+    for seed in 1..=8u64 {
+        let pairs = engage(w, corner(.Fighter, .Veteran, 2), corner(.Fighter, .Veteran, 2), seed, 7000.0, 180.0, false)
+        let swarm = engage(w, corner(.Fighter, .Ace, 1), corner(.Fighter, .Rookie, 3), seed, 7000.0, 180.0, false)
+        assert pairs.unaided == 0 && swarm.unaided == 0
+        assert pairs.downed > 0 && swarm.downed > 0
+    }
+}
+
+test "every type takes off and climbs away from the runway" {
+    let w = flight.world.World.generate()
+    for kind in flight.sim.KINDS {
+        let s = flight.sim.spec(kind)
+        let b = Battle {}
+        b.fighters.push(fighter(0, .Blue, kind, flight.sim.spawn_runway(s, w.airports[0])))
+        let orders: Vec<Order> = [Order {}]
+        for i in 0..5400u64 {
+            if i % 2 == 0 { orders[0] = scripted(b, 0, w, .Veteran) }
+            b.step(w, flight.Wind {}, orders, 1.0 / 60.0)
+        }
+        assert b.fighters[0].status is .Flying
+        assert b.fighters[0].data.agl > 100.0
+    }
+}

@@ -1,6 +1,16 @@
-/// Synthesises every sound in the game: engines, wind, stall horn, touchdowns and crashes.
+/// Synthesises every sound in the game: engines, wind, warnings, weapons and explosions.
 /// Pure arithmetic; `Audio` plays the result.
 namespace flight.platform
+
+/// What the radar warning receiver has to say.
+@derive(Copy, Eq)
+pub enum Warning {
+    None
+    /// An enemy radar is locked on: slow beeps.
+    Painted
+    /// A missile is on its way: an urgent two-tone warble.
+    Missile
+}
 
 /// What the aircraft sounds like right now.
 @derive(Copy)
@@ -13,6 +23,11 @@ pub struct Sound {
     pub stall: bool = false
     /// Overall loudness, 0..1.
     pub volume: f32 = 0.6
+    /// The player's gun is firing.
+    pub gun: bool = false
+    /// Heat seeker growl: 0 silent, rising in pitch to a solid tone at 1, locked.
+    pub seeker: f32 = 0.0
+    pub warning: Warning = .None
 }
 
 pub const RATE: f32 = 44100.0
@@ -35,12 +50,57 @@ pub struct Synth {
     priv rumble: f32 = 0.0
     priv thump: f32 = 0.0
     priv crash: f32 = 0.0
+    priv gun: f32 = 0.0
+    priv gun_phase: f32 = 0.0
+    priv barrel: f32 = 0.0
+    priv shot: f32 = 0.0
+    priv seek: f32 = 0.0
+    priv seek_phase: f32 = 0.0
+    priv seek_beat: f32 = 0.0
+    priv warn: f32 = 0.0
+    priv warn_phase: f32 = 0.0
+    /// Seconds into the current warning pattern.
+    priv warn_time: f32 = 0.0
+    priv whoosh: f32 = 0.0
+    priv air: f32 = 0.0
+    priv clank: f32 = 0.0
+    priv clank_phase: f32 = 0.0
+    priv blasts: [Blast; 6] = [Blast {}; 6]
+    priv next_blast: u64 = 0
+}
+
+/// An explosion on its way to the ear, then ringing out.
+@derive(Copy)
+priv struct Blast {
+    /// Samples until it is heard.
+    wait: u32 = 0
+    strength: f32 = 0.0
+    /// Low-pass share per sample; far blasts lose their crack.
+    bright: f32 = 0.1
+    low: f32 = 0.0
 }
 
 /// Wheels meeting the runway; `strength` 0..1.
 pub fn Synth.touchdown(mut s: Synth, strength: f32) { s.thump = std.f32.max(s.thump, flight.clamp01(strength)) }
 
 pub fn Synth.crash(mut s: Synth) { s.crash = 1.0 }
+
+/// The player's own missile leaving the rail.
+pub fn Synth.launch(mut s: Synth) { s.whoosh = 1.0 }
+
+/// A blast `distance` metres away: fainter, duller and later with range.
+pub fn Synth.explosion(mut s: Synth, distance: f32) {
+    let d = std.f32.clamp(distance, 0.0, 20000.0)
+    let strength = 1.3 / (1.0 + d / 220.0)
+    if strength < 0.02 { return }
+    // Real sound takes 3 s per km; a third of that still reads as distance without confusing.
+    let wait = (std.f32.min(d / 1000.0, 2.5) * RATE).to_u32()
+    s.blasts[s.next_blast] = Blast { wait, strength, bright: 0.02 + 0.3 / (1.0 + d / 120.0) }
+    s.next_blast = (s.next_blast + 1) % s.blasts.len()
+}
+
+/// A round striking the player's aircraft.
+pub fn Synth.hit(mut s: Synth) { s.clank = 1.0 }
 
 @overflow(wrap)
 priv fn Synth.noise(mut s: Synth) -> f32 {
@@ -60,6 +120,9 @@ pub fn Synth.render(mut s: Synth, p: Sound, frames: u64, mut out: Vec<i16>) {
     let want_stall: f32 = if p.stall { 1.0 } else { 0.0 }
     let want_level = flight.clamp01(p.level)
     let want_volume = flight.clamp01(p.volume)
+    let want_gun: f32 = if p.gun { 1.0 } else { 0.0 }
+    let seeker = flight.clamp01(p.seeker)
+    let want_seek: f32 = if seeker > 0.0 { 0.5 + 0.5 * seeker } else { 0.0 }
     for i in 0..frames {
         s.level += (want_level - s.level) * 0.0004
         s.running += (want_run - s.running) * 0.0002
@@ -105,9 +168,88 @@ pub fn Synth.render(mut s: Synth, p: Sound, frames: u64, mut out: Vec<i16>) {
         let boom = (s.rumble * 2.5 + n * 0.25 * s.crash) * s.crash
         s.crash *= 0.99994
 
-        let mix = (engine * s.running + wind + horn + thump + boom).tanh() * s.volume
+        let arms = s.weapons(n, want_gun, seeker, want_seek, p.warning)
+
+        let mix = (engine * s.running + wind + horn + thump + boom + arms).tanh() * s.volume
         let v = (mix * 32000.0).to_i16()
         out.push(v)
         out.push(v)
     }
 }
+
+/// One sample of guns, missiles, blasts and cockpit tones; `n` is this sample's noise.
+priv fn Synth.weapons(mut s: Synth, n: f32, want_gun: f32, seeker: f32, want_seek: f32, warning: Warning) -> f32 {
+    let out: f32 = 0.0
+
+    // A rotary gun: shots so close together that they fuse into a tearing buzz.
+    s.gun += (want_gun - s.gun) * (if want_gun > s.gun { 0.006 } else { 0.0012 })
+    if s.gun > 0.001 {
+        let before = s.gun_phase
+        turn(mut s.gun_phase, 40.0 + 50.0 * s.gun)
+        if s.gun_phase < before { s.shot = 1.0 }
+        s.shot *= 0.9935
+        s.barrel += (n - s.barrel) * 0.32
+        let a = s.gun_phase * TAU
+        out += (s.barrel * 1.9 * s.shot + a.sin() * 0.35 + (2.0 * a + 0.5).sin() * 0.22).tanh() * 0.62 * s.gun
+    } else {
+        s.gun = want_gun * 0.002
+    }
+
+    // Seeker growl: ragged and low while searching, clean and high once locked.
+    s.seek += (want_seek - s.seek) * 0.002
+    if s.seek > 0.001 {
+        let solid = std.f32.smoothstep(0.93, 1.0, seeker)
+        turn(mut s.seek_phase, 170.0 + 330.0 * seeker + 480.0 * solid)
+        turn(mut s.seek_beat, 17.0 + 16.0 * seeker)
+        let a = s.seek_phase * TAU
+        let chop = 0.5 + 0.5 * (s.seek_beat * TAU).sin()
+        let rasp = ((a.sin() + 0.6 * (2.0 * a).sin() + 0.5 * (3.0 * a).sin()) * 1.6 + n * 0.5).tanh() * (0.25 + 0.75 * chop)
+        out += mixf(rasp, a.sin() + 0.2 * (2.0 * a).sin(), solid) * 0.11 * s.seek
+    }
+
+    s.warn_time += 1.0 / RATE
+    let beat: f32 = match warning {
+        .None => 0.0
+        .Painted => { if s.warn_time >= 0.7 { s.warn_time -= 0.7 }; if s.warn_time < 0.09 { 1.0 } else { 0.0 } }
+        .Missile => { if s.warn_time >= 0.16 { s.warn_time -= 0.16 }; 1.0 }
+    }
+    if warning == .None { s.warn_time = 0.0 }
+    s.warn += (beat - s.warn) * 0.008
+    if s.warn > 0.001 {
+        turn(mut s.warn_phase, if warning != .Missile { 1150.0 } else if s.warn_time < 0.08 { 1850.0 } else { 1400.0 })
+        let a = s.warn_phase * TAU
+        out += (a.sin() + 0.3 * (3.0 * a).sin()) * 0.13 * s.warn
+    }
+
+    if s.whoosh > 0.001 {
+        s.air += (n - s.air) * (0.04 + 0.3 * s.whoosh)
+        // A bang off the rail, then the motor fading into the distance.
+        let w2 = s.whoosh * s.whoosh
+        out += s.air * (1.3 * s.whoosh + 1.6 * w2 * w2 * w2 * w2)
+        s.whoosh *= 0.999955
+    }
+
+    if s.clank > 0.001 {
+        turn(mut s.clank_phase, 310.0)
+        let a = s.clank_phase * TAU
+        out += ((2.76 * a).sin() * 0.3 + (5.4 * a).sin() * 0.22 + n * 0.7 * s.clank) * s.clank * 0.7
+        s.clank *= 0.9994
+    }
+
+    for i in 0..s.blasts.len() {
+        let b = s.blasts[i]
+        if b.strength > 0.002 {
+            if b.wait > 0 {
+                b.wait -= 1
+            } else {
+                b.low += (n - b.low) * b.bright
+                out += b.low * b.strength * (1.4 + 0.12 / b.bright)
+                b.strength *= 0.99993
+            }
+            s.blasts[i] = b
+        }
+    }
+    out
+}
+
+priv fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }

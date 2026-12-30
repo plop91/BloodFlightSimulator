@@ -35,3 +35,23 @@ flight.ai     Observation, Action, Env (reset/step), service Pilot
 ```
 
 `sim`, `world` and `ai` are pure and deterministic: the same inputs give the same flight.
+
+## Combat
+
+`src/combat/` (`flight.combat`) sits between `sim` and `ai`: pure, deterministic, no OS access. A
+`Battle` owns every aircraft in the fight and advances them from one `Order` each.
+
+```text
+flight.combat  loadout(kind) -> Loadout
+               fighter(id, team, kind, state) -> Fighter       // full magazines, full health
+               Battle.step(mut b, w: World, wind, orders: [Order], dt)   // orders[i] is for fighters[i]
+               lead_point(shooter: Fighter, target: Fighter) -> Option<math.Vec3>
+                                                    // world point to aim the nose at; None out of range
+               gun_range(l: Loadout) -> f32
+               service Tactics { fn act(b: Battle, me: u32, w: World, skill: Skill) -> Order }
+               layer Tactics.Scripted                   // the built-in opponents
+flight.render  Effects: update(mut e, b: Battle, dt), then drawn by Scene with every fighter
+               combat_hud(mut c, CombatView)
+flight         Mission: waves, scoring and the message feed; owns the Battle during a mission
+flight.platform.Sound   gains gun fire, seeker tone, missile warning; Synth gains launch and explosion
+```

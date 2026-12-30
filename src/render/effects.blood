@@ -1,0 +1,458 @@
+/// Smoke, fire, tracers, flares and explosions. Pure arithmetic: `update` follows a battle,
+/// `build` turns what is in the air into sprites for `Scene.draw_effects`.
+namespace flight.render
+
+/// The most particles alive at once. When full, new ones replace old ones.
+pub const MAX_PUFFS: u64 = 5000
+
+priv const BREEZE: math.Vec3 = math.Vec3 { x: 1.6, y: 0.0, z: 0.9 }
+priv const WHITE_SMOKE: math.Vec3 = math.Vec3 { x: 0.72, y: 0.73, z: 0.75 }
+priv const SOOT: math.Vec3 = math.Vec3 { x: 0.035, y: 0.033, z: 0.032 }
+priv const DUST: math.Vec3 = math.Vec3 { x: 0.34, y: 0.27, z: 0.18 }
+/// Seconds a wreck on land keeps burning.
+priv const WRECK_BURNS: f32 = 120.0
+
+@derive(Copy, Eq)
+priv enum Look {
+    Smoke
+    /// Starts as flame and cools into soot.
+    Fire
+    Glow
+    /// A glowing streak along its velocity.
+    Spark
+    /// A dark tumbling piece that leaves smoke behind.
+    Debris
+}
+
+@derive(Copy)
+priv struct Puff {
+    look: Look = .Smoke
+    pos: math.Vec3 = math.Vec3 {}
+    vel: math.Vec3 = math.Vec3 {}
+    /// Half the length of a trail segment; zero for a round puff.
+    axis: math.Vec3 = math.Vec3 {}
+    color: math.Vec3 = WHITE_SMOKE
+    alpha: f32 = 0.5
+    /// Negative while it has yet to appear.
+    age: f32 = 0.0
+    life: f32 = 1.0
+    /// Radius at birth and at the end.
+    size: f32 = 1.0
+    grown: f32 = 1.0
+    /// Share of the speed relative to the air lost per second.
+    drag: f32 = 1.0
+    /// Upward acceleration, m/s².
+    lift: f32 = 0.0
+    seed: f32 = 0.0
+}
+
+/// Where a moving source last left smoke.
+@derive(Copy)
+priv struct Trail { key: u64, last: math.Vec3, seen: bool }
+
+pub struct Effects {
+    priv puffs: Vec<Puff> = []
+    /// Drawn for this instant only: tracers, motor flames, flares, muzzle flashes.
+    priv live: Vec<flight.gpu.Sprite> = []
+    priv trails: Vec<Trail> = []
+    /// Seconds since each fighter became a wreck; negative while it is not one.
+    priv burning: Vec<f32> = []
+    priv order: Vec<u64> = []
+    priv next: u64 = 0
+    priv seed: u32 = 77
+    /// The last `build`'s result, far to near.
+    pub sprites: Vec<flight.gpu.Sprite> = []
+}
+
+pub fn Effects.new() -> Effects { Effects {} }
+
+/// Particles alive now.
+pub fn Effects.count(e: Effects) -> u64 { e.puffs.len() }
+
+/// Removes everything; call when a new battle starts.
+pub fn Effects.clear(mut e: Effects) {
+    e.puffs.clear()
+    e.live.clear()
+    e.trails.clear()
+    e.burning.clear()
+    e.sprites.clear()
+}
+
+/// Uniform in 0..1.
+@overflow(wrap)
+priv fn Effects.rand(mut e: Effects) -> f32 {
+    e.seed = e.seed * 1664525 + 1013904223
+    (e.seed >> 8).to_f32() / 16777216.0
+}
+
+priv fn Effects.between(mut e: Effects, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * e.rand() }
+
+/// A random vector inside the unit ball, near enough.
+priv fn Effects.scatter(mut e: Effects) -> math.Vec3 {
+    let v = v3(e.rand() * 2.0 - 1.0, e.rand() * 2.0 - 1.0, e.rand() * 2.0 - 1.0)
+    let l = v.length()
+    if l > 1.0 { v.scale(1.0 / l) } else { v }
+}
+
+priv fn Effects.add(mut e: Effects, p: Puff) {
+    if !p.pos.is_finite() || !p.vel.is_finite() || !p.axis.is_finite() { return }
+    let q = Puff { seed: e.rand() * 50.0, ..p }
+    if e.puffs.len() < MAX_PUFFS {
+        e.puffs.push(q)
+    } else {
+        e.next = (e.next + 1) % MAX_PUFFS
+        e.puffs[e.next] = q
+    }
+}
+
+/// Lays overlapping segments of `p` from where `key` was last seen to `pos`, one per `spacing`.
+priv fn Effects.follow(mut e: Effects, key: u64, pos: math.Vec3, spacing: f32, p: Puff) {
+    if !pos.is_finite() { return }
+    let at = e.trails.len()
+    for i in 0..e.trails.len() {
+        if e.trails[i].key == key { at = i }
+    }
+    if at == e.trails.len() {
+        e.trails.push(Trail { key, last: pos, seen: true })
+        return
+    }
+    let last = e.trails[at].last
+    let way = pos.sub(last)
+    let far = way.length()
+    // Further than anything flies in a step: it was moved, not flown.
+    if far > 400.0 { last = pos }
+    let steps = if far > 400.0 { 0u64 } else { (far / spacing).to_u64() }
+    if steps > 0 {
+        let hop = way.scale(spacing / far)
+        for _ in 0..steps {
+            if p.look == .Fire {
+                // Flame is ragged: loose round puffs, not a smooth tube.
+                let off = e.scatter()
+                let big = e.between(0.6, 1.25)
+                e.add(Puff { pos: last.add(hop.scale(0.5)).add(off.scale(0.5 * p.size)), vel: p.vel.add(off.scale(4.0)), size: p.size * big, grown: p.grown * big, ..p })
+            } else {
+                e.add(Puff { pos: last.add(hop.scale(0.5)), axis: hop, vel: p.vel.add(e.scatter().scale(0.25)), ..p })
+            }
+            last = last.add(hop)
+        }
+    }
+    e.trails[at] = Trail { key, last, seen: true }
+}
+
+/// Adds a light that lasts only until the next update.
+priv fn Effects.shine(mut e: Effects, pos: math.Vec3, axis: math.Vec3, size: f32, color: math.Vec3) {
+    if pos.is_finite() && axis.is_finite() {
+        e.live.push(flight.gpu.Sprite { pos, axis, size, color, alpha: 1.0, glow: 1.0 })
+    }
+}
+
+priv fn Effects.sparks(mut e: Effects, at: math.Vec3, n: u64, speed: f32, life: f32) {
+    for _ in 0..n {
+        let vel = e.scatter().scale(speed)
+        let lived = life * e.between(0.4, 1.0)
+        e.add(Puff { look: .Spark, pos: at, vel, color: v3(9.0, 3.4, 0.8), alpha: 1.0, life: lived, size: 0.07, grown: 0.03, drag: 0.9, lift: -9.8 })
+    }
+}
+
+/// A layered fireball about `10 * scale` metres across, moving with `drift`.
+pub fn Effects.explode(mut e: Effects, at: math.Vec3, drift: math.Vec3, scale: f32) {
+    let s = std.f32.clamp(scale, 0.1, 5.0)
+    e.add(Puff { look: .Glow, pos: at, vel: drift, color: v3(14.0, 8.0, 3.5), alpha: 1.0, life: 0.14, size: 6.0 * s, grown: 10.0 * s })
+    e.add(Puff { look: .Glow, pos: at, vel: drift, color: v3(1.3, 0.42, 0.1), alpha: 0.9, life: 0.4, size: 11.0 * s, grown: 17.0 * s })
+    for _ in 0..12u64 {
+        let out = e.scatter()
+        let life = e.between(0.55, 1.3)
+        e.add(Puff { look: .Fire, pos: at.add(out.scale(1.6 * s)), vel: drift.add(out.scale(17.0 * s)), alpha: 0.95, life, size: 1.6 * s, grown: 5.0 * s, drag: 2.6, lift: 2.0 })
+    }
+    for _ in 0..11u64 {
+        let out = e.scatter()
+        let life = e.between(5.0, 10.0)
+        let shade = e.between(0.05, 0.16)
+        e.add(Puff { pos: at.add(out.scale(2.4 * s)), vel: drift.add(out.scale(11.0 * s)), color: math.Vec3.splat(shade), alpha: 0.62, age: -0.25, life, size: 2.2 * s, grown: 8.0 * s, drag: 1.9, lift: 0.7 })
+    }
+    e.sparks(at, 18, 75.0 * std.f32.sqrt(s), 1.3)
+}
+
+priv fn Effects.debris(mut e: Effects, at: math.Vec3, drift: math.Vec3, n: u64, speed: f32) {
+    for _ in 0..n {
+        let out = e.scatter()
+        let life = e.between(2.5, 5.0)
+        let size = e.between(0.25, 0.6)
+        e.add(Puff { look: .Debris, pos: at, vel: drift.add(v3(out.x, out.y.abs() * 0.9 + 0.2, out.z).scale(speed)), color: v3(0.05, 0.05, 0.055), alpha: 1.0, life, size, grown: size, drag: 0.25, lift: -9.8 })
+    }
+}
+
+/// Wreckage or a bomb-sized blast meeting the surface at `at`.
+pub fn Effects.crash(mut e: Effects, at: math.Vec3, water: bool, scale: f32) {
+    let s = std.f32.clamp(scale, 0.1, 5.0)
+    if !water {
+        e.explode(at.add(v3(0.0, 2.5 * s, 0.0)), v3(0.0, 5.0, 0.0), 1.7 * s)
+        e.debris(at.add(v3(0.0, 1.0, 0.0)), v3(0.0, 8.0, 0.0), 10, 34.0)
+    }
+    let color = if water { math.Vec3.splat(0.8) } else { DUST }
+    for i in 0..18u64 {
+        let (sn, cs) = std.f32.sin_cos((i.to_f32() + e.rand()) / 18.0 * 2.0 * std.f32.PI)
+        let speed = e.between(9.0, 20.0) * s
+        let life = if water { 2.2 } else { e.between(4.0, 9.0) }
+        e.add(Puff { pos: at.add(v3(cs * 2.0 * s, 1.2 * s, sn * 2.0 * s)), vel: v3(cs * speed, e.between(1.0, 4.0), sn * speed), color, alpha: 0.5, life, size: 1.8 * s, grown: 7.0 * s, drag: 1.6, lift: if water { -2.0 } else { 0.2 } })
+    }
+    if water {
+        // The column thrown straight up.
+        for _ in 0..16u64 {
+            let out = e.scatter()
+            let up = e.between(8.0, 30.0) * std.f32.sqrt(s)
+            e.add(Puff { pos: at.add(v3(out.x * 2.5 * s, 1.0, out.z * 2.5 * s)), vel: v3(out.x * 4.0, up, out.z * 4.0), axis: v3(0.0, 2.5 * s, 0.0), color, alpha: 0.75, life: 3.4, size: 1.6 * s, grown: 4.5 * s, drag: 0.3, lift: -9.8 })
+        }
+    }
+}
+
+priv fn Effects.notice(mut e: Effects, b: flight.combat.Battle) {
+    for i in 0..b.events.len() {
+        match b.events[i] {
+            .Hit { at, .. } => {
+                e.add(Puff { look: .Glow, pos: at, color: v3(8.0, 5.5, 2.5), alpha: 1.0, life: 0.07, size: 0.7, grown: 1.1 })
+                e.sparks(at, 5, 28.0, 0.45)
+                e.add(Puff { pos: at, color: math.Vec3.splat(0.25), alpha: 0.4, life: 0.9, size: 0.3, grown: 1.8 })
+            }
+            .Impact { at, water } => {
+                if water {
+                    e.add(Puff { pos: at.add(v3(0.0, 1.2, 0.0)), vel: v3(0.0, 9.0, 0.0), axis: v3(0.0, 1.6, 0.0), color: math.Vec3.splat(0.85), alpha: 0.7, life: 0.9, size: 0.35, grown: 1.0, drag: 0.6, lift: -9.8 })
+                } else {
+                    let out = e.scatter()
+                    e.add(Puff { pos: at.add(v3(0.0, 0.4, 0.0)), vel: v3(out.x * 2.0, 4.5, out.z * 2.0), color: DUST, alpha: 0.6, life: 2.2, size: 0.4, grown: 2.6, drag: 2.0 })
+                    e.sparks(at.add(v3(0.0, 0.2, 0.0)), 1, 14.0, 0.3)
+                }
+            }
+            .Launched { at, weapon, .. } => {
+                if weapon != .Gun {
+                    e.add(Puff { look: .Glow, pos: at, color: v3(9.0, 6.0, 3.0), alpha: 1.0, life: 0.15, size: 1.6, grown: 2.8 })
+                    for _ in 0..4u64 {
+                        let vel = e.scatter().scale(6.0)
+                        e.add(Puff { pos: at, vel, alpha: 0.45, life: 3.0, size: 0.8, grown: 4.0 })
+                    }
+                }
+            }
+            .Burst { at, .. } => e.explode(at, math.Vec3 {}, 0.8)
+            .Flared { at, .. } => e.add(Puff { look: .Glow, pos: at, color: v3(8.0, 6.0, 4.0), alpha: 1.0, life: 0.12, size: 1.2, grown: 2.4 })
+            .Downed { at, who, .. } => {
+                let vel = if who.to_u64() < b.fighters.len() { b.fighters[who.to_u64()].state.vel.scale(0.5) } else { math.Vec3 {} }
+                e.explode(at, vel, 1.4)
+                e.debris(at, vel, 8, 25.0)
+            }
+            .Crashed { at, who, water } => {
+                let known = who.to_u64() < b.fighters.len()
+                let size: f32 = if known { b.fighters[who.to_u64()].spec.length / 15.0 } else { 1.0 }
+                e.crash(at, water, std.f32.clamp(size, 0.6, 2.2))
+                // Nothing burns under water.
+                if known && water { e.burning[who.to_u64()] = WRECK_BURNS }
+            }
+        }
+    }
+}
+
+priv fn Effects.fighter(mut e: Effects, f: flight.combat.Fighter, dt: f32) {
+    let id = f.id.to_u64()
+    let s = f.state
+    let size = f.spec.length / 15.0
+    let tail = s.pos.add(s.rot.mul_vec3(v3(0.0, 0.0, 0.3 * f.spec.length)))
+    match f.status {
+        .Flying => {
+            if f.firing {
+                let muzzle = s.pos.add(s.rot.mul_vec3(f.loadout.muzzle))
+                let ahead = s.rot.mul_vec3(v3(0.0, 0.0, -1.0))
+                let flick = e.between(0.5, 1.0)
+                e.shine(muzzle.add(ahead.scale(0.7)), ahead.scale(0.9 * flick), 0.24, v3(12.0, 5.5, 1.6))
+                e.shine(muzzle.add(ahead.scale(0.4)), math.Vec3 {}, 1.1 * flick, v3(2.2, 0.8, 0.2))
+                if e.rand() < 30.0 * dt {
+                    e.add(Puff { pos: muzzle, vel: s.vel.scale(0.85), color: math.Vec3.splat(0.45), alpha: 0.22, life: 0.8, size: 0.25, grown: 1.6, drag: 3.0 })
+                }
+            }
+            let harm = 1.0 - std.f32.min(f.health, f.engine_health)
+            if harm > 0.3 {
+                let t = flight.clamp01((harm - 0.3) / 0.6)
+                e.follow(id * 4, tail, 10.0, Puff {
+                    color: math.Vec3.splat(0.5).lerp(SOOT, t), alpha: 0.25 + 0.4 * t, life: 4.0 + 5.0 * t
+                    size: 0.5 * size + 0.5 * t, grown: 2.5 + 3.5 * t, lift: 0.2, vel: BREEZE
+                })
+            }
+            if f.data.g_load > 5.0 && f.data.airspeed > 80.0 {
+                let strength = flight.clamp01((f.data.g_load - 5.0) / 3.0)
+                let back: f32 = if f.kind == .Fighter { 0.2 } else { 0.03 }
+                for side in 0..2u64 {
+                    let x = (side.to_f32() - 0.5) * f.spec.span
+                    let tip = s.pos.add(s.rot.mul_vec3(v3(x, 0.0, back * f.spec.length)))
+                    e.follow(id * 4 + 1 + side, tip, 5.0, Puff { alpha: 0.10 + 0.35 * strength, life: 0.7, size: 0.10, grown: 0.35, vel: BREEZE })
+                }
+            }
+        }
+        .Falling => {
+            e.follow(id * 4, tail, 9.0, Puff { color: SOOT, alpha: 0.75, life: 13.0, size: 1.5 * size, grown: 7.5 * size, lift: 0.3, vel: BREEZE })
+            e.follow(id * 4 + 3, s.pos, 3.0, Puff { look: .Fire, alpha: 0.9, life: 0.55, size: 1.3 * size, grown: 2.0 * size, vel: s.vel.scale(0.25), drag: 2.0 })
+            let flick = e.between(0.7, 1.0)
+            e.shine(s.pos, math.Vec3 {}, 5.0 * size * flick, v3(1.0, 0.33, 0.07))
+        }
+        .Wreck => {
+            if e.burning[id] < 0.0 { e.burning[id] = 0.0 }
+            let left = 1.0 - e.burning[id] / WRECK_BURNS
+            e.burning[id] += dt
+            if left > 0.0 {
+                let base = s.pos.add(v3(0.0, 0.8, 0.0))
+                if e.rand() < 5.0 * dt {
+                    let out = e.scatter()
+                    e.add(Puff { pos: base.add(v3(out.x * 1.5 * size, 1.5, out.z * 1.5 * size)), vel: v3(BREEZE.x + out.x, 6.5, BREEZE.z + out.z), color: SOOT, alpha: 0.35 + 0.4 * left, life: 15.0, size: 2.0 * size, grown: 13.0 * size, drag: 0.1 })
+                }
+                if e.rand() < 16.0 * dt * left {
+                    let out = e.scatter()
+                    e.add(Puff { look: .Fire, pos: base.add(v3(out.x * 2.2 * size, 0.6, out.z * 2.2 * size)), vel: v3(0.5, 4.5, 0.3), alpha: 0.9, life: 0.9, size: 1.5 * size, grown: 0.9 * size, drag: 0.3, lift: 2.0 })
+                }
+                let flick = e.between(0.75, 1.0)
+                e.shine(base.add(v3(0.0, 1.5, 0.0)), math.Vec3 {}, 7.0 * size * flick * left, v3(0.9, 0.3, 0.06))
+            }
+        }
+    }
+}
+
+/// Moves everything on by `dt` and adds what the battle's last step caused. Call once after each
+/// `Battle.step`, with the same `dt`, so that no event is missed or seen twice.
+pub fn Effects.update(mut e: Effects, b: flight.combat.Battle, dt: f32) {
+    e.advance(dt)
+    e.live.clear()
+    for t in mut e.trails { t.seen = false }
+    while e.burning.len() < b.fighters.len() { e.burning.push(-1.0) }
+    e.notice(b)
+    for i in 0..b.fighters.len() {
+        // `id` equals the index; go by the index so that a bad id cannot trap.
+        e.fighter(flight.combat.Fighter { id: i.to_u32(), ..b.fighters[i] }, dt)
+    }
+    for i in 0..b.missiles.len() {
+        let m = b.missiles[i]
+        let ahead = m.vel.normalize_or_zero()
+        let tail = m.pos.sub(ahead.scale(1.6))
+        let key = 0x1_0000_0000u64 + m.serial.to_u64()
+        if m.burning {
+            e.follow(key, tail, 7.0, Puff { color: math.Vec3.splat(0.8), alpha: 0.85, life: 16.0, size: 0.5, grown: 4.5, lift: 0.05, vel: BREEZE })
+            let flick = e.between(0.8, 1.15)
+            e.shine(tail.sub(ahead.scale(1.1)), ahead.scale(1.5 * flick), 0.34, v3(16.0, 7.0, 2.0))
+            e.shine(tail.sub(ahead.scale(0.6)), math.Vec3 {}, 2.4 * flick, v3(2.6, 1.0, 0.25))
+        } else {
+            e.follow(key, tail, 14.0, Puff { alpha: 0.14, life: 2.5, size: 0.2, grown: 0.9, vel: BREEZE })
+        }
+    }
+    for i in 0..b.decoys.len() {
+        let d = b.decoys[i]
+        let dim = 1.0 - std.f32.smoothstep(3.0, 5.0, d.age)
+        let flick = e.between(0.75, 1.2)
+        e.shine(d.pos, math.Vec3 {}, 0.5 * flick, v3(20.0, 14.0, 8.0).scale(0.3 + 0.7 * dim))
+        e.shine(d.pos, math.Vec3 {}, 4.0 * flick, v3(2.0, 0.65, 0.15).scale(dim))
+        if e.rand() < 24.0 * dt {
+            let vel = d.vel.scale(0.6).add(e.scatter().scale(7.0))
+            e.add(Puff { look: .Spark, pos: d.pos, vel, color: v3(9.0, 6.0, 3.0), alpha: 1.0, life: 0.5, size: 0.06, grown: 0.02, lift: -9.8 })
+        }
+        // Decoys carry no serial: a puff per step or so stands in for a keyed trail.
+        let hop = d.vel.scale(dt)
+        e.add(Puff { pos: d.pos.sub(hop.scale(0.5)), axis: hop, color: math.Vec3.splat(0.7), alpha: 0.28 * dim, life: 3.5, size: 0.35, grown: 1.9, vel: BREEZE })
+    }
+    for i in 0..b.bullets.len() {
+        let r = b.bullets[i]
+        if r.tracer {
+            let red = r.owner.to_u64() < b.fighters.len() && b.fighters[r.owner.to_u64()].team == .Red
+            let color = if red { v3(0.5, 5.0, 0.7) } else { v3(7.0, 1.1, 0.12) }
+            let half = r.vel.scale(0.5 * std.f32.min(r.age, 0.022))
+            e.shine(r.pos.sub(half), half, 0.13, color)
+        }
+    }
+    let i: u64 = 0
+    while i < e.trails.len() {
+        if e.trails[i].seen {
+            i += 1
+        } else {
+            e.trails[i] = e.trails[e.trails.len() - 1]
+            e.trails.truncate(e.trails.len() - 1)
+        }
+    }
+}
+
+priv fn Effects.advance(mut e: Effects, dt: f32) {
+    let i: u64 = 0
+    while i < e.puffs.len() {
+        let p = e.puffs[i]
+        p.age += dt
+        if p.age >= p.life {
+            e.puffs[i] = e.puffs[e.puffs.len() - 1]
+            e.puffs.truncate(e.puffs.len() - 1)
+            continue
+        }
+        let air = if p.look == .Smoke { BREEZE } else { math.Vec3 {} }
+        p.vel = p.vel.lerp(air, 1.0 - std.f32.exp(-p.drag * dt))
+        p.vel.y += p.lift * dt
+        p.pos = p.pos.add(p.vel.scale(dt))
+        e.puffs[i] = p
+        i += 1
+    }
+    // Only what was alive before this loop smokes, so it cannot feed itself.
+    for k in 0..e.puffs.len() {
+        let p = e.puffs[k]
+        if p.look == .Debris && e.rand() < 22.0 * dt {
+            let fresh = 1.0 - p.age / p.life
+            e.add(Puff { pos: p.pos, color: math.Vec3.splat(0.08), alpha: 0.5 * fresh, life: 2.6, size: p.size, grown: 2.2, drag: 2.0, vel: BREEZE })
+        }
+    }
+}
+
+/// How `p` looks now.
+priv fn Puff.sprite(p: Puff) -> flight.gpu.Sprite {
+    let t = flight.clamp01(p.age / p.life)
+    let out = flight.gpu.Sprite { pos: p.pos, axis: p.axis, size: mixf(p.size, p.grown, t * (2.0 - t)), color: p.color, alpha: p.alpha, seed: p.seed }
+    match p.look {
+        .Smoke => {
+            // Thinning as it spreads, with a quick start so that nothing pops into view.
+            out.alpha = p.alpha * flight.clamp01(p.age * 20.0 + 0.3) * (1.0 - t) * (1.0 - 0.45 * t)
+        }
+        .Fire => {
+            let hot = v3(8.0, 3.6, 0.9).lerp(v3(3.5, 0.9, 0.12), std.f32.smoothstep(0.0, 0.35, t))
+            out.color = hot.lerp(v3(0.06, 0.05, 0.045), std.f32.smoothstep(0.35, 0.8, t))
+            out.glow = 0.4 * (1.0 - std.f32.smoothstep(0.3, 0.75, t))
+            out.alpha = p.alpha * (1.0 - std.f32.smoothstep(0.55, 1.0, t))
+            // Emission outlives the additive share, or cooling flame would look like grey dust.
+            out.heat = 1.0 - std.f32.smoothstep(0.45, 0.85, t)
+        }
+        .Glow => {
+            out.glow = 1.0
+            out.alpha = p.alpha * (1.0 - t)
+        }
+        .Spark => {
+            out.glow = 1.0
+            out.alpha = p.alpha * (1.0 - t * t)
+            out.axis = p.vel.scale(0.014)
+        }
+        .Debris => {}
+    }
+    out
+}
+
+/// Fills `sprites` for this camera, far to near. Call once per frame, then `Scene.draw_effects`.
+pub fn Effects.build(mut e: Effects, camera: Camera) {
+    let ahead = camera.rot.mul_vec3(v3(0.0, 0.0, -1.0))
+    e.order.clear()
+    e.sprites.clear()
+    let all = e.puffs.len() + e.live.len()
+    for i in 0..all {
+        let (pos, reach) = if i < e.puffs.len() {
+            let p = e.puffs[i]
+            (p.pos, std.f32.max(p.size, p.grown) + p.axis.length())
+        } else {
+            let q = e.live[i - e.puffs.len()]
+            (q.pos, q.size + q.axis.length())
+        }
+        let depth = pos.sub(camera.pos).dot(ahead)
+        if depth > -reach && (i >= e.puffs.len() || e.puffs[i].age >= 0.0) {
+            let bits = std.f32.to_bits(std.f32.max(depth, 0.0)).to_u64()
+            e.order.push(((0xFFFF_FFFFu64 - bits) << 32) | i)
+        }
+    }
+    e.order.sort()
+    for k in 0..e.order.len() {
+        let i = e.order[k] & 0xFFFF_FFFF
+        e.sprites.push(if i < e.puffs.len() { e.puffs[i].sprite() } else { e.live[i - e.puffs.len()] })
+    }
+}

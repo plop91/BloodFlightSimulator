@@ -1,0 +1,150 @@
+/// Radar and heat seekers: finding, holding and losing targets.
+namespace flight.combat
+
+/// How squarely we look up the target's tailpipe: 1 from dead astern, 0 head on.
+priv fn tail_aspect(from: math.Vec3, t: Fighter) -> f32 {
+    let line = t.state.pos.sub(from).normalize_or_zero()
+    0.5 + 0.5 * line.dot(ahead(t.state))
+}
+
+/// How far a heat seeker picks out this target. Hot engines seen from behind carry furthest.
+priv fn heat_range(from: math.Vec3, t: Fighter) -> f32 {
+    let tail = tail_aspect(from, t)
+    let hot: f32 = if t.spec.engine is .Jet { 1.0 } else { 0.7 }
+    (2600.0 + 4400.0 * tail) * hot * (0.65 + 0.35 * t.state.engine)
+}
+
+/// Speed at which the target closes or opens along the sight line: near 0 when it beams us.
+priv fn doppler(from: math.Vec3, t: Fighter) -> f32 { t.state.vel.dot(t.state.pos.sub(from).normalize_or_zero()).abs() }
+
+/// Whether the ground is behind the target, seen from here.
+priv fn look_down(from: math.Vec3, t: Fighter) -> bool { t.state.pos.y < from.y - 50.0 && t.data.agl < 1500.0 }
+
+/// How far a fighter's radar holds this target.
+priv fn radar_range(from: math.Vec3, t: Fighter) -> f32 {
+    let size: f32 = match t.kind {
+        .Airliner => 1.5
+        .Commuter => 1.2
+        _ => 1.0
+    }
+    let clutter: f32 = if look_down(from, t) { if doppler(from, t) < 40.0 { 0.2 } else { 0.65 } } else { 1.0 }
+    22000.0 * size * clutter
+}
+
+/// Nearest and furthest sensible launch distances for a missile against this target.
+priv fn envelope(shooter: Fighter, t: Fighter, weapon: Weapon) -> (f32, f32) {
+    let line = t.state.pos.sub(shooter.state.pos).normalize_or_zero()
+    // Metres per second at which the two are flying together.
+    let closing = shooter.state.vel.sub(t.state.vel).dot(line)
+    match weapon {
+        .Gun => (0.0, gun_range(shooter.loadout))
+        .Heat => (350.0, std.f32.min(heat_range(shooter.state.pos, t), std.f32.clamp(3800.0 + 7.0 * closing, 900.0, 7000.0)))
+        .Radar => (1000.0, std.f32.clamp(5200.0 + 17.0 * closing, 1800.0, 14000.0))
+    }
+}
+
+/// Whether `f` could point its sensors at `t` at all.
+priv fn visible(w: flight.world.World, f: Fighter, t: Fighter, cone: f32) -> bool {
+    if t.team == f.team || !(t.status is .Flying) { return false }
+    let gap = t.state.pos.sub(f.state.pos)
+    let d = gap.length()
+    if d < 1.0 { return true }
+    if d > radar_range(f.state.pos, t) || ahead(f.state).dot(gap) < cone * d { return false }
+    sees(w, f.state.pos, t.state.pos)
+}
+
+/// cos 60 degrees: where a new target may be picked up.
+priv const SCAN: f32 = 0.5
+/// cos 75 degrees: where the antenna runs out of travel.
+priv const STOPS: f32 = 0.26
+
+/// The enemy closest to the nose, with some weight on distance.
+priv fn best_ahead(b: Battle, w: flight.world.World, f: Fighter) -> u32 {
+    let best = NOBODY
+    let least: f32 = 1000.0
+    for t in b.fighters {
+        if t.team == f.team || !(t.status is .Flying) { continue }
+        let gap = t.state.pos.sub(f.state.pos)
+        let d = std.f32.max(gap.length(), 1.0)
+        let cost = 1.0 - ahead(f.state).dot(gap) / d + d / 20000.0
+        if cost < least && visible(w, f, t, SCAN) {
+            least = cost
+            best = t.id
+        }
+    }
+    best
+}
+
+/// The next visible enemy after the current one, in id order.
+priv fn next_after(b: Battle, w: flight.world.World, f: Fighter) -> u32 {
+    let n = b.fighters.len()
+    let from = if f.lock.target == NOBODY { n - 1 } else { f.lock.target.to_u64() }
+    for k in 1..=n {
+        let t = b.fighters[(from + k) % n]
+        if t.id != f.id && visible(w, f, t, SCAN) { return t.id }
+    }
+    NOBODY
+}
+
+/// Advances the sensor track of fighter `i`. `was` is the weapon selected before this step.
+priv fn track(mut b: Battle, w: flight.world.World, i: u64, next: bool, was: Weapon, dt: f32) {
+    let f = b.fighters[i]
+    let lock = f.lock
+    if !(f.status is .Flying) {
+        b.fighters[i].lock = Lock {}
+        return
+    }
+    let weapon = f.order.weapon
+    // Heat missiles look with their own eyes, so changing to or from them starts again.
+    if (weapon is .Heat) != (was is .Heat) {
+        lock.progress = 0.0
+        lock.locked = false
+    }
+    if next {
+        let other = next_after(b, w, f)
+        if other != lock.target { lock = Lock { target: other } }
+    }
+    let held = lock.target != NOBODY && visible(w, f, b.fighters[lock.target.to_u64()], STOPS)
+    if !held && lock.progress <= 0.0 { lock = Lock { target: best_ahead(b, w, f) } }
+    if lock.target == NOBODY {
+        b.fighters[i].lock = Lock {}
+        return
+    }
+
+    let t = b.fighters[lock.target.to_u64()]
+    let gap = t.state.pos.sub(f.state.pos)
+    let d = std.f32.max(gap.length(), 1.0)
+    let off = ahead(f.state).dot(gap) / d
+    let steady = t.status is .Flying && match weapon {
+        // The seeker wakes within 27 degrees of the nose and then follows to 45.
+        .Heat => held && f.heat > 0 && off > (if lock.locked { 0.707f32 } else { 0.89 }) && d < heat_range(f.state.pos, t)
+        .Radar | .Gun => held && off > (if lock.locked { STOPS } else { 0.64 })
+    }
+    let rate: f32 = if !steady { -1.5 } else if weapon is .Radar { 0.55 } else { 1.25 }
+    lock.progress = flight.clamp01(lock.progress + rate * dt)
+    lock.locked = t.status is .Flying && lock.progress >= (if lock.locked { 0.5f32 } else { 1.0 })
+    let (near, far) = envelope(f, t, weapon)
+    lock.in_range = d > near && d < far
+    b.fighters[i].lock = lock
+}
+
+/// Tells every fighter who is hunting it.
+priv fn warn(mut b: Battle) {
+    for i in 0..b.fighters.len() {
+        let painted = false
+        for f in b.fighters {
+            if f.lock.locked && f.lock.target.to_u64() == i && f.order.weapon is .Radar { painted = true }
+        }
+        let threats: u32 = 0
+        let nearest: f32 = 0.0
+        for m in b.missiles {
+            if m.target.to_u64() != i { continue }
+            let d = m.pos.distance(b.fighters[i].state.pos)
+            if threats == 0 || d < nearest { nearest = d }
+            threats += 1
+        }
+        b.fighters[i].painted = painted
+        b.fighters[i].threats = threats
+        b.fighters[i].threat_range = nearest
+    }
+}

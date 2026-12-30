@@ -1,0 +1,396 @@
+/// Who decides what each opponent does. Provide another layer to swap in different opponents.
+namespace flight.combat
+
+/// Called about 30 times a second per aircraft; the caller holds the answer in between and clears
+/// the edge-triggered fields (`launch`, `flare`, `next_target`) after one step.
+pub service Tactics {
+    fn act(b: Battle, me: u32, w: flight.world.World, skill: Skill) -> Order
+}
+
+/// The built-in opponents.
+pub layer Tactics.Scripted: Tactics {
+    fn act(b: Battle, me: u32, w: flight.world.World, skill: Skill) -> Order { scripted(b, me, w, skill) }
+}
+
+/// What separates a rookie from an ace.
+@derive(Copy)
+priv struct Nerves {
+    /// Seconds before an incoming missile is noticed.
+    delay: f32
+    /// Slowly wandering gun aim error, radians.
+    aim: f32
+    /// Share of the airframe's g and angle-of-attack limits this pilot dares to use.
+    pull: f32
+    alpha: f32
+    /// Share of the time the trigger finger is awake, and how good a solution it wants.
+    burst: f32
+    cone: f32
+    /// Longest range, as a share of the gun's reach, at which it opens fire.
+    reach: f32
+    /// Seconds it takes, on average, to make up its mind about a launch.
+    patience: f32
+    /// Share of the launch envelope it is willing to use; patient pilots wait for a sure shot.
+    greed: f32
+    /// Chance of noticing an attacker behind, and of dropping flares at each opening.
+    aware: f32
+    flare: f32
+    /// How much the pull slackens when attention lapses.
+    lapse: f32
+}
+
+priv fn nerves(s: Skill) -> Nerves {
+    match s {
+        .Rookie => Nerves { delay: 2.2, aim: 0.008, pull: 0.5, alpha: 0.62, burst: 0.5, cone: 2.5, reach: 0.55, patience: 9.0, greed: 0.95, aware: 0.45, flare: 0.35, lapse: 0.6 }
+        .Veteran => Nerves { delay: 1.0, aim: 0.004, pull: 0.74, alpha: 0.8, burst: 0.6, cone: 1.5, reach: 0.8, patience: 4.0, greed: 0.8, aware: 0.8, flare: 0.7, lapse: 0.45 }
+        .Ace => Nerves { delay: 0.4, aim: 0.0012, pull: 0.92, alpha: 0.9, burst: 0.85, cone: 1.2, reach: 1.0, patience: 1.5, greed: 0.65, aware: 1.0, flare: 1.0, lapse: 0.3 }
+    }
+}
+
+/// Where to point, how hard, and how fast to go.
+@derive(Copy)
+priv struct Intent {
+    /// Unit world direction the nose should take.
+    dir: math.Vec3
+    speed: f32
+    /// 0 gentle .. 1 everything the pilot dares.
+    hard: f32 = 0.5
+    /// World angular rate at which `dir` itself is turning.
+    lead: math.Vec3 = math.Vec3 {}
+    /// 0..1: how willing to trade speed for turn.
+    spend: f32 = 0.0
+    order: Order = Order {}
+}
+
+priv const G: f32 = 9.81
+priv const UP: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+
+/// A repeatable number in 0..1 for aircraft `me` during time slot `slot`.
+@overflow(wrap)
+priv fn odds(me: u32, slot: f32, salt: u32) -> f32 {
+    let h: u32 = (slot + 7.0).to_u32() * 0x9E37_79B1 ^ (me + 1) * 0x85EB_CA77 ^ salt * 0xC2B2_AE3D
+    h ^= h >> 15
+    h *= 0x2C1B_3C6D
+    h ^= h >> 12
+    h *= 0x297A_2D39
+    h ^= h >> 15
+    (h & 0xFFFF).to_f32() / 65535.0
+}
+
+/// True once per `period`, for one call at 30 Hz, staggered between aircraft.
+priv fn pulse(b: Battle, me: u32, period: f32) -> bool {
+    std.f32.rem_euclid(b.time + me.to_f32() * 0.37, period) < 0.034
+}
+
+priv fn nose(f: Fighter) -> math.Vec3 { f.state.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }) }
+
+priv fn unit(v: math.Vec3, fallback: math.Vec3) -> math.Vec3 { v.try_normalize() ?? fallback }
+
+priv fn angle(a: math.Vec3, b: math.Vec3) -> f32 { std.f32.acos(std.f32.clamp(a.dot(b), -1.0, 1.0)) }
+
+/// Speed at which the wing can just reach the g limit: the tightest, fastest turn.
+priv fn corner_speed(s: flight.AircraftSpec, altitude: f32) -> f32 {
+    let lift = s.cl0 + 0.85 * s.cl_alpha * s.alpha_stall
+    let v = std.f32.sqrt(2.0 * s.g_limit * s.mass * G / (flight.sim.air_density(altitude) * s.wing_area * lift))
+    std.f32.min(v, 0.95 * s.v_never)
+}
+
+/// The scripted opponent: decides, then flies.
+pub fn scripted(b: Battle, me: u32, w: flight.world.World, skill: Skill) -> Order {
+    let f = b.fighters[me.to_u64()]
+    if !(f.status is .Flying) { return Order {} }
+    let n = nerves(skill)
+    // Climb out straight until there is room for a wing to drop.
+    let leaving = if f.spec.retractable { f.state.gear > 0.1 } else { f.data.airspeed < 1.8 * f.spec.v_rotate }
+    if f.data.on_ground || (leaving && f.data.agl < 40.0) { return take_off(f) }
+    let want = decide(b, f, w, n)
+    // Nobody is perfect all the time; lapses open the gaps that decide a fight between equals.
+    let focus = odds(me, b.time / 6.0, 21)
+    want.hard *= 1.0 - n.lapse * focus * focus
+    let intent = keep_clear(b, f, w, want)
+    let out = intent.order
+    out.controls = fly_to(f, w, intent, n)
+    // A pilot busy avoiding the ground does not shoot.
+    if intent.hard > 1.5 {
+        out.gun = false
+        out.launch = false
+    }
+    out
+}
+
+priv fn take_off(f: Fighter) -> Order {
+    let d = f.data
+    let pull = if d.airspeed > f.spec.v_rotate || !d.on_ground { std.f32.clamp(4.0 * (0.15 - d.pitch) - f.state.omega.x, -0.2, 0.9) } else { 0.0 }
+    Order {
+        controls: flight.Controls {
+            pitch: pull
+            roll: std.f32.clamp(-2.0 * d.bank + 0.5 * f.state.omega.z, -1.0, 1.0)
+            yaw: std.f32.clamp(1.5 * f.state.omega.y + d.beta, -1.0, 1.0)
+            throttle: 1.0, flaps: 0.35, gear_down: d.agl < 6.0
+        }
+    }
+}
+
+/// Picks the enemy worth chasing: near, in front, and preferably the one already locked.
+priv fn pick(b: Battle, f: Fighter) -> u32 {
+    let best = NOBODY
+    let score: f32 = 1.0e9
+    let ahead = nose(f)
+    for e in b.fighters {
+        if e.id == f.id || e.team == f.team || !(e.status is .Flying) { continue }
+        let to = e.state.pos.sub(f.state.pos)
+        let range = to.length()
+        let s = range * (1.0 + 0.45 * angle(ahead, unit(to, ahead)))
+        if e.loadout.rounds == 0 { s *= 1.6 }
+        if f.lock.target == e.id { s *= 0.7 }
+        if s < score {
+            score = s
+            best = e.id
+        }
+    }
+    best
+}
+
+priv fn decide(b: Battle, f: Fighter, w: flight.world.World, n: Nerves) -> Intent {
+    if missile_defence(b, f, n) is .Some(i) { return i }
+    if f.loadout.rounds == 0 { return drone(b, f, n) }
+    if gun_defence(b, f, n) is .Some(i) { return i }
+    let id = pick(b, f)
+    if id == NOBODY || (f.rounds == 0 && f.heat == 0 && f.radar == 0) { return patrol(f) }
+    attack(b, f, b.fighters[id.to_u64()], n)
+}
+
+/// Circles the middle of the map at a comfortable height.
+priv fn patrol(f: Fighter) -> Intent {
+    let p = f.state.pos
+    let out = math.Vec3.new(p.x, 0.0, p.z)
+    let r = std.f32.max(out.length(), 1.0)
+    let around = math.Vec3.new(-p.z / r, 0.0, p.x / r)
+    let inward = out.scale(-std.f32.clamp((r - 5000.0) / 4000.0, -0.7, 2.0) / r)
+    let dir = around.add(inward)
+    dir = unit(math.Vec3.new(dir.x, 0.0, dir.z), nose(f))
+    dir.y = std.f32.clamp((1500.0 - p.y) / 1500.0, -0.15, 0.15)
+    Intent { dir: unit(dir, nose(f)), speed: f.spec.v_cruise, hard: 0.3 }
+}
+
+/// An unarmed aircraft: holds its course, and weaves when somebody is behind it.
+priv fn drone(b: Battle, f: Fighter, n: Nerves) -> Intent {
+    let flat = math.Vec3.new(f.state.vel.x, 0.0, f.state.vel.z)
+    let dir = unit(flat, nose(f))
+    let p = f.state.pos
+    if std.f32.hypot(p.x, p.z) > 11000.0 { return Intent { hard: 0.35, ..patrol(f) } }
+    dir.y = std.f32.clamp((1200.0 - p.y) / 2500.0, -0.1, 0.1)
+    if chaser(b, f) is .Some(_) {
+        let side: f32 = if odds(f.id, b.time / 5.0, 3) < 0.5 { -1.0 } else { 1.0 }
+        dir = dir.add(math.Vec3.new(-dir.z, 0.05, dir.x).scale(side * 0.8))
+    }
+    Intent { dir: unit(dir, nose(f)), speed: f.spec.v_cruise, hard: 0.45 * n.pull }
+}
+
+/// The closest enemy that is behind and pointing at us within gun reach.
+priv fn chaser(b: Battle, f: Fighter) -> Option<u32> {
+    let found: Option<u32> = .None
+    let near: f32 = 1500.0
+    for e in b.fighters {
+        if e.team == f.team || !(e.status is .Flying) || e.loadout.rounds == 0 { continue }
+        let to = e.state.pos.sub(f.state.pos)
+        let range = to.length()
+        if range > near || range < 1.0 { continue }
+        let los = to.scale(1.0 / range)
+        if angle(nose(e), los.neg()) < 0.5 && angle(nose(f), los) > 1.4 {
+            near = range
+            found = .Some(e.id)
+        }
+    }
+    found
+}
+
+/// Defeats the nearest missile with the cure for its kind: a radar missile loses a target that flies
+/// square across its path among chaff; a heat missile loses one that shows it a cool nose and flares.
+priv fn missile_defence(b: Battle, f: Fighter, n: Nerves) -> Option<Intent> {
+    if f.threats == 0 { return .None }
+    let soonest: f32 = 1.0e9
+    let at = math.Vec3 {}
+    let heat = false
+    for m in b.missiles {
+        if m.target != f.id || m.age < n.delay { continue }
+        let to = m.pos.sub(f.state.pos)
+        let range = to.length()
+        let closing = -to.dot(m.vel.sub(f.state.vel)) / std.f32.max(range, 1.0)
+        let t = range / std.f32.max(closing, 60.0)
+        if t < soonest {
+            soonest = t
+            at = to
+            heat = m.weapon is .Heat
+        }
+    }
+    if soonest > 13.0 { return .None }
+    let ahead = nose(f)
+    let los = unit(at, ahead)
+    let across = unit(UP.cross(los), f.state.rot.mul_vec3(UP))
+    if across.dot(ahead) < 0.0 { across = across.neg() }
+    // From behind there is no time to show the nose; crossing its path is the best left.
+    let dir = if heat && los.dot(ahead) > -0.3 { unit(los.add(across.scale(0.45)), across) } else { across }
+    // At the last moment pull as hard as possible: its picture of a turning target is always late.
+    if soonest < 2.0 {
+        let in_plane = los.sub(ahead.scale(los.dot(ahead)))
+        let lift = f.state.rot.mul_vec3(UP)
+        dir = unit(in_plane.add(lift.scale(0.5)), lift)
+    }
+    let period: f32 = 1.2
+    let salvo = soonest < 5.0 && f.flares > 0 && pulse(b, f.id, period) && odds(f.id, b.time / period, 11) < n.flare
+    .Some(Intent {
+        dir, speed: if heat { 0.8 * corner_speed(f.spec, f.state.pos.y) } else { 1.15 * corner_speed(f.spec, f.state.pos.y) }
+        hard: 1.0, spend: 0.7
+        order: Order { flare: salvo, weapon: f.order.weapon }
+    })
+}
+
+/// Turns into an attacker sitting behind, changing plane now and then to spoil the aim.
+priv fn gun_defence(b: Battle, f: Fighter, n: Nerves) -> Option<Intent> {
+    let .Some(id) = chaser(b, f) else { return .None }
+    if odds(f.id, b.time / 3.0, 5) > n.aware { return .None }
+    let e = b.fighters[id.to_u64()]
+    let to = e.state.pos.sub(f.state.pos)
+    let ahead = nose(f)
+    let los = unit(to, ahead)
+    let turn = unit(los.sub(ahead.scale(los.dot(ahead))), f.state.rot.mul_vec3(UP))
+    let out = ahead.cross(turn)
+    let slot = b.time / 1.7
+    let jink: f32 = if to.length() < 600.0 { 1.6 * (odds(f.id, slot, 6) - 0.5) } else { 0.0 }
+    // With height in hand, trade it for speed rather than bleeding dry.
+    let down: f32 = if f.data.airspeed < 1.0 * corner_speed(f.spec, f.state.pos.y) && f.data.agl > 700.0 { -0.35 } else { 0.0 }
+    let dir = unit(turn.add(ahead.scale(0.1)).add(out.scale(jink)).add(UP.scale(down)), turn)
+    .Some(Intent { dir, speed: 1.2 * corner_speed(f.spec, f.state.pos.y), hard: 1.0, spend: if to.length() < 700.0 { 0.8 } else { 0.2 }, order: Order { weapon: .Heat } })
+}
+
+/// Offence: missiles while there is room, then a gun attack.
+priv fn attack(b: Battle, f: Fighter, e: Fighter, n: Nerves) -> Intent {
+    let to = e.state.pos.sub(f.state.pos)
+    let range = std.f32.max(to.length(), 1.0)
+    let los = to.scale(1.0 / range)
+    let ahead = nose(f)
+    let drift = e.state.vel.sub(f.state.vel)
+    let closure = -drift.dot(los)
+    let off = angle(ahead, los)
+    // Zero when sitting on the target's tail, pi when meeting it head-on.
+    let aspect = angle(unit(e.state.vel, los), los)
+    let corner = corner_speed(f.spec, f.state.pos.y)
+
+    let order = Order { weapon: arm(f, range) }
+    if f.lock.target != e.id && f.lock.target != NOBODY && pulse(b, f.id, 1.2) { order.next_target = true }
+    order.launch = shoot(b, f, e, range, off, n) && !(order.weapon is .Gun)
+
+    // A radar missile needs our radar until its own seeker sees the target: hold the lock, but turn
+    // partly away so as to meet whatever comes back later.
+    if guiding(b, f, e) && range > 2500.0 {
+        order.weapon = .Radar
+        order.next_target = false
+        order.launch = false
+        let flat = unit(UP.cross(los), ahead)
+        let to_side = if flat.dot(ahead) < 0.0 { flat.neg() } else { flat }
+        return Intent { dir: unit(los.add(to_side.scale(0.8 * n.pull)), los), speed: corner, hard: 0.6, order }
+    }
+
+    let reach = gun_range(f.loadout)
+    if f.rounds > 0 && range < 1.35 * reach && lead_point(f, e) is .Some(p) {
+        // A wandering error keeps lesser pilots honest.
+        let wob = n.aim * std.f32.min(range / 250.0, 1.6)
+        let err = f.state.rot.mul_vec3(math.Vec3.new(
+            wob * std.f32.sin(b.time * 1.3 + f.id.to_f32() * 2.1), wob * std.f32.sin(b.time * 1.9 + f.id.to_f32()), 0.0))
+        let aim = unit(p.sub(f.state.pos), los)
+        let dir = unit(aim.add(err), los)
+        let rate = aim_rate(f, e, aim)
+        // Fire as the nose sweeps through the aim point, not after.
+        let sweep = f.state.rot.mul_vec3(f.state.omega).sub(rate).cross(ahead)
+        let gap_now = dir.sub(ahead)
+        let when = std.f32.clamp(gap_now.dot(sweep) / std.f32.max(sweep.length_sq(), 0.0001), 0.0, 0.15)
+        let miss = gap_now.sub(sweep.scale(when)).length()
+        let size = 0.42 * std.f32.max(e.spec.span, 0.6 * e.spec.length) / range + f.loadout.dispersion
+        let awake = std.f32.rem_euclid(b.time * 0.9 + f.id.to_f32() * 0.31, 1.0) < n.burst
+        order.gun = range < n.reach * reach && miss < n.cone * size && awake && clear_shot(b, f, dir, range)
+        if order.gun || range < 0.6 * reach { order.weapon = if order.launch { order.weapon } else { .Gun } }
+        // Hold a firing distance behind instead of flying through the target.
+        let gap = 0.35 * reach
+        let pace = e.data.airspeed + std.f32.clamp((range - gap) * 0.1, -30.0, 60.0)
+        let behind = aspect < 1.2
+        if behind && range < 260.0 && closure > 25.0 {
+            // Overshooting: slide to the outside and high.
+            let away = unit(UP.scale(0.8).sub(los.scale(UP.dot(los))), UP)
+            return Intent { dir: unit(ahead.add(away.scale(0.5)), ahead), speed: std.f32.max(pace, 1.35 * f.spec.v_approach), hard: 0.6, order }
+        }
+        return Intent { dir, speed: if behind { std.f32.max(pace, 1.35 * f.spec.v_approach) } else { 1.1 * corner }, hard: 1.0, lead: rate, spend: if angle(ahead, dir) < 0.6 { 1.0 } else { 0.3 }, order }
+    }
+
+    // Too far for guns: intercept, but aim behind a hard-turning target when closing fast.
+    let t = std.f32.min(range / std.f32.max(f.data.airspeed + closure.abs() * 0.5, 80.0), 7.0)
+    let lag: f32 = if range < 1800.0 && aspect > 0.7 && aspect < 2.2 { -0.5 } else { 0.6 }
+    let point = to.add(e.state.vel.scale(t * lag))
+    if !(order.weapon is .Gun) && range < 5000.0 && off < 0.9 { point = to }
+    let dir = unit(point, los)
+    let speed = if range > 3500.0 { std.f32.max(f.spec.v_cruise, 1.3 * corner) } else { 1.2 * corner }
+    // Coming up behind something slow: arrive with a speed that leaves time to shoot.
+    if aspect < 1.0 { speed = std.f32.min(speed, std.f32.max(e.data.airspeed + std.f32.clamp(0.04 * (range - 400.0), 12.0, 110.0), 1.35 * f.spec.v_approach)) }
+    // Out of energy: unload, and let the nose drop until the wing works again.
+    if f.data.airspeed < 0.62 * corner && f.data.agl > 500.0 { dir = unit(dir.add(UP.scale(-0.3)), dir) }
+    Intent { dir, speed, hard: if off > 0.35 { 1.0 } else { 0.75 }, order }
+}
+
+/// Which weapon to have ready at this range.
+priv fn arm(f: Fighter, range: f32) -> Weapon {
+    if f.radar > 0 && (range > 4000.0 || f.heat == 0) { return .Radar }
+    if f.heat > 0 { return .Heat }
+    if f.radar > 0 { return .Radar }
+    .Gun
+}
+
+/// World angular rate of the line to the lead point, from where both aircraft will be shortly.
+priv fn aim_rate(f: Fighter, e: Fighter, aim: math.Vec3) -> math.Vec3 {
+    let h: f32 = 0.1
+    let p = later(f, h)
+    let .Some(at) = lead_point(p, later(e, h)) else { return math.Vec3 {} }
+    aim.cross(unit(at.sub(p.state.pos), aim)).scale(1.0 / h)
+}
+
+priv fn later(f: Fighter, h: f32) -> Fighter {
+    let g = f
+    let a = pull(f)
+    g.state.pos = f.state.pos.add(f.state.vel.scale(h)).add(a.scale(0.5 * h * h))
+    g.state.vel = f.state.vel.add(a.scale(h))
+    g
+}
+
+/// Whether a radar missile of ours is still being steered towards `e`.
+priv fn guiding(b: Battle, f: Fighter, e: Fighter) -> bool {
+    for m in b.missiles {
+        if m.owner == f.id && m.target == e.id && m.weapon is .Radar && m.pos.distance(e.state.pos) > 3400.0 { return true }
+    }
+    false
+}
+
+/// Whether to launch now: a lock, a fair shot, nothing of ours already on its way, and the nerve.
+priv fn shoot(b: Battle, f: Fighter, e: Fighter, range: f32, off: f32, n: Nerves) -> bool {
+    if !f.lock.locked || !f.lock.in_range || f.lock.target != e.id || range < 450.0 { return false }
+    for m in b.missiles { if m.owner == f.id && m.target == e.id { return false } }
+    if off > 0.45 { return false }
+    let heat = f.order.weapon is .Heat
+    let (_, far) = envelope(f, e, f.order.weapon)
+    if range > n.greed * far { return false }
+    // Skilled pilots do not waste a missile on a target placed to defeat it.
+    if n.greed < 0.9 {
+        if heat && tail_aspect(f.state.pos, e) < 0.45 && range > 1200.0 { return false }
+        if !heat && doppler(f.state.pos, e) < 80.0 { return false }
+    }
+    // Where it happens to be stirs the dice, so that no seat in the battle is luckier than another.
+    pulse(b, f.id, 1.0) && odds(f.id, b.time, f.state.pos.x.abs().to_u32() + 2 * f.state.pos.z.abs().to_u32()) * n.patience < 1.0
+}
+
+/// No friend near the line of fire.
+priv fn clear_shot(b: Battle, f: Fighter, dir: math.Vec3, range: f32) -> bool {
+    for o in b.fighters {
+        if o.id == f.id || o.team != f.team || o.status is .Wreck { continue }
+        let to = o.state.pos.sub(f.state.pos)
+        let along = to.dot(dir)
+        if along > 0.0 && along < range + 400.0 && to.sub(dir.scale(along)).length() < 25.0 + 0.03 * along { return false }
+    }
+    true
+}

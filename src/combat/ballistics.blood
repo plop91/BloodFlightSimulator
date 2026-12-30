@@ -1,0 +1,206 @@
+/// Guns: rounds in flight, what they hit, and where to aim.
+namespace flight.combat
+
+/// Drag per metre at sea level: a round keeps 1/e of its speed after 1 / DRAG metres.
+priv const DRAG: f32 = 0.0004
+priv const ROUND_LIFE: f32 = 2.4
+priv const MAX_ROUNDS: u64 = 3000
+/// Wing guns are toed in to cross at this distance.
+priv const HARMONY: f32 = 350.0
+priv const TRACER_EVERY: u32 = 4
+
+/// Distance at which a burst is still likely to hit.
+pub fn gun_range(l: Loadout) -> f32 {
+    if l.muzzle_speed <= 0.0 { return 0.0 }
+    std.f32.ln(1.0 + DRAG * l.muzzle_speed * 1.1) / DRAG
+}
+
+/// Moves a round by `dt`. Drag is exact for its speed; gravity is added on top.
+priv fn coast(mut r: Round, dt: f32) {
+    let v = r.vel
+    let slow = 1.0 / (1.0 + DRAG * thin(r.pos.y) * v.length() * dt)
+    let next = v.scale(slow)
+    next.y -= flight.sim.GRAVITY * dt
+    r.pos = r.pos.add(v.add(next).scale(0.5 * dt))
+    r.vel = next
+    r.age += dt
+}
+
+/// World point to aim the nose at so that rounds fired now meet `target`; `.None` when unarmed or
+/// too far for a round to get there in useful time.
+pub fn lead_point(shooter: Fighter, target: Fighter) -> Option<math.Vec3> {
+    let l = shooter.loadout
+    if l.muzzle_speed <= 0.0 { return .None }
+    let own = shooter.state
+    let twin = l.fire_rate < 60.0
+    let gun = if twin { math.Vec3 { x: 0.0, y: l.muzzle.y, z: l.muzzle.z } } else { l.muzzle }
+    let from = own.pos.add(own.rot.mul_vec3(gun))
+    let gap = target.state.pos.sub(from)
+    let far = gap.length()
+    if far < 1.0 || far > 3000.0 { return .None }
+    let turn = pull(target)
+    let k = DRAG * thin(own.pos.y)
+    let speed = own.vel.add(gap.scale(l.muzzle_speed / far)).length()
+
+    // The muzzle velocity needed to arrive at time t falls as t grows; find where it is what we have.
+    let lo: f32 = 0.0
+    let hi: f32 = 1.8
+    if needed(gap, target.state.vel, turn, own.vel, k, speed, hi).length() > l.muzzle_speed { return .None }
+    for _ in 0..18u32 {
+        let t = 0.5 * (lo + hi)
+        if needed(gap, target.state.vel, turn, own.vel, k, speed, t).length() > l.muzzle_speed { lo = t } else { hi = t }
+    }
+    let dir = needed(gap, target.state.vel, turn, own.vel, k, speed, hi).normalize_or_zero()
+    .Some(own.pos.add(dir.scale(far)))
+}
+
+priv fn needed(gap: math.Vec3, vel: math.Vec3, turn: math.Vec3, own: math.Vec3, k: f32, speed: f32, t: f32) -> math.Vec3 {
+    let reach = std.f32.ln(1.0 + k * speed * t) / (k * speed)
+    let travel = gap.add(vel.scale(t)).add(turn.scale(0.5 * t * t))
+    // Drag also slows the fall a little.
+    travel.y += 0.5 * flight.sim.GRAVITY * t * t * (1.0 - 0.3 * k * speed * t)
+    travel.scale(1.0 / reach).sub(own)
+}
+
+/// Fires every round whose moment falls inside this step.
+priv fn fire_gun(mut b: Battle, i: u64, dt: f32) {
+    let f = b.fighters[i]
+    let l = f.loadout
+    let from = ((b.time - dt) * l.fire_rate).floor()
+    let count = std.f32.max((b.time * l.fire_rate).floor() - from, 0.0).to_u32()
+    b.fighters[i].firing = f.rounds > 0
+    for n in 0..count {
+        let left = b.fighters[i].rounds
+        if left == 0 || b.bullets.len() >= MAX_ROUNDS { return }
+        b.fighters[i].rounds = left - 1
+        let ago = std.f32.clamp(b.time - (from + 1.0 + n.to_f32()) / l.fire_rate, 0.0, dt)
+        let twin = l.fire_rate < 60.0
+        let side: f32 = if twin && left % 2 == 0 { -1.0 } else { 1.0 }
+        let muzzle = math.Vec3 { x: l.muzzle.x * side, y: l.muzzle.y, z: l.muzzle.z }
+        let toe = if twin { muzzle.x / HARMONY } else { 0.0 }
+        let aim = math.Vec3 { x: l.dispersion * bell(mut b.seed) - toe, y: l.dispersion * bell(mut b.seed), z: -1.0 }
+        let r = Round {
+            pos: f.state.pos.sub(f.state.vel.scale(ago)).add(f.state.rot.mul_vec3(muzzle))
+            vel: f.state.vel.add(f.state.rot.mul_vec3(aim).normalize_or_zero().scale(l.muzzle_speed))
+            owner: f.id, damage: l.round_damage, tracer: left % TRACER_EVERY == 0
+        }
+        // It then flies the rest of the step with the older rounds.
+        r.pos = r.pos.sub(r.vel.scale(dt - ago))
+        r.age = ago - dt
+        b.bullets.push(r)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Zone { Miss, Body, Engine, Wing }
+
+/// Where the segment `p`..`q` enters a box, as a fraction of its length; above 1 for a miss.
+priv fn enter_box(p: math.Vec3, q: math.Vec3, lo: math.Vec3, hi: math.Vec3) -> f32 {
+    let d = q.sub(p)
+    let near: f32 = 0.0
+    let far: f32 = 1.0
+    let from: [f32; 3] = [p.x, p.y, p.z]
+    let step: [f32; 3] = [d.x, d.y, d.z]
+    let low: [f32; 3] = [lo.x, lo.y, lo.z]
+    let high: [f32; 3] = [hi.x, hi.y, hi.z]
+    for a in 0..3u64 {
+        if step[a].abs() < 0.000001 {
+            if from[a] < low[a] || from[a] > high[a] { return 2.0 }
+        } else {
+            let t0 = (low[a] - from[a]) / step[a]
+            let t1 = (high[a] - from[a]) / step[a]
+            near = std.f32.max(near, std.f32.min(t0, t1))
+            far = std.f32.min(far, std.f32.max(t0, t1))
+        }
+    }
+    if near <= far { near } else { 2.0 }
+}
+
+/// What a body-space path through the target strikes first, and how far along the path.
+priv fn strike(s: flight.AircraftSpec, p: math.Vec3, q: math.Vec3) -> (Zone, f32) {
+    let r = 0.05 * s.length + 0.12
+    let half = 0.47 * s.length
+    let body = enter_box(p, q, math.Vec3 { x: -r, y: -r, z: -half }, math.Vec3 { x: r, y: r, z: half })
+    let thick = 0.1 + 0.008 * s.span
+    let wing = enter_box(p, q,
+        math.Vec3 { x: -0.5 * s.span, y: -thick, z: -0.55 * s.chord },
+        math.Vec3 { x: 0.5 * s.span, y: thick, z: 0.55 * s.chord })
+    let wide = if s.kind is .Fighter { 0.13 * s.length } else { 0.03 * s.length }
+    let tail = enter_box(p, q,
+        math.Vec3 { x: -wide, y: 0.0, z: 0.32 * s.length },
+        math.Vec3 { x: wide, y: 0.19 * s.length, z: 0.5 * s.length })
+    let first = std.f32.min(body, std.f32.min(wing, tail))
+    if first > 1.0 { return (.Miss, 2.0) }
+    if body > first { return (.Wing, first) }
+    let z = p.z + (q.z - p.z) * first
+    let engine = match s.kind {
+        .Trainer | .Aerobat => z < -0.25 * s.length
+        .Fighter => z > 0.12 * s.length
+        .Commuter | .Airliner => false
+    }
+    (if engine { .Engine } else { .Body }, first)
+}
+
+/// Heavier aircraft soak up more gunfire.
+priv fn frailty(s: flight.AircraftSpec) -> f32 { std.f32.min(std.f32.sqrt(1050.0 / s.mass), 1.0) }
+
+priv fn step_bullets(mut b: Battle, w: flight.world.World, dt: f32) {
+    let i: u64 = 0
+    while i < b.bullets.len() {
+        let r = b.bullets[i]
+        let from = r.pos
+        coast(mut r, dt)
+        let gone = r.age > ROUND_LIFE
+        let best: f32 = 2.0
+        let who = NOBODY
+        let zone = Zone.Miss
+        for t in 0..b.fighters.len() {
+            // Nearly every pair is far apart; look no further than the position for those.
+            let rough = b.fighters[t].state.pos.distance_sq(r.pos)
+            if rough > 14400.0 { continue }
+            let f = b.fighters[t]
+            if f.id == r.owner || f.status is .Wreck { continue }
+            // Work in the target's frame, where it holds still during the step.
+            let a = from.sub(f.state.pos.sub(f.state.vel.scale(dt)))
+            let c = r.pos.sub(f.state.pos)
+            let near = 0.5 * std.f32.max(f.spec.span, f.spec.length) + 1.0
+            let d = c.sub(a)
+            let at = flight.clamp01(-a.dot(d) / std.f32.max(d.length_sq(), 0.0001))
+            if a.add(d.scale(at)).length_sq() > near * near { continue }
+            let back = f.state.rot.conjugate()
+            let (z, s) = strike(f.spec, back.mul_vec3(a), back.mul_vec3(c))
+            if s < best {
+                best = s
+                who = f.id
+                zone = z
+            }
+        }
+        if who != NOBODY {
+            gone = true
+            let f = b.fighters[who.to_u64()]
+            // Show the hit on the airframe where it is at the end of the step.
+            let at = from.add(r.pos.sub(from).scale(best)).add(f.state.vel.scale(dt * (1.0 - best)))
+            b.events.push(.Hit { at, who, by: r.owner })
+            let d = r.damage * frailty(f.spec) * (0.75 + 0.5 * chance(mut b.seed))
+            match zone {
+                .Engine => hurt(mut b, who, r.owner, 0.7 * d, 2.2 * d, 0.0, at)
+                .Wing => hurt(mut b, who, r.owner, 0.6 * d, 0.0, 1.6 * d, at)
+                _ => hurt(mut b, who, r.owner, d, 0.3 * d, 0.5 * d, at)
+            }
+        } else if r.pos.y < 2300.0 {
+            let floor = w.ground(r.pos.x, r.pos.z)
+            if r.pos.y < floor {
+                gone = true
+                b.events.push(.Impact { at: math.Vec3 { x: r.pos.x, y: floor, z: r.pos.z }, water: w.is_water(r.pos.x, r.pos.z) })
+            }
+        }
+        if gone {
+            let last = b.bullets.len() - 1
+            b.bullets[i] = b.bullets[last]
+            b.bullets.truncate(last)
+        } else {
+            b.bullets[i] = r
+            i += 1
+        }
+    }
+}

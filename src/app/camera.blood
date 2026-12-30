@@ -55,6 +55,29 @@ pub fn Eye.look(mut e: Eye, i: Input, looking: bool, dt: f32) {
     e.zoom = std.f32.clamp(e.zoom * std.f32.exp(-0.12 * i.wheel), 0.35, 4.0)
 }
 
+/// Points a camera along `to`, wings level.
+priv fn aim(to: math.Vec3) -> math.Quat {
+    let yaw = std.f32.atan2(-to.x, -to.z)
+    let tilt = std.f32.asin(std.f32.clamp(to.y / std.f32.max(to.length(), 0.001), -1.0, 1.0))
+    math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(tilt))
+}
+
+/// Keeps `target` in view past the aircraft, or from the cockpit seat.
+pub fn Eye.track(mut e: Eye, s: AircraftState, w: flight.world.World, seat: math.Vec3, radius: f32, target: math.Vec3, dt: f32) -> flight.render.Camera {
+    if e.view is .Cockpit {
+        let pos = s.pos.add(s.rot.mul_vec3(seat.add(math.Vec3.new(0.0, 0.14, 0.0))))
+        return flight.render.Camera { pos, rot: aim(target.sub(pos)), fov: 1.0 }
+    }
+    let want = aim(target.sub(s.pos))
+    // Letting go eases back from here, as `camera` follows on from the same rotation.
+    e.follow = if e.fresh { want } else { e.follow.slerp(want, 1.0 - std.f32.exp(-9.0 * dt)) }
+    e.fresh = false
+    let back = radius * 2.5
+    let pos = s.pos.add(e.follow.mul_vec3(math.Vec3.new(0.0, back * 0.28, back)))
+    pos.y = std.f32.max(pos.y, std.f32.max(w.ground(pos.x, pos.z), 0.0) + 1.2)
+    flight.render.Camera { pos, rot: e.follow, fov: 0.95 }
+}
+
 /// Places the camera for this frame.
 pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.World, seat: math.Vec3, radius: f32, dt: f32) -> flight.render.Camera {
     let look = math.Quat.from_rotation_y(e.yaw).mul(math.Quat.from_rotation_x(e.pitch))
@@ -94,11 +117,9 @@ pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.W
             }
             let to = s.pos.sub(e.stand)
             let dist = std.f32.max(to.length(), 1.0)
-            let yaw = std.f32.atan2(-to.x, -to.z)
-            let tilt = std.f32.asin(std.f32.clamp(to.y / dist, -1.0, 1.0))
             flight.render.Camera {
                 pos: e.stand
-                rot: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(tilt))
+                rot: aim(to)
                 fov: std.f32.clamp(radius * 6.0 / dist * e.zoom, 0.06, 1.0)
             }
         }

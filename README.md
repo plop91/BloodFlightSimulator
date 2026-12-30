@@ -1,11 +1,13 @@
 # Blood Flight
 
-A semi-realistic flight simulator written entirely in [Blood](https://github.com/anomalyco/blood):
+A semi-realistic combat flight simulator written entirely in [Blood](https://github.com/anomalyco/blood):
 no C code and no game engine. Blood calls Win32, OpenGL 3.3, XInput and waveOut directly.
 
 - Five aircraft with their own flight models: a trainer, an aerobat, a twin turboprop, an airliner and a fighter
 - A 41 km island with mountains, sea, forests, a city, villages and four airports
 - Six-degree-of-freedom physics: stalls, ground effect, flaps, wind and gusts, and landing gear that can break
+- Guns, heat-seeking and radar-guided missiles, flares, damage, and opponents that fight back
+- Three missions: free flight, target practice and a three-wave dogfight
 - Keyboard and mouse, or an Xbox-style controller
 - An AI pilot you can hand over to at any time, behind an interface made to be replaced
 - Four cameras, five times of day, four kinds of weather, and a ten-gate course to fly
@@ -41,8 +43,43 @@ at about 10 degrees nose up.
 | Pause, restart, menu | `P`, `R`, `Esc` | Restart is Back, menu is Start |
 | Help, sound, full screen | `H`, `N`, `F11` | |
 
+In a combat mission some controller buttons change, and these are added:
+
+| Action | Keyboard and mouse | Controller |
+|---|---|---|
+| Fire the gun | Left button or `X` | A |
+| Launch a missile | `Enter` or middle button | B |
+| Choose gun, heat, radar | `1` `2` `3` | D-pad right steps through them |
+| Next target | `Tab` | D-pad left |
+| Flares | `Z` | X |
+| Look at the target | hold `Y` | hold Y |
+| Camera, gear | `C`, `G` | click left stick, click right stick |
+
 The flight assist holds the pitch and heading you leave the aircraft in. Turn it off with `L` for the raw
 aeroplane.
+
+## Fight
+
+The menu starts you in the Viper J against one rookie. Clear three waves to win. You are repaired and
+rearmed between waves.
+
+| Aircraft | Gun | Missiles | Flares |
+|---|---|---|---|
+| Kestrel 160 | 7.62 mm, 600 rounds | | 12 |
+| Swift Aero | 12.7 mm, 500 rounds | 2 heat | 24 |
+| Viper J | 20 mm, 510 rounds | 4 heat, 4 radar | 60 |
+
+The other two are unarmed and always fly freely.
+
+- **Gun:** rounds take time to arrive and drop on the way. Put the gun cross on the ringed dot, which shows
+  where to aim, and fire inside about 900 m.
+- **Heat missiles** need the target in the seeker circle for a moment and work best from behind. Once
+  launched they need no help. Flares can decoy them.
+- **Radar missiles** reach much further, but the target must stay locked until the missile is close.
+- **When `MISSILE` flashes,** drop flares and turn hard across its path.
+- **Damage** weakens the engine and the controls before it brings an aircraft down.
+
+Rookies and veterans carry fewer missiles and weaker ammunition than you. Aces hit at full strength.
 
 `flight.exe --demo` lets the AI fly from the start. Any unknown option lists them all.
 
@@ -54,7 +91,8 @@ The game and a headless training environment ask the same service for actions:
 pub service Pilot { fn act(obs: Observation) -> Action }
 ```
 
-Write a layer for it and name yours in `main` in place of `Pilot.Autopilot`. [docs/AI.md](docs/AI.md) covers
+Write a layer for it and name yours in `main` in place of `Pilot.Autopilot`. Opponents work the same way,
+through `flight.combat.Tactics`. [docs/AI.md](docs/AI.md) covers
 observations, actions and rewards. To run an episode without a window:
 
 ```powershell

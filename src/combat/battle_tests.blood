@@ -1,0 +1,329 @@
+/// Tests of guns, sensors, missiles and damage.
+namespace flight.combat
+
+priv const STEP: f32 = 0.0166667
+
+/// A clean aircraft in the air, throttle set for its cruise.
+priv fn flying(id: u32, team: Team, kind: flight.AircraftKind, pos: math.Vec3, heading: f32, speed: f32) -> Fighter {
+    fighter(id, team, kind, flight.sim.spawn_air(flight.sim.spec(kind), pos, heading, speed))
+}
+
+priv fn at(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+priv fn cruise() -> flight.Controls { flight.Controls { throttle: 0.6 } }
+
+/// Banks hard around: roll in, then pull.
+priv fn hard_turn(f: Fighter, side: f32) -> flight.Controls {
+    let right = f.state.rot.mul_vec3(at(1.0, 0.0, 0.0))
+    let up = f.state.rot.mul_vec3(at(0.0, 1.0, 0.0))
+    let bank = std.f32.atan2(-right.y, up.y) * side
+    flight.Controls { throttle: 1.0, pitch: if bank > 0.9 { 1.0 } else { 0.0 }, roll: std.f32.clamp((1.35 - bank) * 2.0, -1.0, 1.0) * side }
+}
+
+/// What the target does about an incoming missile.
+@derive(Copy, Eq)
+priv enum Defence { None, LateBreak, Flares, Both }
+
+@derive(Copy)
+priv struct Shot { killed: bool = false, launched: bool = false, top: f32 = 0.0, time: f32 = 0.0, miss: f32 = 100000.0 }
+
+/// One missile from a fighter flying north at a target `range` metres ahead flying `heading`.
+priv fn open_fire(w: flight.world.World, weapon: Weapon, range: f32, heading: f32, defence: Defence, late: f32, seed: u64) -> Shot {
+    let b = Battle { seed }
+    b.fighters.push(flying(0, .Blue, .Fighter, at(0.0, 3000.0, 0.0), 0.0, 240.0))
+    b.fighters.push(flying(1, .Red, .Fighter, at(0.0, 3000.0, -range), heading, 230.0))
+    // Hand over the lock: these shots test the missile, not the search.
+    b.fighters[0].lock = Lock { target: 1, progress: 1.0, locked: true, in_range: true }
+    b.fighters[0].order.weapon = weapon
+    b.fighters[1].flares = 60
+    let s = Shot {}
+    let orders: [Order; 2] = [Order { weapon, controls: cruise() }, Order {}]
+    for k in 0..2100u32 {
+        let t = b.fighters[1]
+        orders[0].launch = k == 0
+        orders[1] = Order { controls: cruise() }
+        let near = t.threats > 0 && t.threat_range < late
+        if near && (defence is .LateBreak || defence is .Both) { orders[1].controls = hard_turn(t, 1.0) }
+        if near && (defence is .Flares || defence is .Both) { orders[1].flare = k % 30 == 0 }
+        b.step(w, flight.Wind {}, orders[..], STEP)
+        for m in b.missiles {
+            s.launched = true
+            s.top = std.f32.max(s.top, m.vel.length())
+            s.miss = std.f32.min(s.miss, m.pos.distance(b.fighters[1].state.pos))
+        }
+        if !(b.fighters[1].status is .Flying) {
+            s.killed = true
+            s.time = b.time
+            return s
+        }
+        if k > 2 && b.missiles.len() == 0 { return s }
+    }
+    s
+}
+
+priv fn kills(w: flight.world.World, weapon: Weapon, range: f32, heading: f32, defence: Defence, late: f32, shots: u32) -> u32 {
+    let n: u32 = 0
+    for i in 0..shots {
+        if open_fire(w, weapon, range, heading, defence, late, i.to_u64() * 977 + 5).killed { n += 1 }
+    }
+    n
+}
+
+priv fn cost(w: flight.world.World, height: f32, gun: bool) -> f32 {
+    let b = Battle {}
+    let orders: Vec<Order> = []
+    for i in 0..8u32 {
+        let red = i % 2 == 1
+        b.fighters.push(flying(i, if red { .Red } else { .Blue }, .Fighter, at(400.0 * i.to_f32(), height, if red { -5000.0 } else { 0.0 }), if red { std.f32.PI } else { 0.0 }, 230.0))
+        orders.push(Order { controls: cruise(), gun, weapon: .Radar })
+    }
+    let t0: u64 = 0
+    for k in 0..180u32 {
+        if k == 60 { t0 = std.perf.now_ns() }
+        for o in mut orders { o.launch = k == 130 }
+        b.step(w, flight.Wind {}, orders[..], STEP)
+    }
+    (std.perf.now_ns() - t0).to_f32() / 120000.0
+}
+
+test "eight fighters step quickly" {
+    let w = flight.world.World.generate()
+    let quiet = cost(w, 2500.0, false)
+    let high = cost(w, 3500.0, true)
+    let low = cost(w, 2200.0, true)
+    let _ = dbg("microseconds per step: quiet ${quiet}, all guns high ${high}, low ${low}")
+    assert(low < 8000.0)
+}
+
+/// Hits scored by a two-second burst at a target crossing 500 m ahead.
+priv fn burst(leading: bool, seed: u64) -> (u32, u32) {
+    let w = flight.world.World.flat()
+    let b = Battle { seed }
+    b.fighters.push(flying(0, .Blue, .Fighter, at(0.0, 2000.0, 0.0), 0.0, 200.0))
+    b.fighters.push(flying(1, .Red, .Fighter, at(-300.0, 2000.0, -700.0), std.f32.PI * 0.5, 200.0))
+    let hits: u32 = 0
+    for _ in 0..90u32 {
+        // Point the nose perfectly; the aim is under test, not the flying.
+        let me = b.fighters[0]
+        let aim = if leading { lead_point(me, b.fighters[1]) } else { Option.Some(b.fighters[1].state.pos) }
+        if aim is .Some(p) {
+            b.fighters[0].state.rot = math.Quat.from_rotation_arc(at(0.0, 0.0, -1.0), p.sub(me.state.pos).normalize_or_zero())
+        }
+        b.fighters[1].health = 1.0
+        b.step(w, flight.Wind {}, [Order { controls: cruise(), gun: true }, Order { controls: cruise() }][..], STEP)
+        for e in b.events { if e is .Hit { at: _, who: _, by: _ } { hits += 1 } }
+    }
+    (hits, 510 - b.fighters[0].rounds)
+}
+
+/// Two fighters nose to tail, `range` apart, with the one behind hunting.
+priv fn chase(range: f32) -> Battle {
+    let b = Battle {}
+    b.fighters.push(flying(0, .Blue, .Fighter, at(0.0, 3000.0, 0.0), 0.0, 230.0))
+    b.fighters.push(flying(1, .Red, .Fighter, at(0.0, 3000.0, -range), 0.0, 230.0))
+    b
+}
+
+/// Steps the battle with every fighter cruising except for what `lead` tells the first.
+priv fn run(mut b: Battle, w: flight.world.World, lead: Order, seconds: f32) {
+    let orders: Vec<Order> = []
+    for f in b.fighters { orders.push(if f.id == 0 { lead } else { Order { controls: cruise() } }) }
+    for _ in 0..(seconds / STEP).round().to_u32() { b.step(w, flight.Wind {}, orders[..], STEP) }
+}
+
+test "gun lead hits a crossing target and pure pursuit does not" {
+    let (hits, fired) = burst(true, 3)
+    let (straight, _) = burst(false, 3)
+    let _ = dbg("lead ${hits} of ${fired}, straight ${straight}")
+    assert(hits >= 15)
+    assert(straight == 0)
+}
+
+test "rounds fly plausibly" {
+    let r = Round { pos: math.Vec3.ZERO, vel: at(0.0, 0.0, -1050.0), owner: 0, damage: 1.0 }
+    for _ in 0..60u32 { coast(mut r, STEP) }
+    let _ = dbg("after 1 s: ${r.pos.z} drop ${r.pos.y} speed ${r.vel.z}")
+    assert(-r.pos.z > 800.0 && -r.pos.z < 950.0)
+    assert(r.pos.y < -3.5 && r.pos.y > -5.5)
+    for k in flight.sim.KINDS {
+        let reach = gun_range(loadout(k))
+        let _ = dbg("gun range ${reach}")
+        assert(reach == 0.0 || (reach > 600.0 && reach < 1200.0))
+    }
+}
+
+test "guns run dry and count down" {
+    let w = flight.world.World.flat()
+    let b = chase(9000.0)
+    run(mut b, w, Order { controls: cruise(), gun: true }, 1.0)
+    let used = 510 - b.fighters[0].rounds
+    let _ = dbg("one second uses ${used}")
+    assert(used >= 99 && used <= 101)
+    assert(b.fighters[0].firing)
+    run(mut b, w, Order { controls: cruise(), gun: true }, 5.0)
+    assert(b.fighters[0].rounds == 0)
+    assert(!b.fighters[0].firing)
+    run(mut b, w, Order { controls: cruise() }, 3.0)
+    assert(b.bullets.len() == 0)
+}
+
+test "heat missiles kill from behind inside the envelope only" {
+    let w = flight.world.World.flat()
+    let good = open_fire(w, .Heat, 2000.0, 0.0, .None, 0.0, 1)
+    assert(good.killed)
+    assert(good.top > 650.0 && good.top < 1000.0)
+    let far = open_fire(w, .Heat, 6000.0, 0.0, .None, 0.0, 1)
+    assert(far.launched && !far.killed)
+}
+
+test "flares and hard breaks sometimes save the target" {
+    let w = flight.world.World.flat()
+    let f = kills(w, .Heat, 2200.0, 0.0, .Flares, 2200.0, 12)
+    let a = kills(w, .Heat, 2200.0, 0.0, .LateBreak, 700.0, 12)
+    let _ = dbg("of 12: flares ${f}, late break ${a}")
+    assert(f > 1 && f < 11)
+    assert(a < 6)
+}
+
+test "radar missiles need the lock until they are close" {
+    let w = flight.world.World.flat()
+    assert(open_fire(w, .Radar, 9000.0, std.f32.PI, .None, 0.0, 1).killed)
+    let b = chase(8000.0)
+    b.fighters[0].lock = Lock { target: 1, progress: 1.0, locked: true }
+    b.fighters[0].order.weapon = .Radar
+    let hold = Order { controls: cruise(), weapon: .Radar, launch: true }
+    run(mut b, w, hold, 2.0)
+    assert(b.missiles.len() == 1)
+    assert(b.missiles[0].target == 1)
+    assert(b.fighters[1].painted && b.fighters[1].threats == 1 && b.fighters[1].threat_range > 1000.0)
+    // Turn the launcher away.
+    b.fighters[0].state.rot = flight.heading_rot(std.f32.PI)
+    run(mut b, w, hold, 1.0)
+    assert(b.missiles.len() == 1)
+    assert(b.missiles[0].target == NOBODY)
+    assert(b.fighters[1].threats == 0)
+}
+
+test "sensors find enemies, take time, and ignore friends" {
+    let w = flight.world.World.flat()
+    let b = chase(3000.0)
+    b.fighters.push(flying(2, .Blue, .Fighter, at(30.0, 3000.0, -1500.0), 0.0, 230.0))
+    b.fighters.push(flying(3, .Red, .Fighter, at(900.0, 3000.0, -4000.0), 0.0, 230.0))
+    let look = Order { controls: cruise(), weapon: .Radar }
+    run(mut b, w, look, 0.5)
+    assert(b.fighters[0].lock.target == 1)
+    assert(!b.fighters[0].lock.locked)
+    run(mut b, w, look, 2.5)
+    assert(b.fighters[0].lock.locked && b.fighters[0].lock.in_range)
+    look.next_target = true
+    run(mut b, w, look, 0.1)
+    assert(b.fighters[0].lock.target == 3)
+    look.next_target = false
+    run(mut b, w, look, 0.1)
+    look.next_target = true
+    run(mut b, w, look, 0.1)
+    assert(b.fighters[0].lock.target == 1)
+}
+
+test "terrain hides a target" {
+    let w = flight.world.World.generate()
+    // Find the highest ground and look through it.
+    let top = at(0.0, 0.0, 0.0)
+    for i in 0..60u32 {
+        for j in 0..60u32 {
+            let x = i.to_f32() * 500.0 - 15000.0
+            let z = j.to_f32() * 500.0 - 15000.0
+            let h = w.ground(x, z)
+            if h > top.y { top = at(x, h, z) }
+        }
+    }
+    let a = at(top.x, top.y - 100.0, top.z + 4000.0)
+    let c = at(top.x, top.y - 100.0, top.z - 4000.0)
+    assert(!sees(w, a, c))
+    assert(sees(w, at(a.x, top.y + 600.0, a.z), at(c.x, top.y + 600.0, c.z)))
+}
+
+test "damage slows an aircraft and death brings it down" {
+    let w = flight.world.World.flat()
+    let b = chase(6000.0)
+    b.fighters[1].engine_health = 0.1
+    b.fighters[1].control_health = 0.2
+    b.fighters[1].health = 0.4
+    run(mut b, w, Order { controls: cruise() }, 15.0)
+    let _ = dbg("whole ${b.fighters[0].data.airspeed}, hurt ${b.fighters[1].data.airspeed}")
+    // Without an engine it must pay for its speed with height.
+    assert(b.fighters[1].data.airspeed < b.fighters[0].data.airspeed - 15.0)
+    assert(b.fighters[1].state.pos.y < b.fighters[0].state.pos.y - 100.0)
+
+    hurt(mut b, 1, 0, 2.0, 0.0, 0.0, b.fighters[1].state.pos)
+    assert(b.fighters[1].status is .Falling)
+    assert(b.fighters[0].kills == 1)
+    let t: f32 = 0.0
+    while b.fighters[1].status is .Falling && t < 90.0 {
+        run(mut b, w, Order { controls: cruise() }, 0.5)
+        t += 0.5
+    }
+    let _ = dbg("fell for ${t} s")
+    assert(b.fighters[1].status is .Wreck)
+    assert(!(b.fighters[1].state.crash is .Overstress))
+    assert(b.fighters[0].kills == 1)
+}
+
+test "aircraft that touch are both lost" {
+    let w = flight.world.World.flat()
+    let b = chase(600.0)
+    b.fighters[1] = flying(1, .Red, .Fighter, at(0.0, 3000.0, -600.0), std.f32.PI, 230.0)
+    run(mut b, w, Order { controls: cruise() }, 2.0)
+    assert(b.fighters[0].status is .Falling && b.fighters[1].status is .Falling)
+}
+
+test "hard turns at combat speed do not break a fighter" {
+    let w = flight.world.World.flat()
+    for speed in [180.0f32, 260.0, 340.0] {
+        let b = Battle {}
+        b.fighters.push(flying(0, .Blue, .Fighter, at(0.0, 5000.0, 0.0), 0.0, speed))
+        let most: f32 = 0.0
+        for k in 0..900u32 {
+            let side: f32 = if (k / 180) % 2 == 0 { 1.0 } else { -1.0 }
+            let c = hard_turn(b.fighters[0], side)
+            b.step(w, flight.Wind {}, [Order { controls: c }][..], STEP)
+            most = std.f32.max(most, b.fighters[0].data.g_load)
+        }
+        let _ = dbg("from ${speed}: peak ${most} g, ends at ${b.fighters[0].data.airspeed} m/s")
+        assert(b.fighters[0].status is .Flying)
+    }
+}
+
+test "the same battle always goes the same way" {
+    let w = flight.world.World.flat()
+    let a = chase(250.0)
+    let c = chase(250.0)
+    let o = Order { controls: cruise(), gun: true, flare: true }
+    run(mut a, w, o, 2.0)
+    run(mut c, w, o, 2.0)
+    assert(a.seed == c.seed && a.bullets.len() == c.bullets.len())
+    assert(a.fighters[1].health == c.fighters[1].health)
+    assert(a.fighters[1].state.pos == c.fighters[1].state.pos)
+    assert(a.fighters[1].health < 1.0)
+    let _ = dbg("health after a burst ${a.fighters[1].health}")
+}
+
+test "whoever wounded an aircraft that then crashes gets the credit" {
+    let w = flight.world.World.flat()
+    let b = chase(2000.0)
+    b.fighters[1] = flying(1, .Red, .Fighter, at(0.0, 60.0, -2000.0), 0.0, 230.0)
+    hurt(mut b, 1, 0, 0.2, 0.0, 0.0, b.fighters[1].state.pos)
+    b.fighters[1].state.vel.y = -60.0
+    let lost: u32 = 0
+    let crashed: u32 = 0
+    for _ in 0..180u32 {
+        b.step(w, flight.Wind {}, [Order { controls: cruise() }][..], STEP)
+        for e in b.events {
+            if e is .Downed { at: _, who, by } { if who == 1 && by == 0 { lost += 1 } }
+            if e is .Crashed { at: _, who, water: _ } { if who == 1 { crashed += 1 } }
+        }
+    }
+    assert(b.fighters[1].status is .Wreck)
+    assert(lost == 1 && crashed == 1)
+    assert(b.fighters[0].kills == 1)
+}

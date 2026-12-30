@@ -25,6 +25,27 @@ pub struct Device {
     priv no_vertices: u32 = 0
     priv stream_array: u32 = 0
     priv stream_buffer: u32 = 0
+    priv sprite_array: u32 = 0
+    priv sprite_buffer: u32 = 0
+}
+
+/// One soft camera-facing blob or streak; 56 bytes, uploaded as is and expanded by the shader.
+@repr(C) @derive(Copy)
+pub struct Sprite {
+    pub pos: math.Vec3 = math.Vec3 {}
+    /// Radius in metres.
+    pub size: f32 = 1.0
+    /// Half length of a streak; zero for a round blob.
+    pub axis: math.Vec3 = math.Vec3 {}
+    /// Picks the noise that breaks up the outline.
+    pub seed: f32 = 0.0
+    /// Linear; above 1 for light sources.
+    pub color: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub alpha: f32 = 1.0
+    /// 0 covers what is behind it .. 1 only adds light.
+    pub glow: f32 = 0.0
+    /// 0 lit by the sun and sky .. 1 shines by itself. `glow` implies it.
+    pub heat: f32 = 0.0
 }
 
 pub struct Program {
@@ -59,7 +80,13 @@ pub enum Wrap { Clamp, Repeat }
 pub enum Depth { Off, Test, TestAndWrite }
 
 @derive(Copy, Eq)
-pub enum Blend { Opaque, Alpha, Additive }
+pub enum Blend {
+    Opaque
+    Alpha
+    Additive
+    /// Colour already multiplied by alpha, so one draw can mix covering and adding.
+    Premultiplied
+}
 
 @derive(Copy, Eq)
 pub enum Cull { None, Back, Front }
@@ -87,6 +114,12 @@ pub fn Device.open() -> Device needs { Gl, GlExt, flight.platform.Win } fails { 
     GlExt.bind(gl.bind_array, d.stream_array)
     GlExt.bind_to(gl.bind_buffer, ARRAY_BUFFER, d.stream_buffer)
     d.attributes([2, 2, 4], 32)
+    GlExt.make(gl.gen_arrays, 1, mut d.sprite_array)
+    GlExt.make(gl.gen_buffers, 1, mut d.sprite_buffer)
+    GlExt.bind(gl.bind_array, d.sprite_array)
+    GlExt.bind_to(gl.bind_buffer, ARRAY_BUFFER, d.sprite_buffer)
+    d.attributes([4, 4, 4, 2], 56)
+    for i in 0..4u32 { GlExt.bind_to(gl.attribute_divisor, i, 1) }
     GlExt.bind(gl.bind_array, 0)
     Gl.enable(0x809D) // GL_MULTISAMPLE
     d.depth(.TestAndWrite)
@@ -99,6 +132,8 @@ pub fn Device.close(move d: Device) needs { GlExt } {
     GlExt.make(d.gl.delete_arrays, 1, mut d.no_vertices)
     GlExt.make(d.gl.delete_arrays, 1, mut d.stream_array)
     GlExt.make(d.gl.delete_buffers, 1, mut d.stream_buffer)
+    GlExt.make(d.gl.delete_arrays, 1, mut d.sprite_array)
+    GlExt.make(d.gl.delete_buffers, 1, mut d.sprite_buffer)
 }
 
 /// Describes consecutive float attributes 0, 1, 2.. of the bound buffer.
@@ -278,6 +313,16 @@ pub fn Device.draw_2d(d: Device, v: [flight.Vertex2]) needs { Gl, GlExt } {
     Gl.draw_arrays(TRIANGLES, 0, v.len().to_i32())
 }
 
+/// Uploads and draws this frame's sprites with the current program, in order. The vertex shader
+/// makes each one's six corners from `gl_VertexID`; attributes 0..3 are the four rows of `Sprite`.
+pub fn Device.draw_sprites(d: Device, v: [Sprite]) needs { GlExt } {
+    if v.len() == 0 { return }
+    GlExt.bind(d.gl.bind_array, d.sprite_array)
+    GlExt.bind_to(d.gl.bind_buffer, ARRAY_BUFFER, d.sprite_buffer)
+    GlExt.sprites(d.gl.buffer_data, ARRAY_BUFFER, v.len().to_i64() * 56, v, 0x88E0)
+    GlExt.instances(d.gl.draw_instances, TRIANGLES, 0, 6, v.len().to_i32())
+}
+
 /// Vertex shader for `Device.draw_fullscreen`; passes `vec2 ndc` (-1..1) on.
 pub const FULLSCREEN_VERTEX: str = """
     #version 330 core
@@ -355,7 +400,7 @@ pub fn Device.depth(d: Device, m: Depth) needs { Gl } {
 
 pub fn Device.blend(d: Device, m: Blend) needs { Gl } {
     toggle(0x0BE2, m != .Opaque)
-    if m != .Opaque { Gl.blend_func(0x0302, if m == .Additive { 1 } else { 0x0303 }) }
+    if m != .Opaque { Gl.blend_func(if m == .Premultiplied { 1 } else { 0x0302 }, if m == .Additive { 1 } else { 0x0303 }) }
 }
 
 pub fn Device.cull(d: Device, m: Cull) needs { Gl } {

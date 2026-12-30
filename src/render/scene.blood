@@ -92,11 +92,70 @@ priv fn ring_mesh(color: math.Vec3) -> flight.Mesh {
     m
 }
 
-/// One aircraft part on the GPU, beside the CPU part that says how it moves.
+/// One aircraft part on the GPU, beside the CPU part that says how it moves (its mesh emptied).
 pub struct GpuPart {
     pub mesh: flight.gpu.GpuMesh
     pub part: Part
 }
+
+/// One aircraft type, uploaded once and drawn as often as needed.
+pub struct Craft {
+    pub kind: flight.AircraftKind
+    /// Loaded by `set_aircraft`, whatever its kind.
+    pub single: bool
+    pub parts: Vec<GpuPart>
+    /// All fixed parts as one light mesh, for far away.
+    pub far: flight.gpu.GpuMesh
+    /// Missile positions in body space; see `mounts`.
+    pub mounts: Vec<math.Vec3>
+    /// The model's cockpit eye point and bounding radius.
+    pub eye: math.Vec3
+    pub radius: f32
+}
+
+/// One aircraft in the picture.
+@derive(Copy)
+pub struct AircraftDraw {
+    pub kind: flight.AircraftKind = .Trainer
+    pub state: flight.AircraftState = flight.AircraftState {}
+    /// False leaves out the aircraft but keeps its shadow.
+    pub show: bool = true
+    /// Ground or sea height below, for the shadow.
+    pub shadow_ground: f32 = 0.0
+    /// Multiplies the paint; see `team_tint`.
+    pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// Missiles still on their rails, and how many rails there are. Extra ones do not show.
+    pub heat: u32 = 0
+    pub radar: u32 = 0
+    pub heat_rails: u32 = 0
+    pub radar_rails: u32 = 0
+}
+
+/// Paint for telling sides apart: cool for blue, rusty for red.
+pub fn team_tint(t: flight.combat.Team) -> math.Vec3 {
+    match t {
+        .Blue => math.Vec3.new(0.85, 1.0, 1.25)
+        .Red => math.Vec3.new(1.6, 0.85, 0.6)
+    }
+}
+
+/// How to draw `f`, blackened by the damage it has taken.
+pub fn AircraftDraw.of(f: flight.combat.Fighter, shadow_ground: f32) -> AircraftDraw {
+    let burnt: f32 = if f.status == .Wreck { 0.12 } else { 0.35 + 0.65 * flight.clamp01(f.health) }
+    AircraftDraw {
+        kind: f.kind, state: f.state, shadow_ground, tint: team_tint(f.team).scale(burnt)
+        heat: f.heat, radar: f.radar, heat_rails: f.loadout.heat, radar_rails: f.loadout.radar
+    }
+}
+
+/// An aircraft that may be in view, with its size on screen.
+@derive(Copy)
+priv struct Seen { item: AircraftDraw, craft: u64, dist: f32, px: f32, ahead: bool }
+
+/// Pixels across below which the coarse mesh stands in for the parts.
+priv const FULL_DETAIL: f32 = 70.0
+/// Metres at which an aircraft's dot has faded out.
+priv const DOT_RANGE: f32 = 16000.0
 
 pub struct Scene {
     pub world: flight.gpu.Program
@@ -104,6 +163,7 @@ pub struct Scene {
     pub sky: flight.gpu.Program
     pub shadow: flight.gpu.Program
     pub ui: flight.gpu.Program
+    pub sprite: flight.gpu.Program
     pub terrain: flight.gpu.GpuMesh
     pub scenery: flight.gpu.GpuMesh
     pub runways: flight.gpu.GpuMesh
@@ -111,7 +171,10 @@ pub struct Scene {
     pub gate_next: flight.gpu.GpuMesh
     pub gate_later: flight.gpu.GpuMesh
     pub map: flight.gpu.Texture
-    pub aircraft: Vec<GpuPart> = []
+    pub heat: flight.gpu.GpuMesh
+    pub radar: flight.gpu.GpuMesh
+    pub pylon: flight.gpu.GpuMesh
+    pub crafts: Vec<Craft> = []
 }
 
 pub const MAP_SIZE: u64 = 512
@@ -124,6 +187,10 @@ pub fn Scene.new(d: flight.gpu.Device, w: flight.world.World) -> Scene needs { f
         sky: d.program("sky", SKY_VS_SRC, with_common(SKY_FS_BODY))?
         shadow: d.program("shadow", WORLD_VS_SRC, SHADOW_FS_SRC)?
         ui: d.program("ui", UI_VS_SRC, UI_FS_SRC)?
+        sprite: d.program("sprite", with_common(SPRITE_VS_BODY), with_common(SPRITE_FS_BODY))?
+        heat: d.mesh(missile_mesh(.Heat))
+        radar: d.mesh(missile_mesh(.Radar))
+        pylon: d.mesh(pylon_mesh(HANG + 0.03))
         terrain: d.mesh(flight.world.terrain_mesh(w))
         scenery: d.mesh(flight.world.scenery_mesh(w))
         runways: d.mesh(flight.world.runway_mesh(w))
@@ -145,19 +212,69 @@ pub struct Frame {
     pub show_aircraft: bool = true
     /// Ground or sea height under the aircraft's shadow.
     pub shadow_ground: f32 = 0.0
+    /// Aircraft to draw; kinds not loaded with `Scene.ensure_kind` are skipped.
+    pub aircraft: Vec<AircraftDraw> = []
+    pub missiles: Vec<flight.combat.Missile> = []
 }
 
-/// Replaces the drawn aircraft with `m`, freeing the old one's buffers.
-pub fn Scene.set_aircraft(mut s: Scene, d: flight.gpu.Device, move m: Model) needs { flight.platform.Native, flight.platform.Driver } {
-    let old = std.mem.take(mut s.aircraft)
-    for p in move old {
+/// Metres that one pixel spans, one metre from the eye.
+priv fn Frame.pixel(f: Frame) -> f32 { 2.0 * std.f32.tan(f.camera.fov * 0.5) / std.num.max(f.height, 1).to_f32() }
+
+/// Uploads `m` with its far-away copy.
+priv fn upload(d: flight.gpu.Device, move m: Model, kind: flight.AircraftKind, span: f32, single: bool) -> Craft needs { flight.platform.Native, flight.platform.Driver } {
+    let far = d.mesh(far_mesh(m, m.radius / 44.0))
+    // The first part is the body, wings included.
+    let rails = if m.parts.len() > 0 { mounts(m.parts[0].mesh, span) } else { [] }
+    let Model { parts: made, eye, radius } = move m
+    let parts: Vec<GpuPart> = []
+    for part in move made {
+        let mesh = d.mesh(part.mesh)
+        // The driver has its copy; tens of megabytes need not stay here too.
+        part.mesh = flight.Mesh {}
+        parts.push(GpuPart { mesh, part })
+    }
+    Craft { kind, single, parts, far, mounts: rails, eye, radius }
+}
+
+priv fn free_craft(d: flight.gpu.Device, move c: Craft) needs { flight.platform.Native, flight.platform.Driver } {
+    let Craft { parts, far, .. } = move c
+    d.free_mesh(move far)
+    for p in move parts {
         let GpuPart { mesh, .. } = move p
         d.free_mesh(move mesh)
     }
-    for part in move m.parts {
-        let mesh = d.mesh(part.mesh)
-        s.aircraft.push(GpuPart { mesh, part })
+}
+
+/// Index into `crafts` of `kind`, or of `set_aircraft`'s model; the length when not loaded.
+priv fn Scene.find(s: Scene, kind: flight.AircraftKind, single: bool) -> u64 {
+    for i in 0..s.crafts.len() {
+        if s.crafts[i].single == single && (single || s.crafts[i].kind == kind) { return i }
     }
+    s.crafts.len()
+}
+
+/// Builds and uploads the model of `kind` unless that was done before. Returns the cockpit eye
+/// point and bounding radius, for the camera.
+pub fn Scene.ensure_kind(mut s: Scene, d: flight.gpu.Device, kind: flight.AircraftKind) -> (math.Vec3, f32) needs { flight.platform.Native, flight.platform.Driver } {
+    let at = s.find(kind, false)
+    if at == s.crafts.len() {
+        let spec = flight.sim.spec(kind)
+        s.crafts.push(upload(d, model(spec), kind, spec.span, false))
+    }
+    (s.crafts[at].eye, s.crafts[at].radius)
+}
+
+/// Replaces the single aircraft drawn from `Frame.state`. `ensure_kind` and `Frame.aircraft` do
+/// the same for any number.
+pub fn Scene.set_aircraft(mut s: Scene, d: flight.gpu.Device, move m: Model) needs { flight.platform.Native, flight.platform.Driver } {
+    // Drawn without weapons, so kind and span do not matter.
+    let fresh = upload(d, move m, .Trainer, 0.0, true)
+    let kept: Vec<Craft> = []
+    for c in move std.mem.take(mut s.crafts) {
+        if c.single { free_craft(d, move c) } else { kept.push(move c) }
+    }
+    kept.push(move fresh)
+    s.crafts = move kept
 }
 
 /// Sets the uniforms every world-space program shares.
@@ -174,6 +291,7 @@ priv fn begin(d: flight.gpu.Device, p: flight.gpu.Program, f: Frame, view_proj: 
     d.set_f32(p, "u_cloud", f.air.cloud)
     d.set_f32(p, "u_alpha", 1.0)
     d.set_f32(p, "u_nearer", 1.0)
+    d.set_vec3(p, "u_tint", math.Vec3.splat(1.0))
 }
 
 /// Flattens world geometry along the sun's rays onto the plane at height `g`.
@@ -242,52 +360,153 @@ pub fn Scene.draw(s: Scene, d: flight.gpu.Device, f: Frame, gates: [math.Vec3], 
         if i == next_gate { d.draw(s.gate_next) } else { d.draw(s.gate_later) }
     }
 
-    if f.show_aircraft { s.draw_aircraft(d, f, vp) }
+    s.draw_aircraft(d, f, vp)
 }
 
+/// Sends one solid or see-through pass of an aircraft's parts.
+priv fn Scene.draw_parts(s: Scene, d: flight.gpu.Device, c: Craft, state: flight.AircraftState, body: math.Mat4, solid: bool) needs { flight.platform.Native, flight.platform.Driver } {
+    for p in c.parts {
+        if (p.part.alpha > 0.9) == solid && part_visible(p.part, state) {
+            d.set_mat4(s.world, "u_model", body.mul(part_transform(p.part, state)))
+            d.set_i32(s.world, "u_kind", if p.part.glow { 3 } else { 2 })
+            d.set_f32(s.world, "u_alpha", p.part.alpha)
+            d.draw(p.mesh)
+        }
+    }
+}
+
+/// Every aircraft, their shadows and weapons. Detail falls with size on screen: all parts, then
+/// one coarse mesh, then a dot.
 priv fn Scene.draw_aircraft(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.Mat4) needs { flight.platform.Native, flight.platform.Driver } {
-    let body = math.Mat4.from_rotation_translation(f.state.rot, f.state.pos)
+    let ahead = f.camera.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    let pixel = f.pixel()
+    let seen: Vec<Seen> = []
+    let list = f.aircraft.clone()
+    if f.show_aircraft { list.push(AircraftDraw { state: f.state, shadow_ground: f.shadow_ground }) }
+    for i in 0..list.len() {
+        let at = s.find(list[i].kind, i >= f.aircraft.len())
+        if at >= s.crafts.len() { continue }
+        let radius = s.crafts[at].radius
+        let to = list[i].state.pos.sub(f.camera.pos)
+        let dist = to.length()
+        // Shadows can be in view when their owner is not, hence the wide margin close by.
+        if to.dot(ahead) < -radius - 300.0 { continue }
+        seen.push(Seen { item: list[i], craft: at, dist, px: 2.0 * radius / (std.f32.max(dist, 0.1) * pixel), ahead: to.dot(ahead) > -radius })
+    }
 
-    let up = f.state.pos.y - f.shadow_ground
-    let dark = 0.55 * std.f32.exp(-std.f32.max(up, 0.0) / 250.0) * (1.0 - 0.7 * f.air.cloud)
-    if dark > 0.02 {
-        begin(d, s.shadow, f, vp)
+    d.depth(.Test)
+    d.blend(.Alpha)
+    d.cull(.None)
+    d.stencil(.Once)
+    begin(d, s.shadow, f, vp)
+    d.set_f32(s.shadow, "u_nearer", 0.997)
+    for v in seen {
+        let up = v.item.state.pos.y - v.item.shadow_ground
+        let dark = 0.55 * std.f32.exp(-std.f32.max(up, 0.0) / 250.0) * (1.0 - 0.7 * f.air.cloud)
+        if dark <= 0.02 || v.px < 12.0 { continue }
         d.set_f32(s.shadow, "u_alpha", dark)
-        d.set_f32(s.shadow, "u_nearer", 0.997)
-        d.depth(.Test)
-        d.blend(.Alpha)
-        d.cull(.None)
-        d.stencil(.Once)
-        let flat = shadow_matrix(f.air.sun, f.shadow_ground + 0.14)
-        for p in s.aircraft {
-            if part_visible(p.part, f.state) && p.part.alpha > 0.9 {
-                d.set_mat4(s.shadow, "u_model", flat.mul(body).mul(part_transform(p.part, f.state)))
+        let body = shadow_matrix(f.air.sun, v.item.shadow_ground + 0.14).mul(math.Mat4.from_rotation_translation(v.item.state.rot, v.item.state.pos))
+        if v.px < 250.0 {
+            d.set_mat4(s.shadow, "u_model", body)
+            d.draw(s.crafts[v.craft].far)
+            continue
+        }
+        for p in s.crafts[v.craft].parts {
+            if part_visible(p.part, v.item.state) && p.part.alpha > 0.9 {
+                d.set_mat4(s.shadow, "u_model", body.mul(part_transform(p.part, v.item.state)))
                 d.draw(p.mesh)
             }
         }
-        d.stencil(.Off)
+    }
+    d.stencil(.Off)
+
+    // Solid parts first, see-through ones after everything solid.
+    d.depth(.TestAndWrite)
+    d.blend(.Opaque)
+    d.cull(.Back)
+    d.set_f32(s.world, "u_alpha", 1.0)
+    let dots: Vec<flight.gpu.Sprite> = []
+    let night = f.air.sun_color.y < 0.5
+    for v in seen {
+        if !v.ahead || !v.item.show { continue }
+        let body = math.Mat4.from_rotation_translation(v.item.state.rot, v.item.state.pos)
+        d.set_vec3(s.world, "u_tint", v.item.tint)
+        if v.px > FULL_DETAIL {
+            s.draw_parts(d, s.crafts[v.craft], v.item.state, body, true)
+            s.draw_mounted(d, s.crafts[v.craft], v.item, body)
+        } else {
+            d.set_i32(s.world, "u_kind", 2)
+            d.set_mat4(s.world, "u_model", body)
+            d.draw(s.crafts[v.craft].far)
+            if v.px < 7.0 && v.dist < DOT_RANGE {
+                // Too small to catch the eye as a shape: a speck about two pixels wide, fading in.
+                let fade = flight.clamp01((7.0 - v.px) / 3.0) * (1.0 - std.f32.smoothstep(0.6 * DOT_RANGE, DOT_RANGE, v.dist))
+                let size = 1.7 * v.dist * pixel
+                let color = if night { math.Vec3.new(1.2, 1.0, 0.8) } else { math.Vec3.new(0.02, 0.022, 0.025) }
+                let light: f32 = if night { 1.0 } else { 0.0 }
+                dots.push(flight.gpu.Sprite { pos: v.item.state.pos, size, color, alpha: 0.85 * fade, glow: light, heat: light })
+            }
+        }
+    }
+    d.set_vec3(s.world, "u_tint", math.Vec3.splat(1.0))
+    d.set_i32(s.world, "u_kind", 2)
+    for i in 0..f.missiles.len() {
+        let m = f.missiles[i]
+        // Under two pixels long there is nothing to see but its smoke.
+        if m.pos.distance(f.camera.pos) * pixel < 1.8 {
+            d.set_mat4(s.world, "u_model", missile_transform(m.pos, m.vel))
+            d.draw(if m.weapon == .Radar { s.radar } else { s.heat })
+        }
     }
 
-    // Solid parts, then see-through ones.
-    for pass in 0..2u32 {
-        if pass == 0 {
-            d.depth(.TestAndWrite)
-            d.blend(.Opaque)
-        } else {
-            d.depth(.Test)
-            d.blend(.Alpha)
-        }
-        d.cull(if pass == 0 { .Back } else { .None })
-        for p in s.aircraft {
-            if (p.part.alpha > 0.9) == (pass == 0) && part_visible(p.part, f.state) {
-                d.set_mat4(s.world, "u_model", body.mul(part_transform(p.part, f.state)))
-                d.set_i32(s.world, "u_kind", if p.part.glow { 3 } else { 2 })
-                d.set_f32(s.world, "u_alpha", p.part.alpha)
-                d.draw(p.mesh)
-            }
+    d.depth(.Test)
+    d.blend(.Alpha)
+    d.cull(.None)
+    for v in seen {
+        if v.ahead && v.item.show && v.px > FULL_DETAIL {
+            d.set_vec3(s.world, "u_tint", v.item.tint)
+            s.draw_parts(d, s.crafts[v.craft], v.item.state, math.Mat4.from_rotation_translation(v.item.state.rot, v.item.state.pos), false)
         }
     }
+    if dots.len() > 0 { s.draw_effects(d, f, dots) }
     d.depth(.TestAndWrite)
+    d.blend(.Opaque)
+    d.cull(.Back)
+}
+
+/// The missiles still under the wings, and the rails of those already gone.
+priv fn Scene.draw_mounted(s: Scene, d: flight.gpu.Device, craft: Craft, a: AircraftDraw, body: math.Mat4) needs { flight.platform.Native, flight.platform.Driver } {
+    if a.heat_rails + a.radar_rails == 0 { return }
+    d.set_i32(s.world, "u_kind", 2)
+    d.set_f32(s.world, "u_alpha", 1.0)
+    d.set_vec3(s.world, "u_tint", math.Vec3.splat(1.0))
+    for i in 0..craft.mounts.len() {
+        let slot = i.to_u32()
+        if slot >= a.heat_rails + a.radar_rails { break }
+        d.set_mat4(s.world, "u_model", body.mul(math.Mat4.from_translation(craft.mounts[i])))
+        d.draw(s.pylon)
+        if slot < a.heat_rails {
+            if slot < a.heat { d.draw(s.heat) }
+        } else if slot - a.heat_rails < a.radar {
+            d.draw(s.radar)
+        }
+    }
+}
+
+/// Draws soft sprites, such as `Effects.sprites`, over the finished 3D view. Call after `draw` and
+/// before `draw_ui`. They hide behind solid things but not behind each other, so sort far to near.
+pub fn Scene.draw_effects(s: Scene, d: flight.gpu.Device, f: Frame, sprites: [flight.gpu.Sprite]) needs { flight.platform.Native, flight.platform.Driver } {
+    if sprites.len() == 0 { return }
+    begin(d, s.sprite, f, f.view_proj())
+    d.set_vec3(s.sprite, "u_right", f.camera.rot.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0)))
+    d.set_vec3(s.sprite, "u_up", f.camera.rot.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)))
+    d.set_f32(s.sprite, "u_pixel", f.pixel())
+    d.depth(.Test)
+    d.cull(.None)
+    d.blend(.Premultiplied)
+    d.draw_sprites(sprites)
+    d.depth(.TestAndWrite)
+    d.cull(.Back)
     d.blend(.Opaque)
 }
 
@@ -307,11 +526,11 @@ pub fn Scene.draw_ui(s: Scene, d: flight.gpu.Device, width: i32, height: i32, v:
 
 /// Frees everything `Scene.new` made.
 pub fn Scene.close(move s: Scene, d: flight.gpu.Device) needs { flight.platform.Native, flight.platform.Driver } {
-    let Scene { world, water, sky, shadow, ui, terrain, scenery, runways, sea, gate_next, gate_later, map, aircraft } = move s
-    for p in move aircraft {
-        let GpuPart { mesh, .. } = move p
-        d.free_mesh(move mesh)
-    }
+    let Scene { world, water, sky, shadow, ui, terrain, scenery, runways, sea, gate_next, gate_later, map, sprite, heat, radar, pylon, crafts } = move s
+    for c in move crafts { free_craft(d, move c) }
+    d.free_mesh(move heat)
+    d.free_mesh(move radar)
+    d.free_mesh(move pylon)
     d.free_mesh(move terrain)
     d.free_mesh(move scenery)
     d.free_mesh(move runways)
@@ -324,4 +543,5 @@ pub fn Scene.close(move s: Scene, d: flight.gpu.Device) needs { flight.platform.
     d.free_program(move sky)
     d.free_program(move shadow)
     d.free_program(move ui)
+    d.free_program(move sprite)
 }

@@ -127,6 +127,22 @@ scale, then clamped. *Vc* is the aircraft's cruise speed, so one policy can serv
 The struct also has `runway_error` for the take-off roll, and the aircraft's `v_rotate`, `v_approach`,
 `v_cruise` and `g_limit`. They are not in the vector; add them there if your policy needs them.
 
+## Fighting
+
+In a combat mission opponents ask another service, 30 times a second each. It also flies the player's
+aircraft once airborne when the AI has control:
+
+```blood
+pub service Tactics {
+    fn act(b: Battle, me: u32, w: flight.world.World, skill: Skill) -> Order
+}
+```
+
+`b.fighters[me]` is the aircraft to fly. An `Order` holds the flight controls and the triggers. `gun` fires
+while true; `launch`, `flare` and `next_target` act once each time they turn true. Unlike `Pilot`, it sees
+the whole battle, so leave out what a fair pilot could not know. Provide your layer in `main` in place of
+`Tactics.Scripted`. `Mission.step` and `Battle.step` need no window, so fights can run headless.
+
 ## Connecting an outside process
 
 This is not built yet. Because a pilot is just a service, an agent in Python or elsewhere needs only a

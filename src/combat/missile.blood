@@ -1,0 +1,226 @@
+/// Guided missiles and the decoys that fool them.
+namespace flight.combat
+
+/// Fixed properties of a missile type.
+@derive(Copy)
+priv struct Airframe {
+    /// Seconds of motor, and the push it gives in m/s^2.
+    burn: f32 = 0.0
+    boost: f32 = 0.0
+    /// Drag per metre at sea level.
+    drag: f32 = 0.0
+    /// Structural turn limit, m/s^2, reached at `corner` m/s at sea level.
+    turn: f32 = 0.0
+    corner: f32 = 0.0
+    /// Cosine of the widest angle the seeker can look off the flight path.
+    gimbal: f32 = 0.0
+    /// Fuse distance and the distance at which fragments become harmless.
+    fuse: f32 = 0.0
+    blast: f32 = 0.0
+    /// How stale the seeker's picture of a turning target is, seconds.
+    lag: f32 = 0.0
+    life: f32 = 0.0
+}
+
+priv const HEAT: Airframe = Airframe {
+    burn: 2.8, boost: 260.0, drag: 0.0002, turn: 320.0, corner: 520.0
+    gimbal: 0.55, fuse: 7.0, blast: 13.0, lag: 0.36, life: 13.0
+}
+priv const RADAR: Airframe = Airframe {
+    burn: 5.0, boost: 190.0, drag: 0.00011, turn: 290.0, corner: 600.0
+    gimbal: 0.5, fuse: 9.0, blast: 17.0, lag: 0.33, life: 32.0
+}
+
+priv const ARMING: f32 = 0.6
+/// A radar missile's own seeker takes over inside this distance.
+priv const ACTIVE: f32 = 3500.0
+priv const TICK: f32 = 0.0084
+priv const FLARE_LIFE: f32 = 3.6
+priv const SALVO: u32 = 4
+priv const MAX_FLARES: u64 = 256
+priv const MAX_MISSILES: u64 = 64
+
+/// Launches from alternate wings. Needs a lock and a missile on the rail.
+priv fn launch(mut b: Battle, i: u64) {
+    let f = b.fighters[i]
+    let weapon = f.order.weapon
+    let left = match weapon {
+        .Gun => 0
+        .Heat => f.heat
+        .Radar => f.radar
+    }
+    if left == 0 || !f.lock.locked || f.data.on_ground || b.missiles.len() >= MAX_MISSILES { return }
+    if weapon is .Heat { b.fighters[i].heat = left - 1 } else { b.fighters[i].radar = left - 1 }
+    let side: f32 = if left % 2 == 0 { 1.0 } else { -1.0 }
+    let rail = math.Vec3 { x: side * (if weapon is .Heat { 0.48f32 } else { 0.28 }) * f.spec.span, y: -0.35, z: -0.5 }
+    let at = f.state.pos.add(f.state.rot.mul_vec3(rail))
+    b.missiles.push(Missile {
+        serial: b.next_serial, weapon, owner: f.id, target: f.lock.target, pos: at
+        vel: f.state.vel.add(ahead(f.state).scale(20.0))
+    })
+    b.next_serial += 1
+    b.events.push(.Launched { at, by: f.id, weapon })
+}
+
+/// Drops a salvo of flares and chaff behind and below.
+priv fn drop_flares(mut b: Battle, i: u64) {
+    let f = b.fighters[i]
+    if f.flares == 0 { return }
+    let n = std.num.min(f.flares, SALVO)
+    b.fighters[i].flares = f.flares - n
+    let from = f.state.pos.add(f.state.rot.mul_vec3(math.Vec3 { x: 0.0, y: -0.4, z: 0.3 * f.spec.length }))
+    for k in 0..n {
+        if b.decoys.len() >= MAX_FLARES { break }
+        let side: f32 = (if k % 2 == 0 { 1.0f32 } else { -1.0 }) * (6.0 + 5.0 * (k / 2).to_f32())
+        let kick = math.Vec3 { x: side + 2.0 * bell(mut b.seed), y: -9.0 + 2.0 * bell(mut b.seed), z: 4.0 }
+        b.decoys.push(Flare { pos: from, vel: f.state.vel.add(f.state.rot.mul_vec3(kick)) })
+    }
+    b.events.push(.Flared { at: from, by: f.id })
+}
+
+priv fn step_flares(mut b: Battle, dt: f32) {
+    let i: u64 = 0
+    while i < b.decoys.len() {
+        let f = b.decoys[i]
+        f.vel = f.vel.scale(1.0 / (1.0 + 0.006 * f.vel.length() * dt))
+        f.vel.y -= 0.7 * flight.sim.GRAVITY * dt
+        f.pos = f.pos.add(f.vel.scale(dt))
+        f.age += dt
+        if f.age > FLARE_LIFE {
+            let last = b.decoys.len() - 1
+            b.decoys[i] = b.decoys[last]
+            b.decoys.truncate(last)
+        } else {
+            b.decoys[i] = f
+            i += 1
+        }
+    }
+}
+
+/// Whether the missile still has its target after this step's decoys, clutter and terrain.
+priv fn keeps_target(mut b: Battle, w: flight.world.World, m: Missile, a: Airframe, dt: f32) -> bool {
+    let t = b.fighters[m.target.to_u64()]
+    if t.status is .Wreck { return false }
+    let gap = t.state.pos.sub(m.pos)
+    let d = std.f32.max(gap.length(), 1.0)
+    if m.age > 0.4 && m.vel.dot(gap) < a.gimbal * d * m.vel.length() && d > 40.0 { return false }
+    if m.weapon is .Radar && d > ACTIVE {
+        // Until its own seeker can see, it steers by the launching aircraft's radar.
+        let o = b.fighters[m.owner.to_u64()]
+        if !(o.status is .Flying) || o.lock.target != m.target || !o.lock.locked || o.order.weapon is .Heat { return false }
+    }
+    if d > 150.0 && !sees(w, m.pos, t.state.pos) { return false }
+
+    // Decoys beside the target in the seeker's view.
+    let line = gap.scale(1.0 / d)
+    let bait: f32 = 0.0
+    for f in b.decoys {
+        let to = f.pos.sub(m.pos)
+        let far = std.f32.max(to.length(), 1.0)
+        if to.dot(line) > 0.985 * far { bait += 1.0 - 0.7 * f.age / FLARE_LIFE }
+    }
+    let risk = if m.weapon is .Heat {
+        // A hot tailpipe outshines flares; a cool nose does not.
+        let glow = 0.35 + 0.65 * tail_aspect(m.pos, t) * (0.4 + 0.6 * t.state.engine)
+        0.28 * (bait / (bait + 4.0)) / glow
+    } else {
+        let beam = flight.clamp01(1.0 - doppler(m.pos, t) / 70.0)
+        beam * (0.8 * (bait / (bait + 4.0)) + if look_down(m.pos, t) { 0.5f32 } else { 0.05 })
+    }
+    risk <= 0.0 || chance(mut b.seed) > 1.0 - std.f32.exp(-risk * dt)
+}
+
+/// Steering demand by proportional navigation, before limits.
+priv fn steer(m: Missile, t: Fighter, back: f32, lag: f32) -> math.Vec3 {
+    // The target where the seeker thinks it is: right about its speed, late about its turn.
+    let turn = pull(t)
+    let vel = t.state.vel.sub(turn.scale(lag))
+    let pos = t.state.pos.sub(t.state.vel.scale(back)).sub(turn.scale(0.5 * lag * lag))
+    let gap = pos.sub(m.pos)
+    let swing = gap.cross(vel.sub(m.vel)).scale(1.0 / std.f32.max(gap.length_sq(), 1.0))
+    let demand = swing.cross(m.vel).scale(4.0)
+    demand.y += flight.sim.GRAVITY
+    demand
+}
+
+priv fn step_missiles(mut b: Battle, w: flight.world.World, dt: f32) {
+    let i: u64 = 0
+    while i < b.missiles.len() {
+        let m = b.missiles[i]
+        let a = if m.weapon is .Heat { HEAT } else { RADAR }
+        if m.target != NOBODY && !keeps_target(mut b, w, m, a, dt) { m.target = NOBODY }
+
+        let alive = true
+        let n = std.f32.max(std.f32.ceil(dt / TICK), 1.0)
+        let h = dt / n
+        for k in 0..n.to_u32() {
+            // Time from the end of this tick back from the end of the step.
+            let left = dt - h * (k.to_f32() + 1.0)
+            let from = m.pos
+            fly(mut m, a, b.fighters, left + h, h)
+            if m.target != NOBODY && m.age > ARMING {
+                let t = b.fighters[m.target.to_u64()]
+                let body = 0.2 * t.spec.length
+                let end = t.state.pos.sub(t.state.vel.scale(left))
+                let p = from.sub(end.sub(t.state.vel.scale(h)))
+                let q = m.pos.sub(end)
+                let d = q.sub(p)
+                let s = flight.clamp01(-p.dot(d) / std.f32.max(d.length_sq(), 0.0001))
+                let miss = std.f32.max(p.add(d.scale(s)).length() - body, 0.0)
+                // Fire at the closest point, or at once on contact. Fuses are not perfectly repeatable.
+                let reach = if s > 0.0 && s < 1.0 && miss < 1.5 * a.fuse { a.fuse * (0.5 + chance(mut b.seed)) } else { 0.5 * a.fuse }
+                if miss < reach && (s < 1.0 || miss <= 0.0) {
+                    let at = from.lerp(m.pos, s)
+                    b.events.push(.Burst { at, who: t.id, by: m.owner })
+                    let size = std.f32.clamp(std.f32.pow(11000.0 / t.spec.mass, 0.3), 0.5, 2.0)
+                    let harm = 1.35 * size * (1.0 - miss / a.blast) * (0.85 + 0.3 * chance(mut b.seed))
+                    hurt(mut b, t.id, m.owner, harm, 0.8 * harm, 0.6 * harm, at)
+                    alive = false
+                    break
+                }
+            }
+            let floor = w.ground(m.pos.x, m.pos.z)
+            let spent = m.age > a.life || (!m.burning && m.vel.length() < 170.0)
+            if m.pos.y < floor || spent {
+                let at = if m.pos.y < floor { math.Vec3 { x: m.pos.x, y: floor, z: m.pos.z } } else { m.pos }
+                b.events.push(.Burst { at, who: NOBODY, by: m.owner })
+                alive = false
+                break
+            }
+        }
+        if alive {
+            b.missiles[i] = m
+            i += 1
+        } else {
+            let last = b.missiles.len() - 1
+            b.missiles[i] = b.missiles[last]
+            b.missiles.truncate(last)
+        }
+    }
+}
+
+/// One tick of flight: motor, drag, gravity and steering.
+priv fn fly(mut m: Missile, a: Airframe, fighters: Vec<Fighter>, back: f32, h: f32) {
+    let speed = std.f32.max(m.vel.length(), 1.0)
+    let dir = m.vel.scale(1.0 / speed)
+    let air = thin(m.pos.y)
+    m.burning = m.age < a.burn
+    let side = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    // It clears the launching aircraft before it steers.
+    if m.target != NOBODY && m.age > 0.25 {
+        side = steer(m, fighters[m.target.to_u64()], back, a.lag)
+        side = side.sub(dir.scale(side.dot(dir)))
+        let grip = speed / a.corner
+        let most = a.turn * std.f32.min(1.0, grip * grip * air)
+        let want = side.length()
+        if want > most { side = side.scale(most / want) }
+    }
+    let pulled = side.length() / a.turn
+    let slow = a.drag * air * speed * speed + 70.0 * pulled * pulled * (a.corner * a.corner) / (speed * speed)
+    let push = if m.burning { a.boost } else { 0.0 }
+    let acc = side.add(dir.scale(push - slow))
+    acc.y -= flight.sim.GRAVITY
+    m.vel = m.vel.add(acc.scale(h))
+    m.pos = m.pos.add(m.vel.scale(h))
+    m.age += h
+}

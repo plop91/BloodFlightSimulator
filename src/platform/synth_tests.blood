@@ -1,0 +1,46 @@
+namespace flight.platform
+
+/// Loudest sample of a second of `p` played by `s`.
+priv fn peak(mut s: Synth, p: Sound) -> i32 {
+    let out: Vec<i16> = []
+    s.render(p, 44100, mut out)
+    let top: i32 = 0
+    for v in out { top = std.num.max(top, v.to_i32().abs()) }
+    top
+}
+
+test "every weapon and warning is heard, and stops" {
+    let quiet = Sound { level: -1.0, volume: 1.0 }
+    let s = Synth {}
+    assert peak(mut s, quiet) < 50
+    assert peak(mut s, Sound { gun: true, ..quiet }) > 6000
+    assert peak(mut s, Sound { seeker: 0.4, ..quiet }) > 1000
+    assert peak(mut s, Sound { seeker: 1.0, ..quiet }) > 1000
+    assert peak(mut s, Sound { warning: .Painted, ..quiet }) > 2000
+    assert peak(mut s, Sound { warning: .Missile, ..quiet }) > 2000
+    s.launch()
+    assert peak(mut s, quiet) > 6000
+    s.hit()
+    assert peak(mut s, quiet) > 6000
+    for _ in 0..5u64 { let _ = peak(mut s, quiet) }
+    assert peak(mut s, quiet) < 200
+}
+
+test "blasts arrive late and faint from afar" {
+    let quiet = Sound { level: -1.0, volume: 1.0 }
+    let near = Synth {}
+    let _ = peak(mut near, quiet)
+    near.explosion(30.0)
+    let far = Synth {}
+    let _ = peak(mut far, quiet)
+    far.explosion(1500.0)
+    assert peak(mut near, quiet) > 8000
+    assert peak(mut far, quiet) < 100
+    let later = peak(mut far, quiet)
+    assert later > 300 && later < 8000
+    // More at once than there are slots, and nonsense, must not trap.
+    for i in 0..20u64 { far.explosion(i.to_f32() * 10.0) }
+    far.explosion(-5.0)
+    far.explosion(1.0e9)
+    assert peak(mut far, quiet) > 8000
+}

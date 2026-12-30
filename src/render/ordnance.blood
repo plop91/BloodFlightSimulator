@@ -1,0 +1,136 @@
+/// Missiles: their shapes, where they hang under a wing, and cheap far-away copies of aircraft.
+namespace flight.render
+
+/// A missile centred on its middle, nose towards -Z. Heat seekers are slim with a glass eye;
+/// radar missiles are longer, thicker and carry wings halfway down the body.
+pub fn missile_mesh(weapon: flight.combat.Weapon) -> flight.Mesh {
+    let m = flight.Mesh {}
+    let radar = weapon == .Radar
+    let half: f32 = if radar { 1.83 } else { 1.45 }
+    let r: f32 = if radar { 0.089 } else { 0.0635 }
+    let skin = if radar { v3(0.62, 0.64, 0.66) } else { v3(0.55, 0.57, 0.6) }
+    let nose = if radar { v3(0.75, 0.74, 0.7) } else { v3(0.02, 0.03, 0.05) }
+    let band = if radar { v3(0.45, 0.32, 0.05) } else { v3(0.5, 0.36, 0.04) }
+    let dark = v3(0.03, 0.03, 0.035)
+    let tip: f32 = if radar { 0.42 } else { 0.12 }
+    let rings: [Ring; 12] = [
+        Ring { at: -half, r: 0.0, color: nose },
+        Ring { at: -half + 0.15 * tip, r: 0.45 * r, color: nose },
+        Ring { at: -half + 0.45 * tip, r: 0.78 * r, color: nose },
+        Ring { at: -half + tip, r, color: skin },
+        Ring { at: -0.35 * half, r, color: band },
+        Ring { at: -0.35 * half + 0.06, r, color: skin },
+        Ring { at: 0.25 * half, r, color: v3(0.4, 0.12, 0.04) },
+        Ring { at: 0.25 * half + 0.05, r, color: skin },
+        Ring { at: half - 0.03, r, color: dark },
+        Ring { at: half, r: 0.82 * r, color: dark },
+        Ring { at: half, r: 0.7 * r, color: dark },
+        Ring { at: half - 0.12, r: 0.0, color: dark },
+    ]
+    lathe(mut m, math.Vec3 {}, Z_AXIS, rings, 16)
+    if radar {
+        cross_fins(mut m, r, -0.12 * half, 0.36, 0.05, 0.17, skin)
+        cross_fins(mut m, r, half - 0.34, 0.26, 0.12, 0.2, skin.scale(0.85))
+    } else {
+        cross_fins(mut m, r, -half + 0.32, 0.16, 0.03, 0.14, skin.scale(0.8))
+        cross_fins(mut m, r, half - 0.42, 0.38, 0.22, 0.21, skin.scale(0.9))
+    }
+    m
+}
+
+/// Four thin fins in an X: leading edge root at `z`, `chord` long at the root and `tip` at the end.
+priv fn cross_fins(mut m: flight.Mesh, r: f32, z: f32, chord: f32, tip: f32, span: f32, color: math.Vec3) {
+    for i in 0..4u64 {
+        let (s, c) = std.f32.sin_cos((i.to_f32() + 0.5) * 0.5 * std.f32.PI)
+        let out = v3(c, s, 0.0)
+        let face = v3(-s, c, 0.0)
+        let a = out.scale(r * 0.9).add(v3(0.0, 0.0, z))
+        let b = a.add(v3(0.0, 0.0, chord))
+        let d = out.scale(r + span).add(v3(0.0, 0.0, z + chord - tip))
+        let e = d.add(v3(0.0, 0.0, tip))
+        let skin = face.scale(0.004)
+        flat_quad(mut m, a.add(skin), b.add(skin), e.add(skin), d.add(skin), face, color)
+        flat_quad(mut m, a.sub(skin), b.sub(skin), e.sub(skin), d.sub(skin), face.neg(), color)
+    }
+}
+
+/// The rail between a wing and a missile, in the missile's space, reaching up `drop` metres.
+priv fn pylon_mesh(drop: f32) -> flight.Mesh {
+    let m = flight.Mesh {}
+    let grey = v3(0.2, 0.21, 0.23)
+    let w: f32 = 0.035
+    let z0: f32 = -0.55
+    let z1: f32 = 0.75
+    for side in SIDES {
+        let x = side * w
+        flat_quad(mut m, v3(x, 0.04, z0), v3(x, 0.04, z1), v3(x, drop, z1), v3(x, drop, z0 + 0.25), v3(side, 0.0, 0.0), grey)
+    }
+    let slope = v3(0.0, 0.25, -(drop - 0.04)).normalize_or_zero()
+    flat_quad(mut m, v3(-w, 0.04, z0), v3(w, 0.04, z0), v3(w, drop, z0 + 0.25), v3(-w, drop, z0 + 0.25), slope, grey)
+    flat_quad(mut m, v3(-w, 0.04, z1), v3(w, 0.04, z1), v3(w, drop, z1), v3(-w, drop, z1), Z_AXIS, grey)
+    flat_quad(mut m, v3(-w, 0.04, z0), v3(w, 0.04, z0), v3(w, 0.04, z1), v3(-w, 0.04, z1), Y_AXIS.neg(), grey)
+    m
+}
+
+/// How far below the wing skin a mounted missile's centreline hangs.
+priv const HANG: f32 = 0.3
+
+/// Missile centres under both wings in body space, in pairs from the outside in. Heat seekers take
+/// the first ones, radar missiles the rest.
+pub fn mounts(body: flight.Mesh, span: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for f in [0.86f32, 0.7, 0.54, 0.4] {
+        let x = f * span * 0.5
+        // Slice the wing at this station: its lowest point near mid-chord is where a pylon goes.
+        let z0: f32 = 1.0e6
+        let z1: f32 = -1.0e6
+        let low: f32 = 1.0e6
+        for t in 0..body.indices.len() / 3 {
+            let a = body.vertices[body.indices[t * 3].to_u64()].pos
+            let b = body.vertices[body.indices[t * 3 + 1].to_u64()].pos
+            let c = body.vertices[body.indices[t * 3 + 2].to_u64()].pos
+            if std.f32.max(a.x, std.f32.max(b.x, c.x)) < x || std.f32.min(a.x, std.f32.min(b.x, c.x)) > x { continue }
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if (p.x - x) * (q.x - x) <= 0.0 && (p.x - q.x).abs() > 1.0e-6 {
+                    let at = p.lerp(q, (x - p.x) / (q.x - p.x))
+                    z0 = std.f32.min(z0, at.z)
+                    z1 = std.f32.max(z1, at.z)
+                    low = std.f32.min(low, at.y)
+                }
+            }
+        }
+        if z1 >= z0 {
+            for side in SIDES { out.push(v3(side * x, low - HANG, mixf(z0, z1, 0.4))) }
+        }
+    }
+    out
+}
+
+/// A light copy of a whole aircraft for drawing far away: vertices snap to a grid of `cell`
+/// metres, and triangles that collapse are dropped. Skips wheels, flames and blurred propellers.
+priv fn far_mesh(m: Model, cell: f32) -> flight.Mesh {
+    let out = flight.Mesh {}
+    for p in m.parts {
+        if p.alpha <= 0.9 || p.glow || p.drive == .Gear { continue }
+        for t in 0..p.mesh.indices.len() / 3 {
+            let a = snap(p.mesh.vertices[p.mesh.indices[t * 3].to_u64()], cell)
+            let b = snap(p.mesh.vertices[p.mesh.indices[t * 3 + 1].to_u64()], cell)
+            let c = snap(p.mesh.vertices[p.mesh.indices[t * 3 + 2].to_u64()], cell)
+            // `add_tri` drops slivers and keeps the winding outward.
+            add_tri(mut out, a, b, c)
+        }
+    }
+    out
+}
+
+priv fn snap(v: flight.Vertex, cell: f32) -> flight.Vertex {
+    flight.Vertex { pos: v.pos.scale(1.0 / cell).round().scale(cell), ..v }
+}
+
+/// Places a missile mesh at `pos` with its nose along `way`.
+priv fn missile_transform(pos: math.Vec3, way: math.Vec3) -> math.Mat4 {
+    let ahead = way.try_normalize() ?? v3(0.0, 0.0, -1.0)
+    let side = ahead.cross(if ahead.y.abs() < 0.99 { Y_AXIS } else { X_AXIS }).normalize_or_zero()
+    let up = side.cross(ahead)
+    math.Mat4.from_cols(side.extend(0.0), up.extend(0.0), ahead.neg().extend(0.0), pos.extend(1.0))
+}

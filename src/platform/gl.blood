@@ -35,6 +35,8 @@ pub extern service GlExt {
     @indirect priv fn bind_to(fp: u64, target: u32, id: u32)
     @indirect priv fn vertices(fp: u64, target: u32, bytes: i64, @ptr data: [flight.Vertex], usage: u32)
     @indirect priv fn vertices2(fp: u64, target: u32, bytes: i64, @ptr data: [flight.Vertex2], usage: u32)
+    @indirect priv fn sprites(fp: u64, target: u32, bytes: i64, @ptr data: [Sprite], usage: u32)
+    @indirect priv fn instances(fp: u64, mode: u32, first: i32, n: i32, copies: i32)
     @indirect priv fn indices(fp: u64, target: u32, bytes: i64, @ptr data: [u32], usage: u32)
     @indirect priv fn attribute(fp: u64, i: u32, n: i32, kind: u32, norm: u8, stride: i32, offset: u64)
     @indirect priv fn create(fp: u64, kind: u32) -> u32
@@ -65,6 +67,8 @@ priv struct Procs {
     buffer_data: u64
     enable_attribute: u64
     attribute: u64
+    attribute_divisor: u64
+    draw_instances: u64
     create_shader: u64
     delete_shader: u64
     source: u64
@@ -108,6 +112,8 @@ priv fn load_procs() -> Procs needs { flight.platform.Win } fails { GpuError } {
         buffer_data: need(c"glBufferData")?
         enable_attribute: need(c"glEnableVertexAttribArray")?
         attribute: need(c"glVertexAttribPointer")?
+        attribute_divisor: need(c"glVertexAttribDivisor")?
+        draw_instances: need(c"glDrawArraysInstanced")?
         create_shader: need(c"glCreateShader")?
         delete_shader: need(c"glDeleteShader")?
         source: need(c"glShaderSource")?

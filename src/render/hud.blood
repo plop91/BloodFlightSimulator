@@ -395,7 +395,7 @@ priv fn warnings(mut c: Canvas, v: HudView) {
     let col = if text == "GEAR" { AMBER } else { RED }
     let size = c.px(38.0)
     let w = c.text_width(text, size) + c.px(56.0)
-    let r = Rect { x: c.width * 0.5 - w * 0.5, y: c.height * 0.5 - c.px(230.0), w, h: c.px(60.0) }
+    let r = Rect { x: c.width * 0.5 - w * 0.5, y: c.height * 0.5 - c.px(292.0), w, h: c.px(52.0) }
     c.panel(r, c.px(8.0), Color { r: 0.1, g: 0.02, b: 0.02, a: 0.75 })
     if on {
         c.outline(r, c.px(8.0), c.px(2.5), col)
@@ -427,6 +427,8 @@ pub struct MapView {
     pub heading: f32 = 0.0
     pub airports: Vec<flight.Airport> = []
     pub gate: Option<math.Vec3> = .None
+    /// Aircraft to mark during a fight.
+    pub contacts: Vec<Contact> = []
 }
 
 /// Where to draw the map texture, before the canvas so that markers land on top.
@@ -454,6 +456,7 @@ pub fn minimap(mut c: Canvas, m: MapView) {
         c.line(here.0, here.1, p.0, p.1, c.px(1.5), AMBER.alpha(0.6))
         c.circle(p.0, p.1, c.px(6.0), c.px(2.5), AMBER)
     }
+    map_contacts(mut c, r, m.world_size, m.contacts)
     let tip = dial(here.0, here.1, c.px(12.0), m.heading)
     let left = dial(here.0, here.1, c.px(9.0), m.heading + 2.5)
     let right = dial(here.0, here.1, c.px(9.0), m.heading - 2.5)

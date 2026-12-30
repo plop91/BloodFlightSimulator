@@ -1,0 +1,118 @@
+/// One step of a battle: everybody flies, looks, shoots and gets hurt.
+namespace flight.combat
+
+/// Longest step taken at once, seconds; longer ones are split.
+priv const MAX_STEP: f32 = 0.034
+
+/// Advances the battle. `orders[i]` is for `fighters[i]`; missing ones fly hands-off. Triggers that
+/// are documented as edge-triggered act when they turn true, so an order may be held between calls.
+pub fn Battle.step(mut b: Battle, w: flight.world.World, wind: flight.Wind, orders: [Order], dt: f32) {
+    b.events.clear()
+    if dt <= 0.0 { return }
+    let n = std.f32.max(std.f32.ceil(std.f32.min(dt, 0.25) / MAX_STEP), 1.0)
+    for _ in 0..n.to_u32() { b.tick(w, wind, orders, std.f32.min(dt, 0.25) / n) }
+}
+
+priv fn Battle.tick(mut b: Battle, w: flight.world.World, wind: flight.Wind, orders: [Order], dt: f32) {
+    b.time += dt
+    for i in 0..b.fighters.len() {
+        b.fighters[i].firing = false
+        if b.fighters[i].status is .Wreck { continue }
+        let before = b.fighters[i].order
+        let order = if i < orders.len() { orders[i] } else { Order {} }
+        b.fighters[i].order = order
+        move_fighter(mut b, w, wind, i, dt)
+        track(mut b, w, i, order.next_target && !before.next_target, before.weapon, dt)
+        let f = b.fighters[i]
+        if !(f.status is .Flying) { continue }
+        if order.gun && f.loadout.fire_rate > 0.0 && !f.data.on_ground { fire_gun(mut b, i, dt) }
+        if order.launch && !before.launch { launch(mut b, i) }
+        if order.flare && !before.flare { drop_flares(mut b, i) }
+    }
+    step_bullets(mut b, w, dt)
+    step_flares(mut b, dt)
+    step_missiles(mut b, w, dt)
+    collide(mut b, dt)
+    warn(mut b)
+}
+
+/// Flies one aircraft with whatever damage it carries.
+priv fn move_fighter(mut b: Battle, w: flight.world.World, wind: flight.Wind, i: u64, dt: f32) {
+    let f = b.fighters[i]
+    let s = f.spec
+    let c = f.order.controls
+    // Which way a crippled aircraft pulls depends on who it is, so it is the same every time.
+    let lean: f32 = if f.id % 2 == 0 { 1.0 } else { -1.0 }
+    if f.status is .Falling {
+        // Dead weight: no power, spiralling, and too draggy to outrun its own airframe limits.
+        s.thrust = 0.0
+        s.power = 0.0
+        s.cd0 = 0.11
+        s.v_never = 100000.0
+        s.g_limit = 100.0
+        c = flight.Controls { roll: 0.45 * lean, pitch: -0.02, yaw: 0.3 * lean, gear_down: f.order.controls.gear_down }
+    } else {
+        let power = if f.engine_health < 0.12 { 0.0 } else { 0.3 + 0.7 * f.engine_health }
+        s.thrust *= power
+        s.power *= power
+        s.cd0 *= 1.0 + 0.8 * (1.0 - flight.clamp01(f.health))
+        let grip = 0.35 + 0.65 * f.control_health
+        c.pitch = std.f32.clamp(c.pitch, -1.0, 1.0) * grip
+        c.roll = std.f32.clamp(std.f32.clamp(c.roll, -1.0, 1.0) * grip + 0.12 * lean * (1.0 - f.control_health), -1.0, 1.0)
+        c.yaw = std.f32.clamp(c.yaw, -1.0, 1.0) * grip
+    }
+    let st = f.state
+    let data = flight.sim.step(s, w, wind, c, mut st, dt)
+    b.fighters[i].state = st
+    b.fighters[i].data = data
+    let falling = f.status is .Falling
+    if st.crash is .None && !(falling && data.on_ground) { return }
+    // `sim` freezes a crashed aircraft; so do we.
+    b.fighters[i].state.vel = math.Vec3.ZERO
+    b.fighters[i].state.omega = math.Vec3.ZERO
+    b.fighters[i].status = .Wreck
+    b.fighters[i].health = 0.0
+    if !falling { downed(mut b, f.id, st.pos) }
+    if !(st.crash is .Overstress) { b.events.push(.Crashed { at: st.pos, who: f.id, water: w.is_water(st.pos.x, st.pos.z) }) }
+}
+
+/// Announces a loss and credits whoever last hurt the aircraft.
+priv fn downed(mut b: Battle, who: u32, at: math.Vec3) {
+    let by = b.fighters[who.to_u64()].last_hit_by
+    b.events.push(.Downed { at, who, by })
+    if by != NOBODY && b.fighters[by.to_u64()].team != b.fighters[who.to_u64()].team { b.fighters[by.to_u64()].kills += 1 }
+}
+
+/// Applies damage to the airframe, the engine and the controls.
+priv fn hurt(mut b: Battle, who: u32, by: u32, body: f32, engine: f32, controls: f32, at: math.Vec3) {
+    let i = who.to_u64()
+    if !(b.fighters[i].status is .Flying) { return }
+    b.fighters[i].last_hit_by = by
+    b.fighters[i].health = flight.clamp01(b.fighters[i].health - body)
+    b.fighters[i].engine_health = flight.clamp01(b.fighters[i].engine_health - engine)
+    b.fighters[i].control_health = flight.clamp01(b.fighters[i].control_health - controls)
+    if b.fighters[i].health <= 0.0 {
+        b.fighters[i].status = .Falling
+        downed(mut b, who, at)
+    }
+}
+
+/// Destroys aircraft that fly into each other.
+priv fn collide(mut b: Battle, dt: f32) {
+    let n = b.fighters.len()
+    for i in 0..n {
+        for j in i + 1..n {
+            let p = b.fighters[i]
+            let q = b.fighters[j]
+            if p.status is .Wreck || q.status is .Wreck { continue }
+            if !(p.status is .Flying) && !(q.status is .Flying) { continue }
+            let gap = p.state.pos.sub(q.state.pos)
+            let slide = p.state.vel.sub(q.state.vel).scale(dt)
+            let s = flight.clamp01(gap.dot(slide) / std.f32.max(slide.length_sq(), 0.0001))
+            let reach = 0.2 * (p.spec.length + q.spec.length)
+            if gap.sub(slide.scale(s)).length_sq() > reach * reach { continue }
+            hurt(mut b, p.id, q.id, 3.0, 1.0, 1.0, p.state.pos)
+            hurt(mut b, q.id, p.id, 3.0, 1.0, 1.0, q.state.pos)
+        }
+    }
+}

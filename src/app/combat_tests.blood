@@ -1,0 +1,146 @@
+/// Fights whole combat missions through simulated input devices.
+namespace flight
+
+priv const STEP: f32 = 1.0 / 60.0
+
+priv fn tap(key: u64) -> Input {
+    let i = Input { focused: true }
+    i.down[key] = true
+    i.pressed[key] = true
+    i
+}
+
+priv fn button(bit: u32) -> Input { Input { pad: Gamepad { connected: true, buttons: bit, pressed: bit } } }
+
+/// In the air in the jet, with the first wave up.
+priv fn airborne(mission: u64, enemies: u64) -> Game needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let g = Game.new(flight.world.World.generate())
+    g.setup = Setup { aircraft: 4, mission, enemies, start: 4, weather: 0 }
+    g.begin()
+    for _ in 0..240u64 { g.update(Input {}, STEP) }
+    g
+}
+
+test "a combat mission sends enemies, and every weapon control works" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = airborne(2, 2)
+        assert g.in_combat() && g.mission.wave == 1 && g.mission.enemies_left() == 2
+        assert g.mission.summary() == "Wave 1 of 3, 2 left"
+        let full = g.mission.player()
+        for _ in 0..30u64 { g.update(tap('X'), STEP) }
+        assert g.mission.shots > 20 && g.mission.player().rounds == full.rounds - g.mission.shots
+        g.update(tap('Z'), STEP)
+        assert g.mission.player().flares < full.flares
+        g.update(tap('2'), STEP)
+        assert g.weapon is .Heat
+        g.update(tap('3'), STEP)
+        assert g.weapon is .Radar
+        g.update(tap('Y'), STEP)
+        assert g.gaze_at() is .Some(_)
+        g.update(Input {}, STEP)
+        assert g.gaze_at() is .None
+        assert g.combat_view(math.Mat4.IDENTITY, 900.0).contacts.len() == 2
+    }
+}
+
+test "a locked radar missile leaves on Enter" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = airborne(1, 1)
+        g.update(tap('3'), STEP)
+        let had = g.mission.player().radar
+        for i in 0..1200u64 {
+            let l = g.mission.player().lock
+            g.update(if l.locked && l.in_range { tap(KEY_ENTER) } else { Input {} }, STEP)
+            if g.mission.player().radar < had { break }
+        }
+        assert g.mission.player().radar == had - 1
+        assert g.mission.battle.missiles.len() == 1
+    }
+}
+
+test "the gamepad swaps to weapons in combat only" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = airborne(2, 1)
+        let gear = g.controls.gear_down
+        g.update(button(PAD_A), STEP)
+        assert g.mission.player().firing && g.controls.brake == 0.0
+        g.update(button(PAD_B), STEP)
+        assert g.controls.gear_down == gear
+        g.update(button(PAD_RS), STEP)
+        assert g.controls.gear_down != gear
+        g.update(button(PAD_X), STEP)
+        assert !g.ai && g.mission.player().flares < g.mission.player().loadout.flares
+        g.update(button(PAD_RIGHT), STEP)
+        assert g.weapon is .Heat
+        g.update(button(PAD_Y), STEP)
+        assert g.eye.view is .Chase
+        g.update(button(PAD_LS), STEP)
+        assert g.eye.view is .Cockpit
+
+        g.setup.mission = 0
+        g.begin()
+        assert !g.in_combat()
+        g.update(button(PAD_A), STEP)
+        assert g.controls.brake == 1.0
+        g.update(button(PAD_X), STEP)
+        assert g.ai
+    }
+}
+
+test "unarmed aircraft only fly freely" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 3, mission: 2, start: 4 }
+        g.begin()
+        for _ in 0..300u64 { g.update(tap('X'), STEP) }
+        assert !g.in_combat() && g.screen is .Flying && g.mission.battle.fighters.len() == 0
+    }
+}
+
+test "a player shot into the ground learns who did it" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = airborne(2, 1)
+        g.mission.battle.fighters[0].last_hit_by = 1
+        let dive = Input {}
+        dive.down['W'] = true
+        for _ in 0..3600u64 {
+            g.update(dive, STEP)
+            if g.screen is .Crashed { break }
+        }
+        assert g.screen is .Crashed && g.killer() == "Bandit 1" && g.mission.verdict is .Lost
+        g.update(tap('R'), STEP)
+        assert g.screen is .Flying && g.killer() == "" && g.mission.wave == 0
+    }
+}
+
+test "the AI clears target practice, rearming between waves" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 1, enemies: 1, start: 4, weather: 0, ai: true }
+        g.begin()
+        let wave: u64 = 0
+        for _ in 0..54000u64 {
+            g.update(Input {}, STEP)
+            if g.mission.wave != wave {
+                wave = g.mission.wave
+                assert g.mission.player().health == 1.0
+            }
+            if !(g.screen is .Flying) { break }
+        }
+        assert g.screen is .Results && g.mission.wave == WAVES
+        assert g.results_view().victory && g.results_view().waves == 3
+    }
+}
+
+test "the AI takes off from a runway into a dogfight" {
+    provide { flight.ai.Pilot.Autopilot, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 1, mission: 2, enemies: 1, start: 0, weather: 0, ai: true }
+        g.begin()
+        for _ in 0..7200u64 {
+            g.update(Input {}, STEP)
+            if g.mission.wave > 0 || !(g.screen is .Flying) { break }
+        }
+        assert g.mission.wave == 1 && g.screen is .Flying
+    }
+}

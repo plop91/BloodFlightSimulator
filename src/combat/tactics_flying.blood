@@ -1,0 +1,228 @@
+/// The flying half of the scripted opponents: staying out of the ground and turning a direction into
+/// stick and throttle.
+namespace flight.combat
+
+/// Overrides an intent that would end in a collision, the terrain, or off the map.
+priv fn keep_clear(b: Battle, f: Fighter, w: flight.world.World, want: Intent) -> Intent {
+    let i = want
+    let p = f.state.pos
+    let v = f.state.vel
+    let speed = std.f32.max(v.length(), 30.0)
+    let ahead = unit(v, nose(f))
+
+    // Off the edge of the map: head home, gently enough to keep fighting the turn.
+    let far = std.f32.max(p.x.abs(), p.z.abs())
+    if far > 17500.0 && (p.x * v.x + p.z * v.z) > 0.0 {
+        let home = unit(math.Vec3.new(-p.x, 0.0, -p.z), ahead)
+        i = Intent { dir: home, speed: i.speed, hard: 0.8, order: i.order }
+    }
+
+    // Midair: whoever is about to pass within a wingspan or two. Climb or dive to opposite sides.
+    let first: f32 = 100.0
+    for o in b.fighters {
+        if o.id == f.id || o.status is .Wreck { continue }
+        let to = o.state.pos.sub(p)
+        let rel = o.state.vel.sub(v)
+        let t = std.f32.clamp(-to.dot(rel) / std.f32.max(rel.length_sq(), 1.0), 0.0, 3.0)
+        let pass = to.add(rel.scale(t))
+        let room = 35.0 + 0.8 * (f.spec.span + o.spec.span)
+        if t < first && to.length() < 2000.0 && pass.length() < room && t < (if o.team == f.team { 2.4f32 } else { 1.0 }) + 0.0015 * rel.length() {
+            first = t
+            let side: f32 = if f.id < o.id { 1.0 } else { -1.0 }
+            let level = f.state.rot.mul_vec3(UP).scale(0.05 * side)
+            let away = unit(pass.neg().add(level), UP)
+            let aside = away.sub(ahead.scale(away.dot(ahead)))
+            i = Intent { dir: unit(ahead.scale(0.6).add(unit(aside, UP)), UP), speed: i.speed, hard: 1.0, order: i.order }
+            i.order.gun = want.order.gun
+        }
+    }
+
+    terrain(f, w, i, ahead, speed)
+}
+
+priv fn surface(w: flight.world.World, x: f32, z: f32) -> f32 { std.f32.max(w.ground(x, z), 0.0) }
+
+/// The hard floor. Compares the height a full pull-up needs with the height there is, along the
+/// track; and limits how steeply any intent may point down.
+priv fn terrain(f: Fighter, w: flight.world.World, want: Intent, ahead: math.Vec3, speed: f32) -> Intent {
+    let i = want
+    let p = f.state.pos
+    let s = f.spec
+    let level = unit(math.Vec3.new(ahead.x, 0.0, ahead.z), nose(f))
+    let along = std.f32.max(std.f32.hypot(ahead.x, ahead.z), 0.05)
+    // Turning capability right now, never better than the g limit or the wing allows.
+    let q = 0.5 * flight.sim.air_density(p.y) * speed * speed * s.wing_area
+    let lift_g = q * (s.cl0 + 0.75 * s.cl_alpha * s.alpha_stall) / (s.mass * G)
+    let g = std.f32.max(std.f32.min(0.7 * s.g_limit, lift_g) - 1.0, 0.35)
+    let radius = speed * speed / (g * G)
+    let up_y = f.state.rot.mul_vec3(UP).y
+    // Seconds spent rolling upright and loading the wing before the turn starts.
+    let rolling = 0.6 + std.f32.max(1.0 - up_y, 0.0) * (if s.kind is .Fighter || s.kind is .Aerobat { 0.7 } else { 1.6 })
+    let margin = 45.0 + 0.12 * speed
+    let sinking = std.f32.max(-ahead.y, 0.0)
+    let drop = radius * (1.0 - std.f32.sqrt(std.f32.max(1.0 - sinking * sinking, 0.0))) + sinking * speed * rolling
+
+    // Highest ground under the pull-out, the climb needed to clear what lies further on, and
+    // whether a pull-up begun now would only just clear it. Looks straight on and along the turn.
+    let side = math.Vec3.new(-level.z, 0.0, level.x)
+    let bend = f.state.rot.mul_vec3(UP).dot(side) * std.f32.clamp(f.data.g_load, 0.0, 9.0) * G / (speed * speed)
+    let now = ahead.y / along
+    let zoom = 0.35 * speed * speed / G + 60.0
+    let under = surface(w, p.x, p.z)
+    let slope: f32 = -9.0
+    let late = false
+    let blocked = false
+    for k in 1..15u32 {
+        let d = k.to_f32() * (if k < 7 { 0.5f32 } else { 0.7 }) * speed * along
+        let h: f32 = 0.0
+        let aside = std.f32.clamp(0.5 * bend * d, -1.2, 1.2)
+        for lane in [-0.12f32, 0.0, 0.12, 0.5 * aside, aside] {
+            h = std.f32.max(h, surface(w, p.x + (level.x + side.x * lane) * d, p.z + (level.z + side.z * lane) * d))
+        }
+        if d < radius * sinking + speed * rolling { under = std.f32.max(under, h) }
+        let rise = h + margin - p.y
+        slope = std.f32.max(slope, rise / d)
+        let pulled = std.f32.max(d - speed * rolling, 0.0)
+        let gained = std.f32.min(now * d + 0.5 * pulled * pulled / radius, 1.2 * d)
+        if rise > gained - 0.15 * speed { late = true }
+        if rise > zoom { blocked = true }
+    }
+    let room = p.y - under - margin
+    if room < drop || late || blocked {
+        let climb = std.f32.clamp(slope + 0.25, 0.25, 1.2)
+        if f.data.airspeed < 1.35 * s.v_approach { climb = std.f32.min(climb, 0.08) }
+        let dir = level
+        if slope > 0.5 || blocked {
+            // Too steep to outclimb for long: bend towards the lower side as well.
+            let d = 3.5 * speed
+            let left = surface(w, p.x + (level.x - side.x) * d, p.z + (level.z - side.z) * d)
+            let right = surface(w, p.x + (level.x + side.x) * d, p.z + (level.z + side.z) * d)
+            dir = unit(level.add(side.scale(if right < left { 0.8 } else { -0.8 })), level)
+        }
+        dir.y = climb
+        return Intent { dir: unit(dir, UP), speed: 1.2 * s.v_cruise, hard: 2.0, order: i.order }
+    }
+    // Steepest dive that still leaves a pull-out, blended in as the ground nears.
+    let deepest = -std.f32.clamp((room - drop) / (2.2 * speed + 0.6 * radius), 0.0, 1.0)
+    let floor = std.f32.max(deepest, std.f32.min(slope + 0.05, 0.7))
+    // Nor may a dive run away past the airframe's limit.
+    floor = std.f32.max(floor, -std.f32.clamp((0.95 * s.v_never - speed) / (0.35 * s.v_never), 0.0, 1.0))
+    if speed > 0.9 * s.v_never && ahead.y < -0.2 { i = Intent { dir: level, speed: s.v_cruise, hard: 1.6, order: i.order } }
+    if i.dir.y < floor {
+        let flat = unit(math.Vec3.new(i.dir.x, 0.0, i.dir.z), level)
+        i.dir = unit(math.Vec3.new(flat.x, floor / std.f32.sqrt(std.f32.max(1.0 - floor * floor, 0.05)), flat.z), level)
+    }
+    // Thin air and thinner energy up high.
+    if p.y > 5200.0 && i.dir.y > -0.05 { i.dir = unit(math.Vec3.new(i.dir.x, -0.05, i.dir.z), level) }
+    i
+}
+
+/// Turns an intent into controls: roll the lift vector to where the acceleration is needed, then pull.
+///
+/// The elevator inverts the simulator's own trim equation and lets feedback clean up the rest.
+priv fn fly_to(f: Fighter, w: flight.world.World, i: Intent, n: Nerves) -> flight.Controls {
+    let s = f.spec
+    let d = f.data
+    let v = std.f32.max(d.airspeed, 15.0)
+    let rho = flight.sim.air_density(f.state.pos.y)
+    // Flaps double as an air brake; allow for the lift they add.
+    s.cl0 += s.cl_flaps * f.state.flaps
+    let lift = f.state.rot.mul_vec3(UP)
+    // Where the nose points once sideslip has died out; chasing the slip itself makes it swing.
+    let ahead = unit(unit(f.state.vel, nose(f)).add(lift.scale(std.f32.sin(d.alpha))), nose(f))
+    let turning = lift.scale(d.g_load * G).sub(UP.scale(G)).scale(1.0 / v)
+    // Yaw rate, + left, of a turn without slip.
+    let swinging = ahead.cross(turning).dot(lift)
+    let urgent = i.hard > 1.5
+    // Transports roll slowly and pitch loosely; the same firm hand would shake them apart.
+    let heavy = s.kind is .Commuter || s.kind is .Airliner
+    let q = 0.5 * rho * v * v
+
+    // How much turn: proportional to the pointing error, plus whatever keeps up with a moving aim.
+    // Rolling takes time, so small errors are judged by where the nose will be when it is done.
+    let true_off = angle(ahead, i.dir)
+    if !urgent && true_off < 0.4 {
+        let across = turning.sub(lift.scale(turning.dot(lift)))
+        ahead = unit(ahead.add(across.sub(i.lead.cross(ahead)).scale(if heavy { 1.6 } else { 0.5 })), ahead)
+    }
+    let off = angle(ahead, i.dir)
+    let square = i.dir.sub(ahead.scale(i.dir.dot(ahead)))
+    // Almost straight behind, every turn is as good as another: keep the one already begun.
+    if off > 2.2 { square = square.add(lift.scale(0.6)).add(UP.scale(0.15)) }
+    let side = unit(square, lift)
+    let alpha_max = s.alpha_stall * (if urgent { 0.9 } else { n.alpha })
+    let lift_g = q * s.wing_area * (s.cl0 + s.cl_alpha * alpha_max) / (s.mass * G)
+    let share = if urgent { 0.85 } else { n.pull * i.hard }
+    let most = std.f32.max(std.f32.min(1.0 + (s.g_limit - 1.0) * share, lift_g), 0.5)
+    // Below corner speed, turn no harder than the engine can pay for unless there is a shot in it.
+    if !urgent {
+        let corner = corner_speed(s, f.state.pos.y)
+        let rich = std.f32.max(std.f32.clamp((v - 0.6 * corner) / (0.3 * corner), 0.0, 1.0), i.spend)
+        let paid = std.f32.min(1.1 * sustained(s, v, rho), most)
+        let tired = std.f32.clamp((v - 1.1 * s.v_approach) / (0.3 * s.v_approach), 0.0, 1.0)
+        most = std.f32.max(1.0 + (std.f32.lerp(paid, most, rich) - 1.0) * tired, 0.8)
+    }
+    let gain: f32 = if i.lead.length_sq() > 0.0 { 3.0 } else if heavy { 0.5 } else { 1.5 }
+    let turn = std.f32.min(gain * off, 1.1 * most * G / v)
+    let need = side.scale(turn * v).add(i.lead.cross(ahead).scale(v)).add(UP.scale(G))
+    // Small corrections downwards are pushed gently, wings level, rather than rolled into.
+    if off < 0.25 && !urgent { need.y = std.f32.max(need.y, 0.3 * G) }
+    let body = f.state.rot.conjugate().mul_vec3(need)
+
+    let size = std.f32.hypot(body.x, body.y)
+    let tilt = if size > 0.5 { std.f32.atan2(body.x, body.y) } else { 0.0 }
+    // A little push is quicker than rolling upside down for a small correction.
+    if tilt.abs() > 1.9 && off < 0.12 && !urgent { tilt = wrap_half(tilt) }
+    let roll_rate = std.f32.clamp((if heavy { 1.0f32 } else { 3.2 }) * tilt, -3.5, 3.5) * (if urgent { 1.0 } else { 0.55 + 0.45 * n.pull })
+    let fade = std.f32.min(1.0, 1.6 * s.v_approach / v)
+    let roll = roll_rate * 0.25 * s.span / (v * s.roll_power * fade) + 0.25 * (roll_rate + f.state.omega.z)
+
+    // Pull only as far as the lift vector already points the right way.
+    let facing = std.f32.cos(tilt)
+    let load = std.f32.clamp(size / G * facing, if urgent { 0.0 } else { -0.5 }, most)
+    if tilt.abs() > 0.9 { load = std.f32.min(load, 0.4 + 0.6 * most * std.f32.max(facing, 0.0)) }
+    let per_cl = s.mass * G / (q * s.wing_area)
+    // Changing angle of attack swings the nose at once, long before the flight path follows; ask
+    // for the change that gives the wanted nose rate now, bounded by what the final load allows.
+    let settled = (load * per_cl - s.cl0) / s.cl_alpha
+    let swing = d.alpha + 0.35 * G / v * (load - d.g_load)
+    let cap = std.f32.min((most * per_cl - s.cl0) / s.cl_alpha, alpha_max)
+    let wanted = std.f32.clamp(if urgent { if heavy { settled } else { std.f32.max(settled, swing) } } else if heavy { settled } else { swing }, -0.12, std.f32.max(cap, 0.0))
+    let level = (s.mass * G / (0.5 * 1.225 * s.v_cruise * s.v_cruise * s.wing_area) - s.cl0) / s.cl_alpha
+    let reach = 1.25 * s.alpha_stall
+    let room = std.f32.min((s.g_limit - 1.0) * s.mass * G / (q * s.wing_area * s.cl_alpha * reach), 1.0)
+    let up = f.state.rot.mul_vec3(UP).y
+    let rate = (load - up) * G / v
+    let pitch = ((wanted - level) / reach + 9.0 * s.chord * rate / (v * s.pitch_power) + (if heavy { 0.4f32 } else { 1.6 }) * (wanted - d.alpha)
+        + (if heavy { 1.0f32 } else { 0.25 }) * (rate - f.state.omega.x)) / std.f32.max(room, 0.08)
+
+    if heavy { pitch = std.f32.clamp(pitch, -0.3, 0.6) }
+    if d.g_load > (if heavy { 0.9f32 } else { 1.1 }) * s.g_limit { pitch = std.f32.min(pitch, 0.0) }
+
+    // Speed: full power for a fight, eased only to hold station or respect the airframe.
+    let top = 0.97 * s.v_never
+    let goal = std.f32.min(std.f32.max(i.speed, 1.25 * s.v_approach), top)
+    let power = 0.55 + 0.05 * (goal - v)
+    if turn * v > 2.0 * G && v < goal + 15.0 { power = 1.0 }
+    if v > top || v > 0.85 * s.v_never && ahead.y < -0.3 { power = 0.0 }
+    flight.Controls {
+        pitch: std.f32.clamp(pitch, -1.0, 1.0)
+        roll: std.f32.clamp(roll, -1.0, 1.0)
+        yaw: std.f32.clamp(1.5 * d.beta + 2.0 * (f.state.omega.y - swinging), -1.0, 1.0)
+        throttle: flight.clamp01(power)
+        flaps: if !urgent && !heavy && v > goal + 12.0 && turn * v < 3.0 * G { std.f32.min((v - goal - 12.0) / 30.0, 0.8) } else { 0.0 }
+        gear_down: false
+    }
+}
+
+/// Load factor at which full thrust just balances drag.
+priv fn sustained(s: flight.AircraftSpec, v: f32, rho: f32) -> f32 {
+    let air = rho / 1.225
+    let push = if s.engine is .Jet { 0.85 * s.thrust * air } else { air * std.f32.min(s.thrust, 0.8 * s.power / v) }
+    let qs = 0.5 * rho * v * v * s.wing_area
+    let spare = std.f32.max(push / qs - s.cd0, 0.0)
+    std.f32.max(qs * std.f32.sqrt(spare / s.k_induced) / (s.mass * G), 1.0)
+}
+
+/// Folds an angle past 90 degrees back towards zero, for pushing instead of rolling inverted.
+priv fn wrap_half(a: f32) -> f32 { if a > 0.0 { a - std.f32.PI } else { a + std.f32.PI } }

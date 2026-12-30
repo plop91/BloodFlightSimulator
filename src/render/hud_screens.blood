@@ -1,10 +1,12 @@
-/// Full-screen overlays: start menu, help, pause and crash.
+/// Full-screen overlays: start menu, help, pause, crash and mission results.
 namespace flight.render
 
 pub struct MenuAircraft {
     pub name: str
     pub blurb: str
     pub spec: flight.AircraftSpec
+    /// What it carries, such as "20 mm x510, 4 heat, 4 radar" or "Unarmed". Empty hides the line.
+    pub armament: str = ""
 }
 
 pub struct MenuRow {
@@ -16,7 +18,7 @@ pub struct MenuRow {
 pub struct MenuView {
     pub aircraft: Vec<MenuAircraft> = []
     pub selected: u64 = 0
-    /// Options below the aircraft list, such as start, time, weather and pilot.
+    /// Options below the aircraft list, such as mission, start, time, weather and pilot. Up to eight fit.
     pub rows: Vec<MenuRow> = []
     /// 0 is the aircraft list, 1.. the option rows.
     pub cursor: u64 = 0
@@ -31,30 +33,30 @@ pub fn menu(mut c: Canvas, m: MenuView) {
     c.gradient(w, 0.0, c.px(160.0), c.height, dark, dark.alpha(0.0))
     let x = c.px(64.0)
     let inner = w - c.px(96.0)
-    let y = c.height * 0.5 - c.px(470.0)
+    let y = c.height * 0.5 - c.px(484.0)
     c.text(x, y + c.px(34.0), c.px(54.0), .Left, WHITE, "BLOOD")
     c.text(x + c.text_width("BLOOD ", c.px(54.0)), y + c.px(34.0), c.px(54.0), .Left, RED, "FLIGHT")
     c.text(x, y + c.px(78.0), c.px(19.0), .Left, DIM, "Pick an aircraft and take off.")
-    y += c.px(118.0)
+    y += c.px(108.0)
     let active = m.cursor == 0
     for i in 0..m.aircraft.len() {
         let on = i == m.selected
-        let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(50.0) }
+        let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(43.0) }
         if on {
             c.panel(r, c.px(7.0), ACCENT.alpha(if active { 0.2 } else { 0.09 }))
             if active { c.outline(r, c.px(7.0), c.px(1.8), ACCENT) }
             c.rect(r.x, r.y + c.px(9.0), c.px(4.0), r.h - c.px(18.0), ACCENT)
         }
-        c.text(x, y + r.h * 0.5, c.px(25.0), .Left, if on { WHITE } else { DIM.alpha(0.8) }, m.aircraft[i].name)
+        c.text(x, y + r.h * 0.5, c.px(24.0), .Left, if on { WHITE } else { DIM.alpha(0.8) }, m.aircraft[i].name)
         let kind = match m.aircraft[i].spec.engine {
             .Prop => "PROP"
             .Turboprop => "TURBOPROP"
             .Jet => "JET"
         }
         c.text(x + inner - c.px(32.0), y + r.h * 0.5, c.px(17.0), .Right, DIM.alpha(if on { 1.0 } else { 0.6 }), kind)
-        y += c.px(56.0)
+        y += c.px(47.0)
     }
-    y += c.px(14.0)
+    y += c.px(12.0)
     if m.selected < m.aircraft.len() {
         let a = m.aircraft[m.selected]
         y = paragraph(mut c, x, y + c.px(10.0), inner - c.px(16.0), c.px(19.0), WHITE.alpha(0.9), a.blurb)
@@ -74,13 +76,18 @@ pub fn menu(mut c: Canvas, m: MenuView) {
             c.rect(bx, y - c.px(3.0), bw, c.px(6.0), WHITE.alpha(0.12))
             c.rect(bx, y - c.px(3.0), bw * flight.clamp01(frac), c.px(6.0), ACCENT)
             c.text(x + inner - c.px(32.0), y, c.px(18.0), .Right, WHITE, value)
-            y += c.px(28.0)
+            y += c.px(26.0)
+        }
+        if !a.armament.is_empty() {
+            c.text(x, y, c.px(18.0), .Left, DIM, "Weapons")
+            c.text(x + inner - c.px(32.0), y, c.px(18.0), .Right, if a.armament == "Unarmed" { DIM } else { AMBER }, a.armament)
+            y += c.px(26.0)
         }
     }
-    y += c.px(16.0)
+    y += c.px(4.0)
     for i in 0..m.rows.len() {
         let on = m.cursor == i + 1
-        let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(42.0) }
+        let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(37.0) }
         if on {
             c.panel(r, c.px(7.0), ACCENT.alpha(0.2))
             c.outline(r, c.px(7.0), c.px(1.8), ACCENT)
@@ -92,14 +99,14 @@ pub fn menu(mut c: Canvas, m: MenuView) {
         c.text(right, mid, c.px(20.0), .Right, arrow, ">")
         c.text(right - c.px(130.0), mid, c.px(20.0), .Center, WHITE, m.rows[i].value)
         c.text(right - c.px(260.0), mid, c.px(20.0), .Center, arrow, "<")
-        y += c.px(46.0)
+        y += c.px(40.0)
     }
-    y += c.px(26.0)
-    let go = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(56.0) }
+    y += c.px(18.0)
+    let go = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(54.0) }
     c.panel(go, c.px(8.0), RED.alpha(0.85))
     c.text(go.x + go.w * 0.5, y + go.h * 0.5, c.px(24.0), .Center, WHITE, if m.gamepad { "PRESS A TO FLY" } else { "PRESS ENTER TO FLY" })
     let hint = if m.gamepad { "D-pad: choose and change" } else { "Arrows: choose and change    H: controls    Esc: quit" }
-    c.text(x, y + c.px(82.0), c.px(17.0), .Left, DIM, hint)
+    c.text(x, y + c.px(76.0), c.px(17.0), .Left, DIM, hint)
 }
 
 /// Wraps `text` at spaces; returns the y of the line after the last.
@@ -158,10 +165,32 @@ priv const GAMEPAD: [(str, str); 12] = [
 
 priv fn dim_screen(mut c: Canvas, a: f32) { c.rect(0.0, 0.0, c.width, c.height, Color { r: 0.0, g: 0.01, b: 0.03, a }) }
 
+/// What, keyboard and mouse, controller. The controller column holds during combat missions only;
+/// elsewhere `GAMEPAD` applies unchanged.
+priv const COMBAT: [(str, str, str); 10] = [
+    ("Fire gun", "Left mouse / X", "A"),
+    ("Launch missile", "Enter / Middle", "B"),
+    ("Choose weapon", "1 / 2 / 3", "D-pad right"),
+    ("Next target", "Tab", "D-pad left"),
+    ("Drop flares", "Z", "X"),
+    ("Look at target", "Hold Y", "Hold Y"),
+    ("Change camera", "C", "Click left stick"),
+    ("Landing gear", "G", "Click right stick"),
+    ("Wheel brakes", "Space", "A on the ground"),
+    ("AI pilot", "T", "-"),
+]
+
+priv const TIPS: [(str, str); 4] = [
+    ("Gun", "Put the cross on the ringed dot, fire at SHOOT"),
+    ("Heat", "Keep the target in the circle until LAUNCH"),
+    ("Radar", "Works from far away; keep the lock for it"),
+    ("MISSILE", "Drop flares and turn hard across its path"),
+]
+
 /// The controls reference.
 pub fn help(mut c: Canvas) {
     dim_screen(mut c, 0.55)
-    let w = c.px(1240.0)
+    let w = c.px(1780.0)
     let h = c.px(764.0)
     let x = (c.width - w) * 0.5
     let y = (c.height - h) * 0.5
@@ -172,9 +201,21 @@ pub fn help(mut c: Canvas) {
     let left = x + c.px(48.0)
     c.text(left, top, c.px(18.0), .Left, ACCENT, "Keyboard and mouse")
     for i in 0..KEYBOARD.len() { binding(mut c, left, top + c.px(36.0 + i.to_f32() * 32.0), 175.0, KEYBOARD[i]) }
-    let right = x + c.px(668.0)
-    c.text(right, top, c.px(18.0), .Left, ACCENT, "Controller")
-    for i in 0..GAMEPAD.len() { binding(mut c, right, top + c.px(36.0 + i.to_f32() * 32.0), 215.0, GAMEPAD[i]) }
+    let middle = x + c.px(590.0)
+    c.text(middle, top, c.px(18.0), .Left, ACCENT, "Controller")
+    for i in 0..GAMEPAD.len() { binding(mut c, middle, top + c.px(36.0 + i.to_f32() * 32.0), 215.0, GAMEPAD[i]) }
+    let right = x + c.px(1090.0)
+    c.text(right, top, c.px(18.0), .Left, RED, "Combat missions")
+    c.text(right + c.px(400.0), top, c.px(18.0), .Left, ACCENT, "Controller in combat")
+    for i in 0..COMBAT.len() {
+        let row = top + c.px(36.0 + i.to_f32() * 32.0)
+        c.text(right, row, c.px(20.0), .Left, WHITE, COMBAT[i].0)
+        c.text(right + c.px(200.0), row, c.px(20.0), .Left, DIM, COMBAT[i].1)
+        c.text(right + c.px(400.0), row, c.px(20.0), .Left, DIM, COMBAT[i].2)
+    }
+    let low = top + c.px(404.0)
+    c.text(right, low, c.px(18.0), .Left, ACCENT, "In a fight")
+    for i in 0..TIPS.len() { binding(mut c, right, low + c.px(36.0 + i.to_f32() * 32.0), 110.0, TIPS[i]) }
 }
 
 priv fn binding(mut c: Canvas, x: f32, y: f32, gap: f32, b: (str, str)) {
@@ -209,4 +250,60 @@ pub fn crashed(mut c: Canvas, crash: flight.Crash) {
     }
     dim_screen(mut c, 0.4)
     notice_box(mut c, "Crashed", RED, detail, "R: start again    Esc: menu")
+}
+
+/// Shown instead of `crashed` when an enemy ended the flight. `by` names the enemy, or is empty.
+pub fn shot_down(mut c: Canvas, by: str) {
+    dim_screen(mut c, 0.4)
+    let detail = if by.is_empty() { "Enemy fire destroyed your aircraft." } else { "$by got you." }
+    notice_box(mut c, "You were shot down", RED, detail, "R: start again    Esc: menu")
+}
+
+pub struct ResultsView {
+    pub victory: bool = false
+    pub kills: u32 = 0
+    /// Waves cleared.
+    pub waves: u32 = 0
+    /// Share of rounds that hit, 0..1. Negative when none were fired.
+    pub accuracy: f32 = -1.0
+    /// Seconds.
+    pub time: f32 = 0.0
+    pub score: u32 = 0
+    /// Such as "New best" or "Best 2400". Empty hides it.
+    pub best: str = ""
+    /// One line of advice. Empty hides it.
+    pub hint: str = ""
+}
+
+priv fn clock_text(seconds: f32) -> str {
+    let s = std.f32.round(std.f32.max(seconds, 0.0)).to_u64()
+    let rest = s % 60
+    if rest < 10 { "${s / 60}:0$rest" } else { "${s / 60}:$rest" }
+}
+
+/// How the mission went.
+pub fn results(mut c: Canvas, v: ResultsView) {
+    dim_screen(mut c, 0.45)
+    let w = c.px(760.0)
+    let h = c.px(420.0)
+    let x = (c.width - w) * 0.5
+    let y = (c.height - h) * 0.5
+    let tone = if v.victory { GOOD } else { RED }
+    c.panel(Rect { x, y, w, h }, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.94 })
+    let left = x + c.px(48.0)
+    let right = x + w - c.px(48.0)
+    c.text(left, y + c.px(62.0), c.px(42.0), .Left, tone, if v.victory { "Mission complete" } else { "Mission over" })
+    c.rect(left, y + c.px(96.0), c.px(56.0), c.px(4.0), tone)
+    c.text(right, y + c.px(56.0), c.px(38.0), .Right, WHITE, "${v.score}")
+    c.text(right, y + c.px(90.0), c.px(18.0), .Right, AMBER, v.best)
+    let hits = if v.accuracy < 0.0 { "-" } else { "${whole(flight.clamp01(v.accuracy) * 100.0)}%" }
+    let cells: [(str, str); 4] = [("Kills", "${v.kills}"), ("Waves cleared", "${v.waves}"), ("Gun accuracy", hits), ("Time", clock_text(v.time))]
+    let at = left
+    for (name, value) in cells {
+        c.text(at, y + c.px(174.0), c.px(44.0), .Left, WHITE, value)
+        c.text(at, y + c.px(218.0), c.px(18.0), .Left, DIM, name)
+        at += c.px(172.0)
+    }
+    if !v.hint.is_empty() { paragraph(mut c, left, y + c.px(286.0), w - c.px(96.0), c.px(20.0), WHITE, v.hint) }
+    c.text(left, y + h - c.px(44.0), c.px(18.0), .Left, DIM, "R: fly again    Esc: menu")
 }

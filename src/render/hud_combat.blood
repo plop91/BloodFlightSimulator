@@ -1,0 +1,578 @@
+/// Combat displays drawn on top of `hud`: aiming, target tracking, warnings, weapons and radar.
+namespace flight.render
+
+priv const FOE: Color = Color { r: 1.0, g: 0.45, b: 0.38, a: 1.0 }
+priv const FRIEND: Color = Color { r: 0.4, g: 0.7, b: 1.0, a: 1.0 }
+priv const INK: Color = Color { r: 0.03, g: 0.05, b: 0.08, a: 0.72 }
+
+/// Another aircraft in the fight, as the displays show it.
+pub struct Contact {
+    /// `Fighter.id`.
+    pub id: u32 = 0
+    pub team: flight.combat.Team = .Red
+    pub name: str = ""
+    pub pos: math.Vec3 = math.Vec3 {}
+    /// Compass heading, radians.
+    pub heading: f32 = 0.0
+    /// Metres from the player, and how fast that shrinks in m/s.
+    pub distance: f32 = 0.0
+    pub closure: f32 = 0.0
+    pub health: f32 = 1.0
+    pub is_target: bool = false
+    pub status: flight.combat.Status = .Flying
+}
+
+@derive(Copy, Eq)
+pub enum FeedTone { Neutral, Good, Bad }
+
+/// One message in the kill feed. It fades out as `age` nears six seconds.
+pub struct FeedLine {
+    pub text: str
+    pub tone: FeedTone = .Neutral
+    pub age: f32 = 0.0
+}
+
+pub struct CombatView {
+    pub player: flight.combat.Fighter = flight.combat.Fighter {}
+    pub contacts: Vec<Contact> = []
+    /// The camera's matrix, as for `gate_marker`, and its focal length in pixels, as in `HudView`.
+    pub view_proj: math.Mat4 = math.Mat4.IDENTITY
+    pub focal: f32 = 900.0
+    /// Where to aim so that rounds meet the target.
+    pub lead: Option<math.Vec3> = .None
+    /// A point straight out along the gun, best at the target's distance. None hides the gun cross.
+    pub boresight: Option<math.Vec3> = .None
+    pub weapon: flight.combat.Weapon = .Gun
+    /// Effective gun range in metres.
+    pub gun_range: f32 = 900.0
+    /// Half-angle in which the missile seeker picks up targets, radians. The circle is drawn no
+    /// larger than fits between the tapes.
+    pub seeker: f32 = 0.47
+    /// Positions of the missiles guiding on the player.
+    pub incoming: Vec<math.Vec3> = []
+    /// Oldest first.
+    pub feed: Vec<FeedLine> = []
+    /// Such as "Wave 2, 3 left".
+    pub mission: str = ""
+    pub score: u32 = 0
+    pub skill: flight.combat.Skill = .Veteran
+    /// 1 when the player's rounds or missile have just hit, fading to 0.
+    pub hit: f32 = 0.0
+    /// Draws the radar scope where the minimap would be.
+    pub scope: bool = true
+    /// Scope radius in metres; 0 picks 5, 10 or 20 km to suit the target.
+    pub scope_range: f32 = 0.0
+    /// Shown on the scope, so that there is a way home.
+    pub airports: Vec<flight.Airport> = []
+}
+
+/// Draws every combat display. Call it after `hud`. While `scope` is set, leave out `minimap` and
+/// its picture.
+pub fn combat_hud(mut c: Canvas, v: CombatView) {
+    let alive = v.player.status is .Flying
+    for k in v.contacts {
+        if !k.is_target { bystander(mut c, v, k) }
+    }
+    if alive {
+        for k in v.contacts {
+            if k.is_target { target_box(mut c, v, k) }
+        }
+        sights(mut c, v)
+        cue_text(mut c, v)
+        threat_ring(mut c, v)
+    }
+    threat_text(mut c, v)
+    damage_panel(mut c, v.player)
+    weapons_panel(mut c, v)
+    if v.scope { radar_scope(mut c, v) }
+    mission_text(mut c, v)
+}
+
+/// A world point on the screen, or the direction towards it when it is out of view.
+@derive(Copy)
+priv struct Spot { x: f32, y: f32, seen: bool, ux: f32, uy: f32, depth: f32 }
+
+priv fn spot(c: Canvas, view_proj: math.Mat4, p: math.Vec3) -> Spot {
+    let q = view_proj.mul_vec4(p.extend(1.0))
+    let w = if q.w.abs() < 0.01 { 0.01 } else { q.w }
+    let nx = q.x / w
+    let ny = q.y / w
+    let dx = q.x * c.width
+    let dy = -q.y * c.height
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    // Dead astern has no direction; send the pilot down and round.
+    let (ux, uy) = if len < 0.0001 { (0.0f32, 1.0f32) } else { (dx / len, dy / len) }
+    Spot {
+        x: c.width * 0.5 * (1.0 + nx), y: c.height * 0.5 * (1.0 - ny)
+        seen: q.w > 0.01 && nx.abs() < 0.96 && ny.abs() < 0.94, ux, uy, depth: w
+    }
+}
+
+priv fn team_color(t: flight.combat.Team) -> Color {
+    match t {
+        .Blue => FRIEND
+        .Red => FOE
+    }
+}
+
+/// Feet up close, nautical miles beyond one.
+priv fn range_text(m: f32) -> str {
+    if m < 1852.0 { "${whole(std.f32.round(std.f32.max(m, 0.0) * FEET / 50.0) * 50.0)} FT" } else { "${tenths(m / 1852.0)} NM" }
+}
+
+priv fn closure_text(speed: f32) -> str {
+    let kn = whole(std.f32.round(speed * KNOTS / 10.0) * 10.0)
+    if speed * KNOTS >= 5.0 { "+$kn KT" } else { "$kn KT" }
+}
+
+/// True for the lit part of a flash, `rate` times a second.
+priv fn flash(time: f32, rate: f32) -> bool { std.f32.fract(time * rate) < 0.65 }
+
+priv fn health_color(h: f32) -> Color { if h > 0.6 { GOOD } else if h > 0.3 { AMBER } else { RED } }
+
+/// A line with a dark edge, so that it reads against bright sky.
+priv fn stroke(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, col: Color) {
+    c.line(x0, y0, x1, y1, thick + c.px(2.4), INK.alpha(0.45 * col.a))
+    c.line(x0, y0, x1, y1, thick, col)
+}
+
+priv fn ring(mut c: Canvas, x: f32, y: f32, r: f32, from: f32, to: f32, thick: f32, col: Color) {
+    c.arc(x, y, r, from, to, thick + c.px(2.4), INK.alpha(0.45 * col.a))
+    c.arc(x, y, r, from, to, thick, col)
+}
+
+priv fn diamond(mut c: Canvas, x: f32, y: f32, r: f32, thick: f32, col: Color) {
+    stroke(mut c, x, y - r, x + r, y, thick, col)
+    stroke(mut c, x + r, y, x, y + r, thick, col)
+    stroke(mut c, x, y + r, x - r, y, thick, col)
+    stroke(mut c, x - r, y, x, y - r, thick, col)
+}
+
+/// A solid arrow head at (x, y) pointing along (ux, uy).
+priv fn arrow_head(mut c: Canvas, x: f32, y: f32, ux: f32, uy: f32, k: f32, col: Color) {
+    let e = k + c.px(3.0)
+    c.triangle(x + ux * e, y + uy * e, x - ux * e * 0.5 - uy * e * 0.75, y - uy * e * 0.5 + ux * e * 0.75, x - ux * e * 0.5 + uy * e * 0.75, y - uy * e * 0.5 - ux * e * 0.75, INK)
+    c.triangle(x + ux * k, y + uy * k, x - ux * k * 0.5 - uy * k * 0.7, y - uy * k * 0.5 + ux * k * 0.7, x - ux * k * 0.5 + uy * k * 0.7, y - uy * k * 0.5 - ux * k * 0.7, col)
+}
+
+/// Half the size of the box around an aircraft, in pixels.
+priv fn box_half(c: Canvas, v: CombatView, s: Spot) -> f32 {
+    std.f32.clamp(9.0 * v.focal / std.f32.max(s.depth, 1.0), c.px(20.0), c.px(90.0))
+}
+
+/// Size of the lock diamond around a box of half-size `half`.
+priv fn lock_radius(half: f32, c: Canvas) -> f32 { half * 1.45 + c.px(6.0) }
+
+/// A small marker over an aircraft that is not the target.
+priv fn bystander(mut c: Canvas, v: CombatView, k: Contact) {
+    if !(k.status is .Flying) || k.distance > 20000.0 { return }
+    let s = spot(c, v.view_proj, k.pos)
+    if !s.seen { return }
+    let col = team_color(k.team)
+    let y = s.y - box_half(c, v, s) - c.px(4.0)
+    if k.team == v.player.team {
+        c.circle(s.x, y, c.px(5.0), c.px(4.4), INK)
+        c.circle(s.x, y, c.px(5.0), c.px(2.0), col)
+    } else {
+        arrow_head(mut c, s.x, y, 0.0, 1.0, c.px(8.0), col)
+        c.label(s.x, y - c.px(18.0), c.px(15.0), .Center, col, range_text(k.distance))
+    }
+}
+
+/// Corner brackets, name, range, closure and health around the target, or an arrow towards it.
+priv fn target_box(mut c: Canvas, v: CombatView, k: Contact) {
+    let s = spot(c, v.view_proj, k.pos)
+    let col = if k.status is .Flying { team_color(k.team) } else { DIM }
+    if !s.seen {
+        let x = c.width * 0.5 + s.ux * c.px(285.0)
+        let y = c.height * 0.5 + s.uy * c.px(285.0)
+        arrow_head(mut c, x, y, s.ux, s.uy, c.px(18.0), col)
+        c.label(x - s.ux * c.px(56.0), y - s.uy * c.px(32.0), c.px(18.0), .Center, col, range_text(k.distance))
+        return
+    }
+    let h = box_half(c, v, s)
+    let arm = h * 0.45
+    for sx in SIDES {
+        for sy in SIDES {
+            let x = s.x + sx * h
+            let y = s.y + sy * h
+            stroke(mut c, x, y, x - sx * arm, y, c.px(2.4), col)
+            stroke(mut c, x, y, x, y - sy * arm, c.px(2.4), col)
+        }
+    }
+    // Clear of the lock diamond.
+    let clear = lock_radius(h, c)
+    c.label(s.x, s.y - clear - c.px(13.0), c.px(18.0), .Center, WHITE, k.name)
+    if !(k.status is .Flying) {
+        c.label(s.x, s.y + clear + c.px(14.0), c.px(18.0), .Center, GOOD, "DESTROYED")
+        return
+    }
+    let bar = c.px(76.0)
+    let top = s.y + clear + c.px(6.0)
+    c.rect(s.x - bar * 0.5 - c.px(1.5), top - c.px(1.5), bar + c.px(3.0), c.px(8.0), INK)
+    c.rect(s.x - bar * 0.5, top, bar * flight.clamp01(k.health), c.px(5.0), health_color(k.health))
+    c.label(s.x, top + c.px(20.0), c.px(18.0), .Center, WHITE, range_text(k.distance))
+    c.label(s.x, top + c.px(41.0), c.px(16.0), .Center, WHITE, closure_text(k.closure))
+}
+
+@derive(Copy)
+priv struct Quarry { pos: math.Vec3, distance: f32 }
+
+priv fn current_target(v: CombatView) -> Option<Quarry> {
+    for k in v.contacts {
+        if k.is_target && k.status is .Flying { return .Some(Quarry { pos: k.pos, distance: k.distance }) }
+    }
+    .None
+}
+
+priv fn stock(f: flight.combat.Fighter, w: flight.combat.Weapon) -> u32 {
+    match w {
+        .Gun => f.rounds
+        .Heat => f.heat
+        .Radar => f.radar
+    }
+}
+
+/// Whether the gun points at the lead point closely enough to hit.
+priv fn on_aim(v: CombatView, distance: f32) -> bool {
+    let lead = v.lead ?? return false
+    let gun = v.boresight ?? return false
+    let here = v.player.state.pos
+    let a = lead.sub(here).normalize_or_zero()
+    let b = gun.sub(here).normalize_or_zero()
+    // Half a wingspan at this distance, plus the spread of the burst.
+    a.sub(b).length() < 5.0 / std.f32.max(distance, 50.0) + 0.006
+}
+
+/// What the pilot should do with the selected weapon now. Empty when there is nothing to say.
+pub fn weapon_cue(v: CombatView) -> str {
+    let f = v.player
+    let armed = f.loadout.rounds + f.loadout.heat + f.loadout.radar > 0
+    if !armed { return "" }
+    if stock(f, v.weapon) == 0 { return if v.weapon == .Gun { "GUN EMPTY" } else { "NO MISSILES" } }
+    let t = current_target(v) ?? return ""
+    if v.weapon == .Gun {
+        if t.distance > v.gun_range { return "" }
+        return if on_aim(v, t.distance) { "SHOOT" } else { "IN RANGE" }
+    }
+    if f.lock.locked { return if f.lock.in_range { "LAUNCH" } else { "OUT OF RANGE" } }
+    if f.lock.progress > 0.02 { "LOCKING" } else { "" }
+}
+
+priv fn cue_text(mut c: Canvas, v: CombatView) {
+    let text = weapon_cue(v)
+    if text.is_empty() { return }
+    let x = c.width * 0.5
+    let y = c.height * 0.5 + c.px(130.0)
+    if text == "SHOOT" || text == "LAUNCH" {
+        let w = c.text_width(text, c.px(30.0)) + c.px(36.0)
+        let r = Rect { x: x - w * 0.5, y: y - c.px(19.0), w, h: c.px(38.0) }
+        c.panel(r, c.px(6.0), if flash(v.player.state.time, 5.0) { GOOD } else { GOOD.alpha(0.7) })
+        c.text(x, y, c.px(30.0), .Center, Color { r: 0.0, g: 0.08, b: 0.03, a: 1.0 }, text)
+    } else {
+        let w = c.text_width(text, c.px(21.0)) + c.px(24.0)
+        c.panel(Rect { x: x - w * 0.5, y: y - c.px(15.0), w, h: c.px(30.0) }, c.px(6.0), GLASS_PANEL)
+        c.text(x, y, c.px(21.0), .Center, if text == "IN RANGE" { GOOD } else { AMBER }, text)
+    }
+}
+
+/// Gun cross, lead pipper, seeker circle and lock marks.
+priv fn sights(mut c: Canvas, v: CombatView) {
+    let f = v.player
+    let target = current_target(v)
+    if v.boresight is .Some(p) {
+        let s = spot(c, v.view_proj, p)
+        if s.seen {
+            if f.loadout.rounds > 0 {
+                let col = if v.weapon == .Gun { WHITE } else { WHITE.alpha(0.55) }
+                for side in SIDES {
+                    stroke(mut c, s.x + side * c.px(6.0), s.y, s.x + side * c.px(18.0), s.y, c.px(2.4), col)
+                    stroke(mut c, s.x, s.y + side * c.px(6.0), s.x, s.y + side * c.px(18.0), c.px(2.4), col)
+                }
+            }
+            if v.weapon != .Gun && stock(f, v.weapon) > 0 {
+                let r = std.f32.clamp(v.focal * std.f32.tan(std.f32.clamp(v.seeker, 0.02, 1.2)), c.px(60.0), c.px(300.0))
+                let col = if f.lock.locked { GOOD } else { WHITE.alpha(0.8) }
+                if v.weapon == .Heat {
+                    ring(mut c, s.x, s.y, r, 0.0, 2.0 * std.f32.PI, c.px(1.8), col)
+                } else {
+                    // Radar: broken into four arcs, to tell the two apart.
+                    for i in 0..4u64 {
+                        let mid = (i.to_f32() + 0.5) * std.f32.PI * 0.5
+                        ring(mut c, s.x, s.y, r, mid - 0.45, mid + 0.45, c.px(1.8), col)
+                    }
+                }
+            }
+            if v.hit > 0.0 {
+                let col = WHITE.alpha(flight.clamp01(v.hit))
+                for sx in SIDES {
+                    for sy in SIDES {
+                        stroke(mut c, s.x + sx * c.px(12.0), s.y + sy * c.px(12.0), s.x + sx * c.px(27.0), s.y + sy * c.px(27.0), c.px(3.6), col)
+                    }
+                }
+            }
+        }
+    }
+    let t = target ?? return
+    if v.weapon == .Gun {
+        let lead = v.lead ?? return
+        if f.rounds == 0 || t.distance > v.gun_range * 2.5 { return }
+        let s = spot(c, v.view_proj, lead)
+        if !s.seen { return }
+        let near = t.distance <= v.gun_range
+        let col = if !near { DIM } else if on_aim(v, t.distance) { GOOD } else { AMBER }
+        let r = c.px(24.0)
+        // The thick arc unwinds from full circle at twice gun range to nothing at zero.
+        ring(mut c, s.x, s.y, r, 0.0, 2.0 * std.f32.PI, c.px(1.4), col.alpha(0.55))
+        ring(mut c, s.x, s.y, r, 0.0, 2.0 * std.f32.PI * flight.clamp01(t.distance / (v.gun_range * 2.0)), c.px(4.0), col)
+        c.disc(s.x, s.y, c.px(4.6), INK)
+        c.disc(s.x, s.y, c.px(3.2), col)
+        let on = spot(c, v.view_proj, t.pos)
+        if on.seen {
+            let dx = s.x - on.x
+            let dy = s.y - on.y
+            let len = std.f32.sqrt(dx * dx + dy * dy)
+            let skip = box_half(c, v, on) * 1.2
+            if len > skip + r { c.line(on.x + dx / len * skip, on.y + dy / len * skip, s.x - dx / len * r, s.y - dy / len * r, c.px(1.6), col.alpha(0.7)) }
+        }
+        return
+    }
+    if stock(f, v.weapon) == 0 || f.lock.progress <= 0.0 { return }
+    let s = spot(c, v.view_proj, t.pos)
+    if !s.seen { return }
+    let r = lock_radius(box_half(c, v, s), c)
+    let col = if f.lock.locked { GOOD } else { AMBER }
+    if v.weapon == .Radar && !f.lock.locked {
+        ring(mut c, s.x, s.y, r, 0.0, 2.0 * std.f32.PI, c.px(1.4), col.alpha(0.4))
+        ring(mut c, s.x, s.y, r, 0.0, 2.0 * std.f32.PI * flight.clamp01(f.lock.progress), c.px(4.0), col)
+    } else if f.lock.locked || flash(f.state.time, 4.0) {
+        diamond(mut c, s.x, s.y, r, c.px(2.6), col)
+    }
+}
+
+/// Compass bearing of `p` from the player, relative to the nose. 0 is ahead, +pi/2 to the right.
+priv fn relative_bearing(f: flight.combat.Fighter, p: math.Vec3) -> f32 {
+    let d = p.sub(f.state.pos)
+    std.f32.atan2(d.x, -d.z) - f.data.heading
+}
+
+/// Arrows on a ring, seen from above: a missile from behind shows at the bottom.
+priv fn threat_ring(mut c: Canvas, v: CombatView) {
+    if v.incoming.is_empty() { return }
+    let cx = c.width * 0.5
+    let cy = c.height * 0.5
+    let r = c.px(240.0)
+    c.circle(cx, cy, r, c.px(1.6), RED.alpha(0.4))
+    let nearest: f32 = 1.0e9
+    let toward: f32 = 0.0
+    for p in v.incoming {
+        let a = relative_bearing(v.player, p)
+        let d = p.distance(v.player.state.pos)
+        if d < nearest {
+            nearest = d
+            toward = a
+        }
+        ring(mut c, cx, cy, r, a - 0.16, a + 0.16, c.px(5.0), RED)
+        let at = dial(cx, cy, r + c.px(10.0), a)
+        // The missile flies inwards.
+        arrow_head(mut c, at.0, at.1, -std.f32.sin(a), std.f32.cos(a), c.px(17.0), RED)
+    }
+    let at = dial(cx, cy, r - c.px(36.0), toward)
+    c.label(at.0, at.1, c.px(18.0), .Center, WHITE, range_text(nearest))
+}
+
+/// MISSILE while one is guiding on the player, otherwise LOCKED while a radar is.
+priv fn threat_text(mut c: Canvas, v: CombatView) {
+    let f = v.player
+    if !(f.status is .Flying) { return }
+    let missile = f.threats > 0 || !v.incoming.is_empty()
+    if !missile && !f.painted { return }
+    let text = if missile { "MISSILE" } else { "LOCKED" }
+    let col = if missile { RED } else { AMBER }
+    let size = c.px(if missile { 34.0 } else { 25.0 })
+    let w = c.text_width(text, size) + c.px(48.0)
+    let h = size + c.px(16.0)
+    let r = Rect { x: (c.width - w) * 0.5, y: c.px(190.0) - h * 0.5, w, h }
+    if missile && flash(f.state.time, 4.0) {
+        c.panel(r, c.px(7.0), RED)
+        c.text(c.width * 0.5, c.px(190.0), size, .Center, WHITE, text)
+    } else {
+        c.panel(r, c.px(7.0), INK)
+        c.outline(r, c.px(7.0), c.px(2.2), col)
+        c.text(c.width * 0.5, c.px(190.0), size, .Center, col, text)
+    }
+}
+
+/// Hull, engine and controls, right of the mouse stick box.
+priv fn damage_panel(mut c: Canvas, f: flight.combat.Fighter) {
+    let w = c.px(230.0)
+    let h = c.px(112.0)
+    let x = c.px(464.0)
+    let y = c.height - h - c.px(36.0)
+    c.panel(Rect { x, y, w, h }, c.px(10.0), GLASS_PANEL)
+    let rows: [(str, f32); 3] = [("HULL", f.health), ("ENGINE", f.engine_health), ("CTRL", f.control_health)]
+    let row = y + c.px(24.0)
+    for (name, value) in rows {
+        let have = flight.clamp01(value)
+        let hurt = have < 0.995
+        c.text(x + c.px(16.0), row, c.px(18.0), .Left, if have <= 0.3 { RED } else if hurt { WHITE } else { DIM }, name)
+        let bx = x + c.px(94.0)
+        let bw = w - c.px(110.0)
+        c.rect(bx, row - c.px(5.0), bw, c.px(10.0), WHITE.alpha(0.15))
+        c.rect(bx, row - c.px(5.0), bw * have, c.px(10.0), health_color(have))
+        row += c.px(32.0)
+    }
+}
+
+/// Weapons and what is left of each, with the selected one lit.
+priv fn weapons_panel(mut c: Canvas, v: CombatView) {
+    let f = v.player
+    let l = f.loadout
+    if l.rounds + l.heat + l.radar + l.flares == 0 { return }
+    let w = c.px(230.0)
+    let h = c.px(176.0)
+    let x = c.width - c.px(536.0)
+    let y = c.height - h - c.px(36.0)
+    c.panel(Rect { x, y, w, h }, c.px(10.0), GLASS_PANEL)
+    let rows: [(str, str, u32, u32, flight.combat.Weapon); 3] = [
+        ("1", "GUN", f.rounds, l.rounds, .Gun),
+        ("2", "HEAT", f.heat, l.heat, .Heat),
+        ("3", "RADAR", f.radar, l.radar, .Radar),
+    ]
+    let row = y + c.px(28.0)
+    for (key, name, have, full, weapon) in rows {
+        let on = weapon == v.weapon && full > 0
+        if on {
+            let r = Rect { x: x + c.px(8.0), y: row - c.px(17.0), w: w - c.px(16.0), h: c.px(34.0) }
+            c.panel(r, c.px(6.0), ACCENT.alpha(0.28))
+            c.outline(r, c.px(6.0), c.px(1.8), ACCENT)
+        }
+        let col = if full == 0 { DIM.alpha(0.45) } else if on { WHITE } else { DIM }
+        c.text(x + c.px(20.0), row, c.px(16.0), .Left, col.alpha(col.a * 0.7), key)
+        c.text(x + c.px(44.0), row, c.px(21.0), .Left, col, name)
+        c.text(x + w - c.px(20.0), row, c.px(23.0), .Right, count_color(have, full, col), if full == 0 { "-" } else { "$have" })
+        row += c.px(38.0)
+    }
+    c.rect(x + c.px(16.0), row - c.px(16.0), w - c.px(32.0), c.px(1.5), WHITE.alpha(0.18))
+    row += c.px(6.0)
+    c.text(x + c.px(44.0), row, c.px(19.0), .Left, DIM, "FLARES")
+    c.text(x + w - c.px(20.0), row, c.px(21.0), .Right, count_color(f.flares, l.flares, WHITE), "${f.flares}")
+}
+
+priv fn count_color(have: u32, full: u32, usual: Color) -> Color {
+    if full == 0 { usual } else if have == 0 { RED } else if have * 5 <= full { AMBER } else { usual }
+}
+
+/// Scope radius in metres: the smallest scale that shows the target, or else the nearest enemy.
+pub fn scope_scale(v: CombatView) -> f32 {
+    if v.scope_range > 0.0 { return v.scope_range }
+    let want: f32 = 1.0e9
+    for k in v.contacts {
+        if k.is_target && k.status is .Flying { want = k.distance }
+    }
+    if want > 1.0e8 {
+        for k in v.contacts {
+            if k.team != v.player.team && k.status is .Flying { want = std.f32.min(want, k.distance) }
+        }
+    }
+    if want > 1.0e8 || want < 4700.0 { 5000.0 } else if want < 9400.0 { 10000.0 } else { 20000.0 }
+}
+
+/// Contacts from above with the nose up, in the minimap's place.
+priv fn radar_scope(mut c: Canvas, v: CombatView) {
+    let f = v.player
+    let box = minimap_rect(c)
+    let cx = box.x + box.w * 0.5
+    let cy = box.y + box.h * 0.5
+    let r = c.px(108.0)
+    let scale = scope_scale(v)
+    c.panel(box, c.px(10.0), Color { r: 0.02, g: 0.05, b: 0.06, a: 0.72 })
+    let line = Color { r: 0.35, g: 0.75, b: 0.6, a: 0.5 }
+    c.circle(cx, cy, r, c.px(1.8), line)
+    c.circle(cx, cy, r * 0.5, c.px(1.2), line.alpha(0.3))
+    for side in SIDES {
+        let edge = dial(cx, cy, r, side * 0.52)
+        c.line(cx, cy, edge.0, edge.1, c.px(1.2), line.alpha(0.3))
+    }
+    let north = dial(cx, cy, r, -f.data.heading)
+    c.disc(north.0, north.1, c.px(9.0), Color { r: 0.02, g: 0.05, b: 0.06, a: 1.0 })
+    c.text(north.0, north.1, c.px(15.0), .Center, WHITE, "N")
+    for a in v.airports {
+        let d = a.pos.sub(f.state.pos)
+        let far = std.f32.sqrt(d.x * d.x + d.z * d.z)
+        if far < scale * 0.95 {
+            let at = dial(cx, cy, r * far / scale, relative_bearing(f, a.pos))
+            let lie = dial(0.0, 0.0, c.px(8.0), a.heading - f.data.heading)
+            c.line(at.0 - lie.0, at.1 - lie.1, at.0 + lie.0, at.1 + lie.1, c.px(3.0), WHITE.alpha(0.55))
+        }
+    }
+    for k in v.contacts {
+        if k.status is .Flying {
+            let d = k.pos.sub(f.state.pos)
+            let far = std.f32.sqrt(d.x * d.x + d.z * d.z)
+            let out = far > scale
+            let at = dial(cx, cy, r * std.f32.min(far / scale, 1.0), relative_bearing(f, k.pos))
+            let col = team_color(k.team)
+            let turn = k.heading - f.data.heading
+            arrow_head(mut c, at.0, at.1, std.f32.sin(turn), -std.f32.cos(turn), c.px(if out { 5.0 } else { 8.0 }), if out { col.alpha(0.6) } else { col })
+            if k.is_target { c.circle(at.0, at.1, c.px(13.0), c.px(2.0), WHITE) }
+            // A tick above or below: the contact is well above or below the player.
+            if !out && d.y.abs() > 300.0 {
+                let up = if d.y > 0.0 { -1.0f32 } else { 1.0 }
+                c.line(at.0 - c.px(6.0), at.1 + up * c.px(18.0), at.0 + c.px(6.0), at.1 + up * c.px(18.0), c.px(2.4), col)
+            }
+        }
+    }
+    if flash(f.state.time, 4.0) {
+        for p in v.incoming {
+            let d = p.sub(f.state.pos)
+            let far = std.f32.sqrt(d.x * d.x + d.z * d.z)
+            let at = dial(cx, cy, r * std.f32.min(far / scale, 1.0), relative_bearing(f, p))
+            c.disc(at.0, at.1, c.px(5.0), AMBER)
+        }
+    }
+    arrow_head(mut c, cx, cy, 0.0, -1.0, c.px(9.0), ACCENT)
+    c.text(box.x + box.w - c.px(10.0), box.y + box.h - c.px(13.0), c.px(15.0), .Right, WHITE, "${whole(scale / 1000.0)} KM")
+}
+
+/// Contact dots for `minimap`, whose clip rectangle is still set.
+priv fn map_contacts(mut c: Canvas, r: Rect, size: f32, contacts: Vec<Contact>) {
+    for k in contacts {
+        if k.status is .Flying {
+            let p = map_point(r, size, k.pos)
+            arrow_head(mut c, p.0, p.1, std.f32.sin(k.heading), -std.f32.cos(k.heading), c.px(7.0), team_color(k.team))
+            if k.is_target { c.circle(p.0, p.1, c.px(12.0), c.px(2.0), WHITE) }
+        }
+    }
+}
+
+priv fn skill_text(s: flight.combat.Skill) -> str {
+    match s {
+        .Rookie => "ROOKIE"
+        .Veteran => "VETERAN"
+        .Ace => "ACE"
+    }
+}
+
+/// Mission, score and the latest messages, top right.
+priv fn mission_text(mut c: Canvas, v: CombatView) {
+    let x = c.width - c.px(36.0)
+    c.label(x, c.px(42.0), c.px(26.0), .Right, WHITE, v.mission)
+    c.label(x, c.px(72.0), c.px(19.0), .Right, ACCENT, "SCORE ${v.score}   KILLS ${v.player.kills}   ${skill_text(v.skill)}")
+    // The newest line on top, five at most.
+    let n = v.feed.len()
+    let y = c.px(112.0)
+    for i in 0..std.num.min<u64>(n, 5) {
+        let age = v.feed[n - 1 - i].age
+        let fade = flight.clamp01(6.0 - age)
+        if fade > 0.0 {
+            let col = match v.feed[n - 1 - i].tone {
+                .Neutral => WHITE
+                .Good => GOOD
+                .Bad => FOE
+            }
+            c.label(x, y, c.px(18.0), .Right, col.alpha(fade), v.feed[n - 1 - i].text)
+            y += c.px(26.0)
+        }
+    }
+}

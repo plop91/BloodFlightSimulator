@@ -1,10 +1,10 @@
 /// Streams the synthesiser to the default sound device without ever waiting for it.
 namespace flight.platform
 
-/// Six blocks of 23 ms: enough to ride out a slow frame, short enough to feel immediate.
+/// Six blocks of 12 ms: enough to ride out a slow frame, short enough for a trigger to feel tight.
 priv const BLOCKS: u64 = 6
-priv const FRAMES: u64 = 1024
-priv const BLOCK_BYTES: u64 = 4096
+priv const FRAMES: u64 = 512
+priv const BLOCK_BYTES: u64 = 2048
 priv const HEADER_BYTES: u64 = 48
 
 pub struct Audio {
