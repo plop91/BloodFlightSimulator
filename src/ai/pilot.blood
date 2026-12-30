@@ -1,0 +1,103 @@
+/// The seam between the simulator and whoever flies it. Provide another layer to swap the pilot.
+namespace flight.ai
+
+pub service Pilot {
+    /// Called at `CONTROL_HZ`; the answer is held until the next call.
+    fn act(obs: Observation) -> Action
+}
+
+/// Touches nothing: idle engine, neutral stick, gear down. For tests and as a baseline.
+pub layer Pilot.NoOp: Pilot {
+    fn act(obs: Observation) -> Action { Action {} }
+}
+
+/// The scripted pilot in `autopilot`.
+pub layer Pilot.Autopilot: Pilot {
+    fn act(obs: Observation) -> Action { autopilot(obs) }
+}
+
+priv const G: f32 = 9.81
+
+/// Terrain clearance the autopilot insists on, metres.
+priv const SAFE_CLEARANCE: f32 = 110.0
+
+/// Bank angle that brings the ground track onto the goal.
+///
+/// A gate inside the turning circle can never be reached by turning towards it, so fly straight until
+/// it leaves the circle and only then turn.
+priv fn bank_target(o: Observation, limit: f32) -> f32 {
+    let off = flight.wrap_angle(o.goal_bearing - o.drift)
+    let radius = 1.1 * o.airspeed * o.airspeed / (G * std.f32.tan(limit))
+    let across = o.goal_distance * std.f32.sin(off.abs())
+    let along = o.goal_distance * std.f32.cos(off)
+    if off.abs() > 0.3 && std.f32.hypot(across - radius, along) < 0.97 * radius { return 0.0 }
+    // The bank whose arc passes through the gate, with some in hand, or simple steering if that is more.
+    let arc = std.f32.atan(2.3 * o.airspeed * o.airspeed * std.f32.sin(off.abs()) / (G * std.f32.max(o.goal_distance, 100.0)))
+    std.f32.min(std.f32.max(1.6 * off.abs(), arc), limit) * off.signum()
+}
+
+/// Steepest climb needed to clear the terrain ahead, as a flight-path angle; very negative when clear.
+priv fn terrain_climb(o: Observation) -> f32 {
+    let reach = std.f32.max(o.airspeed, o.v_rotate)
+    let worst: f32 = -1.5
+    for i in 0..4u64 {
+        worst = std.f32.max(worst, (SAFE_CLEARANCE - o.clearance[i]) / (reach * LOOKAHEAD[i]))
+    }
+    worst
+}
+
+/// Takes off, climbs, and follows whatever goal the observation holds, in any of the aircraft.
+///
+/// It keeps no memory of its own. The slow part of each loop is the actuator position in the
+/// observation: commanding "where it is now, plus a bit" integrates the error away.
+pub fn autopilot(o: Observation) -> Action {
+    if o.on_ground { return take_off_roll(o) }
+    let v = std.f32.max(o.airspeed, 10.0)
+    let path = std.f32.asin(std.f32.clamp(o.vertical_speed / v, -1.0, 1.0))
+
+    // Lateral: wings nearly level close to the ground, up to 45 degrees of bank higher up.
+    let limit = std.f32.clamp(0.1 + 0.006 * (o.agl - 20.0), 0.1, 0.78)
+    let climb_needed = terrain_climb(o)
+    let bank_ref = bank_target(o, limit)
+    if climb_needed > 0.14 && o.agl > 40.0 {
+        bank_ref = if o.clearance_right > o.clearance_left { limit } else { -limit }
+    }
+    let roll = 1.6 * flight.wrap_angle(bank_ref - o.bank) - 0.5 * o.roll_rate
+
+    // Vertical: altitude error -> path angle -> pitch rate -> elevator. Slow flight lowers the nose.
+    let spare = std.f32.clamp((v - 1.1 * o.v_approach) / (0.35 * o.v_approach), 0.0, 1.0)
+    let steepest = 0.04 + 0.2 * spare
+    let wanted = std.f32.max(0.004 * o.goal_climb, climb_needed)
+    let path_ref = std.f32.clamp(wanted, -0.12, steepest)
+    let bank = std.f32.clamp(o.bank, -1.0, 1.0)
+    let turn_rate = G / v * std.f32.tan(bank) * std.f32.sin(bank)
+    let hardest = 0.5 * (o.g_limit - 1.0) * G / v
+    let rate_ref = turn_rate + std.f32.clamp(0.4 * (path_ref - path), -0.5 * hardest, hardest)
+    // Just off the runway, hold the lift-off attitude instead of settling back.
+    if o.agl < 25.0 && o.vertical_speed < 3.0 { rate_ref = std.f32.max(rate_ref, 0.5 * (0.19 - o.pitch)) }
+    let pitch = o.elevator + 0.1 * (rate_ref - o.pitch_rate)
+    if o.stall_margin < 0.05 { pitch = std.f32.min(pitch, o.elevator - 0.03) }
+
+    let power = 0.5 + 6.0 * o.goal_speed_error / o.v_cruise + 2.5 * std.f32.max(path_ref, 0.0)
+    Action {
+        pitch: unit(pitch)
+        roll: unit(roll)
+        yaw: unit(1.5 * o.beta)
+        throttle: unit(2.0 * power - 1.0)
+        flaps: if v < 1.15 * o.v_approach || (o.agl < 60.0 && v < 1.4 * o.v_approach) { -0.3 } else { -1.0 }
+        gear: if o.agl < 12.0 { 1.0 } else { -1.0 }
+        ..Action {}
+    }
+}
+
+priv fn take_off_roll(o: Observation) -> Action {
+    let rotate = o.airspeed > o.v_rotate
+    Action {
+        pitch: if rotate { std.f32.clamp(4.0 * (0.17 - o.pitch) - o.pitch_rate, -0.2, 0.9) } else { 0.0 }
+        roll: unit(-2.0 * o.bank)
+        yaw: unit(3.0 * o.runway_error - 1.0 * o.yaw_rate)
+        throttle: 1.0
+        flaps: -0.3
+        ..Action {}
+    }
+}

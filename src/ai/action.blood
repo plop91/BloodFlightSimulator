@@ -1,0 +1,57 @@
+/// What an agent does: eight numbers in [-1, 1].
+namespace flight.ai
+
+@derive(Copy)
+pub struct Action {
+    /// + nose up, + roll right, + yaw right.
+    pub pitch: f32 = 0.0
+    pub roll: f32 = 0.0
+    pub yaw: f32 = 0.0
+    /// -1 idle .. +1 full power.
+    pub throttle: f32 = -1.0
+    /// -1 up .. +1 full.
+    pub flaps: f32 = -1.0
+    /// -1 released .. +1 full.
+    pub brake: f32 = -1.0
+    pub trim: f32 = 0.0
+    /// Above 0 the gear is down.
+    pub gear: f32 = 1.0
+}
+
+/// Length of `Action.to_vec`.
+pub const ACTION_SIZE: u64 = 8
+
+/// Out-of-range values are clamped and NaN counts as 0, so an untrained network cannot break the physics.
+priv fn unit(x: f32) -> f32 { if x.is_nan() { 0.0 } else { std.f32.clamp(x, -1.0, 1.0) } }
+
+priv fn from01(x: f32) -> f32 { 0.5 * (unit(x) + 1.0) }
+
+pub fn Action.to_controls(a: Action) -> flight.Controls {
+    flight.Controls {
+        pitch: unit(a.pitch)
+        roll: unit(a.roll)
+        yaw: unit(a.yaw)
+        throttle: from01(a.throttle)
+        flaps: from01(a.flaps)
+        brake: from01(a.brake)
+        trim: unit(a.trim)
+        gear_down: unit(a.gear) > 0.0
+    }
+}
+
+pub fn Action.to_vec(a: Action) -> [f32; 8] {
+    [unit(a.pitch), unit(a.roll), unit(a.yaw), unit(a.throttle), unit(a.flaps), unit(a.brake), unit(a.trim), unit(a.gear)]
+}
+
+pub fn Action.from_vec(v: [f32; 8]) -> Action {
+    Action {
+        pitch: unit(v[0])
+        roll: unit(v[1])
+        yaw: unit(v[2])
+        throttle: unit(v[3])
+        flaps: unit(v[4])
+        brake: unit(v[5])
+        trim: unit(v[6])
+        gear: unit(v[7])
+    }
+}

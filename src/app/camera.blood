@@ -1,0 +1,112 @@
+/// The cameras: chase, cockpit, orbit and roadside fly-by.
+namespace flight
+
+@derive(Copy, Eq)
+pub enum View { Chase, Cockpit, Orbit, Flyby }
+
+@derive(Copy)
+pub struct Eye {
+    pub view: View = .Chase
+    /// Look offsets from the mouse or right stick, radians, and zoom (1 is normal).
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub zoom: f32 = 1.0
+    priv follow: math.Quat = math.Quat {}
+    priv stand: math.Vec3 = math.Vec3 {}
+    priv fresh: bool = true
+}
+
+pub fn View.next(v: View) -> View {
+    match v {
+        .Chase => .Cockpit
+        .Cockpit => .Orbit
+        .Orbit => .Flyby
+        .Flyby => .Chase
+    }
+}
+
+/// Forgets smoothing after a jump such as a restart.
+pub fn Eye.jump(mut e: Eye) {
+    e.fresh = true
+    e.yaw = 0.0
+    e.pitch = 0.0
+}
+
+/// Applies mouse or right-stick look. `looking` is the look button; the orbit view always looks.
+pub fn Eye.look(mut e: Eye, i: Input, looking: bool, dt: f32) {
+    let free = looking || e.view is .Orbit
+    if free {
+        e.yaw = wrap_angle(e.yaw - i.mouse_dx * 0.004)
+        e.pitch = std.f32.clamp(e.pitch - i.mouse_dy * 0.004, -1.4, 1.4)
+    }
+    let stick = i.pad.rx.abs() + i.pad.ry.abs() > 0.05
+    if e.view is .Orbit {
+        e.yaw = wrap_angle(e.yaw - i.pad.rx * 2.0 * dt)
+        e.pitch = std.f32.clamp(e.pitch + i.pad.ry * 1.5 * dt, -1.4, 1.4)
+    } else if stick {
+        let k = 1.0 - std.f32.exp(-8.0 * dt)
+        e.yaw += (-i.pad.rx * 2.4 - e.yaw) * k
+        e.pitch += (i.pad.ry * 1.0 - e.pitch) * k
+    } else if !free {
+        let k = std.f32.exp(-5.0 * dt)
+        e.yaw *= k
+        e.pitch *= k
+    }
+    e.zoom = std.f32.clamp(e.zoom * std.f32.exp(-0.12 * i.wheel), 0.35, 4.0)
+}
+
+/// Places the camera for this frame.
+pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.World, seat: math.Vec3, radius: f32, dt: f32) -> flight.render.Camera {
+    let look = math.Quat.from_rotation_y(e.yaw).mul(math.Quat.from_rotation_x(e.pitch))
+    let cam = match e.view {
+        .Cockpit => flight.render.Camera {
+            pos: s.pos.add(s.rot.mul_vec3(seat.add(math.Vec3.new(0.0, 0.14, 0.0))))
+            rot: s.rot.mul(look)
+            fov: std.f32.clamp(1.15 * e.zoom, 0.35, 1.7)
+        }
+        .Chase => {
+            // Follow heading and pitch, and only a little of the bank.
+            let level = heading_rot(d.heading)
+                .mul(math.Quat.from_rotation_x(d.pitch * 0.75))
+                .mul(math.Quat.from_rotation_z(-d.bank * 0.22))
+            // Near-vertical flight makes heading jump; use the body's own attitude there.
+            let target = if d.pitch.abs() > 1.25 { s.rot } else { level }
+            e.follow = if e.fresh { target } else { e.follow.slerp(target, 1.0 - std.f32.exp(-4.5 * dt)) }
+            let rot = e.follow.mul(look)
+            let back = radius * 2.5 * e.zoom
+            flight.render.Camera {
+                pos: s.pos.add(rot.mul_vec3(math.Vec3.new(0.0, back * 0.15, back)))
+                rot, fov: 0.95
+            }
+        }
+        .Orbit => {
+            let rot = heading_rot(d.heading).mul(math.Quat.from_rotation_y(e.yaw + 0.7)).mul(math.Quat.from_rotation_x(e.pitch - 0.2))
+            flight.render.Camera { pos: s.pos.add(rot.mul_vec3(math.Vec3.new(0.0, 0.0, radius * 2.8 * e.zoom))), rot, fov: 0.85 }
+        }
+        .Flyby => {
+            let reach = 160.0 + d.ground_speed * 3.0
+            if e.fresh || e.stand.distance(s.pos) > reach * 1.3 {
+                let ahead = if d.ground_speed > 5.0 { math.Vec3.new(s.vel.x, 0.0, s.vel.z).normalize_or_zero() } else { heading_dir(d.heading) }
+                let side = math.Vec3.new(-ahead.z, 0.0, ahead.x)
+                e.stand = s.pos.add(ahead.scale(reach * if d.ground_speed > 5.0 { 1.0f32 } else { 0.15 })).add(side.scale(radius * 1.6 + 12.0))
+                let floor = std.f32.max(w.ground(e.stand.x, e.stand.z), 0.0) + 3.0
+                e.stand.y = std.f32.max(floor, s.pos.y - 8.0)
+            }
+            let to = s.pos.sub(e.stand)
+            let dist = std.f32.max(to.length(), 1.0)
+            let yaw = std.f32.atan2(-to.x, -to.z)
+            let tilt = std.f32.asin(std.f32.clamp(to.y / dist, -1.0, 1.0))
+            flight.render.Camera {
+                pos: e.stand
+                rot: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(tilt))
+                fov: std.f32.clamp(radius * 6.0 / dist * e.zoom, 0.06, 1.0)
+            }
+        }
+    }
+    e.fresh = false
+    if !(e.view is .Cockpit) {
+        let floor = std.f32.max(w.ground(cam.pos.x, cam.pos.z), 0.0) + 1.2
+        cam.pos.y = std.f32.max(cam.pos.y, floor)
+    }
+    cam
+}

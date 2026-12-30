@@ -1,0 +1,331 @@
+/// Procedural aircraft. `model(spec)` sizes one of five designs from the numbers the physics uses,
+/// split into a fixed body and the parts that move with the state.
+namespace flight.render
+
+/// Which state value moves a part.
+@derive(Copy, Eq)
+pub enum Drive {
+    Fixed
+    /// Spins with `prop_angle`.
+    Propeller
+    /// The blurred propeller arc; shown while the engine turns fast.
+    PropDisc
+    /// Swings by `travel` as the gear retracts, then disappears.
+    Gear
+    AileronLeft
+    AileronRight
+    Elevator
+    Rudder
+    Flaps
+    /// Afterburner flame: stretches with engine output.
+    Exhaust
+}
+
+pub struct Part {
+    pub mesh: flight.Mesh
+    pub drive: Drive = .Fixed
+    /// Body-space point and unit axis the part turns about. The mesh is stored in body space.
+    pub pivot: math.Vec3 = math.Vec3 {}
+    pub axis: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    /// Radians of turn at full deflection.
+    pub travel: f32 = 0.0
+    /// Below 1, draw after opaque geometry with blending.
+    pub alpha: f32 = 1.0
+    /// Lights itself: skip shading.
+    pub glow: bool = false
+}
+
+pub struct Model {
+    pub parts: Vec<Part> = []
+    /// Pilot's eye in body space, for the cockpit camera.
+    pub eye: math.Vec3 = math.Vec3 {}
+    /// Radius of a sphere around the origin that holds the whole aircraft.
+    pub radius: f32 = 10.0
+}
+
+/// How far the part is deflected, in multiples of `travel`.
+priv fn deflection(p: Part, s: flight.AircraftState) -> f32 {
+    match p.drive {
+        .Fixed | .PropDisc | .Exhaust => 0.0
+        .Propeller => s.prop_angle
+        .Gear => 1.0 - s.gear
+        .AileronLeft => s.aileron
+        .AileronRight => -s.aileron
+        .Elevator => -s.elevator
+        .Rudder => s.rudder
+        .Flaps => s.flaps
+    }
+}
+
+/// Body-space transform of `part` for the current state. Multiply by the aircraft's own transform.
+pub fn part_transform(p: Part, s: flight.AircraftState) -> math.Mat4 {
+    let there = math.Mat4.from_translation(p.pivot)
+    let back = math.Mat4.from_translation(p.pivot.neg())
+    if p.drive is .Fixed { return math.Mat4.IDENTITY }
+    if p.drive is .Exhaust {
+        let stretch = 0.25 + 0.95 * flight.clamp01((s.engine - 0.6) * 2.5) + 0.04 * std.f32.sin(s.time * 90.0)
+        return there.mul(math.Mat4.from_scale(v3(1.0, 1.0, stretch))).mul(back)
+    }
+    there.mul(math.Mat4.from_axis_angle(p.axis, p.travel * deflection(p, s))).mul(back)
+}
+
+/// Whether to draw `part` at all right now.
+pub fn part_visible(p: Part, s: flight.AircraftState) -> bool {
+    match p.drive {
+        .Gear => s.gear > 0.03
+        .PropDisc => s.engine > 0.04
+        .Exhaust => s.engine > 0.6
+        _ => true
+    }
+}
+
+priv const GLASS: math.Vec3 = math.Vec3 { x: 0.02, y: 0.035, z: 0.05 }
+priv const METAL: math.Vec3 = math.Vec3 { x: 0.42, y: 0.43, z: 0.45 }
+priv const DARK: math.Vec3 = math.Vec3 { x: 0.03, y: 0.03, z: 0.035 }
+
+/// Builds the aircraft described by `spec`.
+pub fn model(spec: flight.AircraftSpec) -> Model {
+    let m = match spec.kind {
+        .Trainer => trainer(spec)
+        .Aerobat => aerobat(spec)
+        .Commuter => commuter(spec)
+        .Airliner => airliner(spec)
+        .Fighter => fighter(spec)
+    }
+    let r: f32 = 0.0
+    for p in m.parts {
+        if !(p.drive is .Exhaust) {
+            for v in p.mesh.vertices { r = std.f32.max(r, v.pos.length()) }
+        }
+    }
+    m.radius = r
+    m
+}
+
+/// A lifting surface from root to tip on one side, with a hinged strip along the trailing edge.
+@derive(Copy)
+priv struct Surface {
+    root: Rib
+    tip: Rib
+    up: math.Vec3
+    top: math.Vec3
+    bottom: math.Vec3
+    /// Chord fraction where moving surfaces begin.
+    hinge: f32 = 0.75
+}
+
+/// Emits the fixed part of `s` between span fractions, cut short at the hinge when `cut`.
+priv fn fixed_strip(mut m: flight.Mesh, s: Surface, f0: f32, f1: f32, cut: bool) {
+    panel(mut m, rib_mix(s.root, s.tip, f0), rib_mix(s.root, s.tip, f1), s.up, 0.0, if cut { s.hinge } else { 1.0 }, s.top, s.bottom)
+}
+
+/// The moving strip that fills the gap a cut `fixed_strip` leaves.
+priv fn hinged(s: Surface, f0: f32, f1: f32, drive: Drive, travel: f32, color: math.Vec3) -> Part {
+    let mesh = flight.Mesh {}
+    let gap = 0.004
+    let a = rib_mix(s.root, s.tip, f0 + gap)
+    let b = rib_mix(s.root, s.tip, f1 - gap)
+    panel(mut mesh, a, b, s.up, s.hinge + 0.008, 1.0, color, color)
+    let pa = a.le.add(Z_AXIS.scale(s.hinge * a.chord))
+    let pb = b.le.add(Z_AXIS.scale(s.hinge * b.chord))
+    let along = pb.sub(pa).normalize_or_zero()
+    // Wing hinges point right and fin hinges point up, so signs match on both sides.
+    let axis = if along.x + along.y < 0.0 { along.neg() } else { along }
+    Part { mesh: move mesh, drive, pivot: pa, axis, travel }
+}
+
+/// Planform of a mirrored wing or tailplane.
+@derive(Copy)
+priv struct Plan {
+    /// Leading edge at the centreline.
+    le: math.Vec3
+    half_span: f32
+    root_chord: f32
+    tip_chord: f32
+    /// How far back and up the tip leading edge sits from the root's.
+    sweep: f32
+    rise: f32
+    thick_root: f32 = 0.14
+    thick_tip: f32 = 0.11
+}
+
+priv fn Plan.side(p: Plan, side: f32, top: math.Vec3, bottom: math.Vec3) -> Surface {
+    Surface {
+        root: Rib { le: p.le, chord: p.root_chord, thick: p.thick_root }
+        tip: Rib { le: p.le.add(v3(side * p.half_span, p.rise, p.sweep)), chord: p.tip_chord, thick: p.thick_tip }
+        up: Y_AXIS
+        top
+        bottom
+    }
+}
+
+/// Leading edge height and position at span fraction `f` on the right side.
+priv fn plan_rib(p: Plan, f: f32) -> Rib {
+    let s = p.side(1.0, Z_AXIS, Z_AXIS)
+    rib_mix(s.root, s.tip, f)
+}
+
+priv const SIDES: [f32; 2] = [1.0, -1.0]
+
+/// Both wings: flaps from `f0` to `f1`, ailerons from `f1` to `f2`, coloured tips beyond.
+priv fn wings(mut body: flight.Mesh, mut parts: Vec<Part>, p: Plan, f0: f32, f1: f32, f2: f32, spec: flight.AircraftSpec) {
+    let under = spec.color_a.scale(0.85)
+    for side in SIDES {
+        let s = p.side(side, spec.color_a, under)
+        fixed_strip(mut body, s, 0.0, f0, false)
+        fixed_strip(mut body, s, f0, f1, true)
+        fixed_strip(mut body, s, f1, f2, true)
+        let tip = Surface { top: spec.color_b, bottom: spec.color_b, ..s }
+        fixed_strip(mut body, tip, f2, 1.0, false)
+        parts.push(hinged(s, f0, f1, .Flaps, 0.6, spec.color_a.scale(0.95)))
+        let drive = if side > 0.0 { Drive.AileronRight } else { Drive.AileronLeft }
+        parts.push(hinged(s, f1, f2, drive, 0.38, spec.color_a.scale(0.95)))
+        let light = if side > 0.0 { v3(0.05, 0.9, 0.2) } else { v3(0.95, 0.04, 0.04) }
+        let at = s.tip.le.add(v3(-side * 0.02 * s.tip.chord, 0.0, 0.12 * s.tip.chord))
+        rod(mut body, at.sub(Z_AXIS.scale(0.1 * s.tip.chord)), at.add(Z_AXIS.scale(0.06 * s.tip.chord)), 0.02 * s.tip.chord, 0.045 * s.tip.chord, light)
+    }
+}
+
+priv fn tailplane(mut body: flight.Mesh, mut parts: Vec<Part>, p: Plan, spec: flight.AircraftSpec) {
+    for side in SIDES {
+        let s = Surface { hinge: 0.62, ..p.side(side, spec.color_a, spec.color_a.scale(0.85)) }
+        fixed_strip(mut body, s, 0.0, 0.1, true)
+        fixed_strip(mut body, s, 0.1, 0.98, true)
+        fixed_strip(mut body, s, 0.98, 1.0, false)
+        parts.push(hinged(s, 0.1, 0.98, .Elevator, 0.42, spec.color_a.scale(0.95)))
+    }
+}
+
+/// A vertical fin with a rudder; `lean` tilts the tip sideways.
+priv fn fin(mut body: flight.Mesh, mut parts: Vec<Part>, root: Rib, tip: Rib, color: math.Vec3) {
+    let along = tip.le.sub(root.le)
+    let up = v3(along.y, -along.x, 0.0).normalize_or_zero()
+    let s = Surface { root, tip, up, top: color, bottom: color, hinge: 0.66 }
+    fixed_strip(mut body, s, 0.0, 0.12, false)
+    fixed_strip(mut body, s, 0.12, 0.92, true)
+    fixed_strip(mut body, s, 0.92, 1.0, false)
+    parts.push(hinged(s, 0.12, 0.92, .Rudder, 0.45, color.scale(0.92)))
+}
+
+/// Spinner, blades and blur disc at `hub`, facing forward.
+priv fn propeller(mut parts: Vec<Part>, hub: math.Vec3, radius: f32, blades: u64, spinner: f32, color: math.Vec3) {
+    let mesh = flight.Mesh {}
+    let cone: [Ring; 6] = [
+        Ring { at: -spinner * 1.7, r: 0.0, color },
+        Ring { at: -spinner * 1.45, r: spinner * 0.45, color },
+        Ring { at: -spinner * 0.95, r: spinner * 0.78, color },
+        Ring { at: -spinner * 0.4, r: spinner * 0.96, color },
+        Ring { at: 0.0, r: spinner, color },
+        Ring { at: 0.0, r: 0.0, color: DARK },
+    ]
+    lathe(mut mesh, hub, Z_AXIS, cone, 20)
+    for b in 0..blades {
+        let a = b.to_f32() / blades.to_f32() * 2.0 * std.f32.PI
+        let out = v3(std.f32.cos(a), std.f32.sin(a), 0.0)
+        let across = v3(-std.f32.sin(a), std.f32.cos(a), 0.0)
+        let steps: u64 = 6
+        for i in 0..steps {
+            let t0 = mixf(0.12, 1.0, i.to_f32() / steps.to_f32())
+            let t1 = mixf(0.12, 1.0, (i + 1).to_f32() / steps.to_f32())
+            let paint = if t1 > 0.9 { v3(0.85, 0.65, 0.05) } else { DARK }
+            let (l0, r0) = blade_edge(hub, out, across, radius, t0)
+            let (l1, r1) = blade_edge(hub, out, across, radius, t1)
+            let n = r0.sub(l0).cross(out).normalize_or_zero()
+            let front = if n.z > 0.0 { n.neg() } else { n }
+            let skin = front.scale(0.006 * radius)
+            flat_quad(mut mesh, l0.add(skin), r0.add(skin), r1.add(skin), l1.add(skin), front, paint)
+            flat_quad(mut mesh, l0, r0, r1, l1, front.neg(), DARK)
+        }
+    }
+    parts.push(Part { mesh: move mesh, drive: .Propeller, pivot: hub, axis: Z_AXIS, travel: 1.0 })
+    let disc = flight.Mesh {}
+    let at = -spinner * 0.5
+    let grey = v3(0.35, 0.36, 0.38)
+    let front: [Ring; 2] = [Ring { at, r: 0.96 * radius, color: grey }, Ring { at, r: spinner * 0.8, color: grey }]
+    let rear: [Ring; 2] = [Ring { at: at + 0.004, r: spinner * 0.8, color: grey }, Ring { at: at + 0.004, r: 0.96 * radius, color: grey }]
+    let edge: [Ring; 2] = [Ring { at, r: radius, color: v3(0.8, 0.62, 0.1) }, Ring { at, r: 0.96 * radius, color: grey }]
+    let back: [Ring; 2] = [Ring { at: at + 0.004, r: 0.96 * radius, color: v3(0.8, 0.62, 0.1) }, Ring { at: at + 0.004, r: radius, color: grey }]
+    lathe(mut disc, hub, Z_AXIS, front, 48)
+    lathe(mut disc, hub, Z_AXIS, rear, 48)
+    lathe(mut disc, hub, Z_AXIS, edge, 48)
+    lathe(mut disc, hub, Z_AXIS, back, 48)
+    parts.push(Part { mesh: move disc, drive: .PropDisc, pivot: hub, axis: Z_AXIS, alpha: 0.16 })
+}
+
+/// Leading and trailing edge of a twisted blade at radius fraction `t`.
+priv fn blade_edge(hub: math.Vec3, out: math.Vec3, across: math.Vec3, radius: f32, t: f32) -> (math.Vec3, math.Vec3) {
+    let width = radius * 0.075 * std.f32.sqrt(std.f32.max(0.12, 1.0 - t * t)) * (0.65 + 0.7 * t * (1.4 - t))
+    let twist = mixf(1.0, 0.3, t)
+    let dir = across.scale(std.f32.cos(twist)).add(Z_AXIS.scale(-std.f32.sin(twist)))
+    let c = hub.add(out.scale(radius * t)).sub(Z_AXIS.scale(0.03 * radius))
+    (c.sub(dir.scale(width)), c.add(dir.scale(width)))
+}
+
+/// One undercarriage leg. `top` is the hinge; the wheel touches y = -ground.
+priv fn leg(mut parts: Vec<Part>, top: math.Vec3, foot_x: f32, foot_z: f32, ground: f32, r: f32, w: f32, twin: bool, axis: math.Vec3, travel: f32, retractable: bool) {
+    let mesh = flight.Mesh {}
+    let axle = v3(foot_x, r - ground, foot_z)
+    let thick = r * 0.17
+    rod(mut mesh, top, axle, thick * 1.25, thick, METAL)
+    if twin {
+        rod(mut mesh, axle.sub(X_AXIS.scale(w * 1.5)), axle.add(X_AXIS.scale(w * 1.5)), thick * 0.8, thick * 0.8, METAL)
+        wheel(mut mesh, axle.sub(X_AXIS.scale(w * 0.95)), r, w)
+        wheel(mut mesh, axle.add(X_AXIS.scale(w * 0.95)), r, w)
+    } else {
+        rod(mut mesh, axle.sub(X_AXIS.scale(w * 0.62)), axle.add(X_AXIS.scale(w * 0.62)), thick * 0.8, thick * 0.8, METAL)
+        wheel(mut mesh, axle, r, w)
+    }
+    let drive = if retractable { Drive.Gear } else { Drive.Fixed }
+    parts.push(Part { mesh: move mesh, drive, pivot: top, axis, travel })
+}
+
+/// Teardrop fairing over a fixed wheel.
+priv fn spat(mut body: flight.Mesh, x: f32, y: f32, z: f32, r: f32, w: f32, color: math.Vec3) {
+    let st: [Station; 5] = [
+        Station { z: z - r * 1.45, w: 0.01, h: 0.01, y: y + r * 0.2 },
+        Station { z: z - r * 1.0, w: w * 0.75, h: r * 0.62, y: y + r * 0.22 },
+        Station { z: z, w: w * 0.95, h: r * 0.85, y: y + r * 0.25 },
+        Station { z: z + r * 1.1, w: w * 0.6, h: r * 0.5, y: y + r * 0.3 },
+        Station { z: z + r * 2.3, w: 0.01, h: 0.01, y: y + r * 0.4 },
+    ]
+    loft(mut body, st, x, 2.0, 14, 14) { _, _ => color }
+}
+
+/// A glazed bubble: dark glass with frames where `frame(z)` says so.
+priv fn bubble(mut body: flight.Mesh, st: [Station], frames: [f32], half: f32, color: math.Vec3) {
+    loft(mut body, st, 0.0, 2.0, 40, 28) { z, _ =>
+        let framed = false
+        for f in frames { if (z - f).abs() < half { framed = true } }
+        if framed { color } else { GLASS }
+    }
+}
+
+/// The point just outside the body's side at (y, z).
+priv fn skin_point(st: [Station], power: f32, side: f32, z: f32, y: f32) -> math.Vec3 {
+    let s = station_at(st, z)
+    let rel = std.f32.clamp((y - s.y).abs() / s.h, 0.0, 1.0)
+    let x = s.w * std.f32.pow(1.0 - std.f32.pow(rel, power), 1.0 / power)
+    v3(side * (x + 0.012), y, z)
+}
+
+/// A row of flat windows laid on both sides of a lofted body at height `y`.
+priv fn windows(mut body: flight.Mesh, st: [Station], power: f32, z0: f32, z1: f32, count: u64, y: f32, w: f32, h: f32) {
+    for i in 0..count {
+        let z = mixf(z0, z1, i.to_f32() / std.num.max<u64>(count - 1, 1).to_f32())
+        for side in SIDES {
+            // Three bands, so the pane follows the curve of the hull.
+            for band in 0..3u64 {
+                let y0 = y - h + band.to_f32() * h * 2.0 / 3.0
+                let y1 = y0 + h * 2.0 / 3.0
+                let a = skin_point(st, power, side, z - w, y0)
+                let b = skin_point(st, power, side, z + w, y0)
+                let c = skin_point(st, power, side, z + w, y1)
+                let d = skin_point(st, power, side, z - w, y1)
+                flat_quad(mut body, a, b, c, d, v3(side, 0.1, 0.0).normalize_or_zero(), GLASS)
+            }
+        }
+    }
+}
+
+/// Mean-chord geometry: root chord for a straight taper holding the spec's wing area.
+priv fn root_chord(spec: flight.AircraftSpec, taper: f32) -> f32 { 2.0 * spec.wing_area / (spec.span * (1.0 + taper)) }

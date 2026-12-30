@@ -1,0 +1,327 @@
+/// Draws the world: sky, terrain, sea, scenery, gates and aircraft.
+namespace flight.render
+
+pub struct Camera {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub rot: math.Quat = math.Quat {}
+    /// Vertical field of view, radians.
+    pub fov: f32 = 1.0
+}
+
+/// Light and weather for one frame.
+@derive(Copy)
+pub struct Atmosphere {
+    pub sun: math.Vec3 = math.Vec3 { x: 0.4, y: 0.7, z: 0.6 }
+    pub sun_color: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub zenith: math.Vec3 = math.Vec3 {}
+    pub horizon: math.Vec3 = math.Vec3 {}
+    pub haze: f32 = 0.00004
+    /// 0 clear .. 1 overcast.
+    pub cloud: f32 = 0.35
+}
+
+/// The light at local solar `hour` (0..24), with the sun rising in the east and passing south.
+pub fn Atmosphere.at(hour: f32, cloud: f32) -> Atmosphere {
+    let a = (hour - 6.0) / 12.0 * std.f32.PI
+    let raw = math.Vec3.new(std.f32.cos(a), std.f32.sin(a) * 0.86, std.f32.sin(a) * 0.5).normalize_or_zero()
+    let day = std.f32.smoothstep(-0.06, 0.25, raw.y)
+    let dusk = std.f32.smoothstep(-0.16, 0.02, raw.y) * (1.0 - std.f32.smoothstep(0.05, 0.38, raw.y))
+    // At night the same light direction serves as a dim moon.
+    let sun = if raw.y > 0.02 { raw } else if raw.y > -0.12 { math.Vec3.new(raw.x, 0.02, raw.z).normalize_or_zero() } else { math.Vec3.new(-0.4, 0.75, 0.5).normalize_or_zero() }
+    let warm = math.Vec3.new(2.3, 1.05, 0.42)
+    let noon = math.Vec3.new(2.3, 2.15, 1.95)
+    let moon = math.Vec3.new(0.13, 0.17, 0.26)
+    let light = moon.lerp(warm, std.num.max(dusk, day)).lerp(noon, std.f32.smoothstep(0.05, 0.45, raw.y)).scale(1.0 - 0.45 * cloud)
+    let zenith = math.Vec3.new(0.014, 0.022, 0.055).lerp(math.Vec3.new(0.085, 0.24, 0.62), day)
+    let clear = math.Vec3.new(0.045, 0.065, 0.115).lerp(math.Vec3.new(0.50, 0.66, 0.84), day)
+    let horizon = clear.lerp(math.Vec3.new(0.95, 0.45, 0.20), dusk * 0.5)
+    let grey = math.Vec3.new(0.42, 0.46, 0.50).scale(0.05 + 0.95 * day)
+    Atmosphere {
+        sun, sun_color: light, cloud
+        zenith: zenith.lerp(grey, cloud * 0.55)
+        horizon: horizon.lerp(grey, cloud * 0.35)
+        haze: 0.000022 + 0.00006 * cloud * cloud
+    }
+}
+
+/// A flat grid at sea level, `half` metres each way.
+priv fn sea_mesh(half: f32) -> flight.Mesh {
+    let m = flight.Mesh {}
+    let n: u32 = 32
+    for j in 0..n + 1 {
+        for i in 0..n + 1 {
+            let x = (i.to_f32() / n.to_f32() * 2.0 - 1.0) * half
+            let z = (j.to_f32() / n.to_f32() * 2.0 - 1.0) * half
+            m.vertices.push(flight.Vertex { pos: math.Vec3.new(x, 0.0, z) })
+        }
+    }
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * (n + 1) + i
+            let b = a + n + 1
+            for v in [a, b, a + 1, a + 1, b, b + 1] { m.indices.push(v) }
+        }
+    }
+    m
+}
+
+/// A ring facing -Z, radius 1.
+priv fn ring_mesh(color: math.Vec3) -> flight.Mesh {
+    let m = flight.Mesh {}
+    let around: u32 = 48
+    let tube: u32 = 8
+    for i in 0..around {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / around.to_f32() * 2.0 * std.f32.PI)
+        for j in 0..tube {
+            let (ts, tc) = std.f32.sin_cos(j.to_f32() / tube.to_f32() * 2.0 * std.f32.PI)
+            let normal = math.Vec3.new(c * tc, s * tc, ts)
+            m.vertices.push(flight.Vertex { pos: math.Vec3.new(c, s, 0.0).add(normal.scale(0.035)), normal, color })
+        }
+    }
+    for i in 0..around {
+        for j in 0..tube {
+            let ni = (i + 1) % around
+            let nj = (j + 1) % tube
+            let a = i * tube + j
+            let b = ni * tube + j
+            let c = ni * tube + nj
+            let d = i * tube + nj
+            for v in [a, b, c, a, c, d] { m.indices.push(v) }
+        }
+    }
+    m
+}
+
+/// One aircraft part on the GPU, beside the CPU part that says how it moves.
+pub struct GpuPart {
+    pub mesh: flight.gpu.GpuMesh
+    pub part: Part
+}
+
+pub struct Scene {
+    pub world: flight.gpu.Program
+    pub water: flight.gpu.Program
+    pub sky: flight.gpu.Program
+    pub shadow: flight.gpu.Program
+    pub ui: flight.gpu.Program
+    pub terrain: flight.gpu.GpuMesh
+    pub scenery: flight.gpu.GpuMesh
+    pub runways: flight.gpu.GpuMesh
+    pub sea: flight.gpu.GpuMesh
+    pub gate_next: flight.gpu.GpuMesh
+    pub gate_later: flight.gpu.GpuMesh
+    pub map: flight.gpu.Texture
+    pub aircraft: Vec<GpuPart> = []
+}
+
+pub const MAP_SIZE: u64 = 512
+pub const GATE_RADIUS: f32 = 150.0
+
+pub fn Scene.new(d: flight.gpu.Device, w: flight.world.World) -> Scene needs { flight.platform.Native, flight.platform.Driver } fails { flight.gpu.GpuError } {
+    Scene {
+        world: d.program("world", WORLD_VS_SRC, with_common(WORLD_FS_BODY))?
+        water: d.program("water", WORLD_VS_SRC, with_common(WATER_FS_BODY))?
+        sky: d.program("sky", SKY_VS_SRC, with_common(SKY_FS_BODY))?
+        shadow: d.program("shadow", WORLD_VS_SRC, SHADOW_FS_SRC)?
+        ui: d.program("ui", UI_VS_SRC, UI_FS_SRC)?
+        terrain: d.mesh(flight.world.terrain_mesh(w))
+        scenery: d.mesh(flight.world.scenery_mesh(w))
+        runways: d.mesh(flight.world.runway_mesh(w))
+        sea: d.mesh(sea_mesh(90000.0))
+        gate_next: d.mesh(ring_mesh(math.Vec3.new(1.6, 0.55, 0.05)))
+        gate_later: d.mesh(ring_mesh(math.Vec3.new(0.75, 0.8, 0.85)))
+        map: d.texture(MAP_SIZE.to_i32(), MAP_SIZE.to_i32(), flight.world.map_pixels(w, MAP_SIZE), .Mipmapped, .Clamp)
+    }
+}
+
+/// Everything that varies from frame to frame.
+pub struct Frame {
+    pub camera: Camera = Camera {}
+    pub air: Atmosphere = Atmosphere {}
+    pub time: f32 = 0.0
+    pub width: i32 = 1
+    pub height: i32 = 1
+    pub state: flight.AircraftState = flight.AircraftState {}
+    pub show_aircraft: bool = true
+    /// Ground or sea height under the aircraft's shadow.
+    pub shadow_ground: f32 = 0.0
+}
+
+/// Replaces the drawn aircraft with `m`, freeing the old one's buffers.
+pub fn Scene.set_aircraft(mut s: Scene, d: flight.gpu.Device, move m: Model) needs { flight.platform.Native, flight.platform.Driver } {
+    let old = std.mem.take(mut s.aircraft)
+    for p in move old {
+        let GpuPart { mesh, .. } = move p
+        d.free_mesh(move mesh)
+    }
+    for part in move m.parts {
+        let mesh = d.mesh(part.mesh)
+        s.aircraft.push(GpuPart { mesh, part })
+    }
+}
+
+/// Sets the uniforms every world-space program shares.
+priv fn begin(d: flight.gpu.Device, p: flight.gpu.Program, f: Frame, view_proj: math.Mat4) needs { flight.platform.Driver } {
+    d.set_mat4(p, "u_view_proj", view_proj)
+    d.set_mat4(p, "u_model", math.Mat4.IDENTITY)
+    d.set_vec3(p, "u_eye", f.camera.pos)
+    d.set_vec3(p, "u_sun", f.air.sun)
+    d.set_vec3(p, "u_sun_color", f.air.sun_color)
+    d.set_vec3(p, "u_zenith", f.air.zenith)
+    d.set_vec3(p, "u_horizon", f.air.horizon)
+    d.set_f32(p, "u_haze", f.air.haze)
+    d.set_f32(p, "u_time", f.time)
+    d.set_f32(p, "u_cloud", f.air.cloud)
+    d.set_f32(p, "u_alpha", 1.0)
+    d.set_f32(p, "u_nearer", 1.0)
+}
+
+/// Flattens world geometry along the sun's rays onto the plane at height `g`.
+priv fn shadow_matrix(sun: math.Vec3, g: f32) -> math.Mat4 {
+    let y = std.f32.max(sun.y, 0.12)
+    let kx = sun.x / y
+    let kz = sun.z / y
+    math.Mat4.from_cols(
+        math.Vec4.new(1.0, 0.0, 0.0, 0.0),
+        math.Vec4.new(-kx, 0.0, -kz, 0.0),
+        math.Vec4.new(0.0, 0.0, 1.0, 0.0),
+        math.Vec4.new(g * kx, g, g * kz, 1.0),
+    )
+}
+
+/// World-to-clip matrix for the frame's camera; the HUD uses it to place markers.
+pub fn Frame.view_proj(f: Frame) -> math.Mat4 {
+    let c = f.camera
+    let view = math.Mat4.look_to_rh(c.pos, c.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), c.rot.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)))
+    math.Mat4.perspective_rh_no(c.fov, f.width.to_f32() / f.height.to_f32(), 0.1, 200000.0).mul(view)
+}
+
+/// Draws the 3D view. `gates` are fly-through points; those before `next_gate` are done.
+pub fn Scene.draw(s: Scene, d: flight.gpu.Device, f: Frame, gates: [math.Vec3], next_gate: u64) needs { flight.platform.Native, flight.platform.Driver } {
+    let vp = f.view_proj()
+    d.viewport(f.width, f.height)
+    d.clear(f.air.horizon.x, f.air.horizon.y, f.air.horizon.z)
+
+    // Sky first, without touching depth.
+    d.depth(.Off)
+    d.blend(.Opaque)
+    d.cull(.None)
+    begin(d, s.sky, f, vp)
+    let tan_half = std.f32.tan(f.camera.fov * 0.5)
+    let aspect = f.width.to_f32() / f.height.to_f32()
+    d.set_vec3(s.sky, "u_right", f.camera.rot.mul_vec3(math.Vec3.new(tan_half * aspect, 0.0, 0.0)))
+    d.set_vec3(s.sky, "u_up", f.camera.rot.mul_vec3(math.Vec3.new(0.0, tan_half, 0.0)))
+    d.set_vec3(s.sky, "u_forward", f.camera.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)))
+    d.draw_fullscreen()
+
+    d.depth(.TestAndWrite)
+    d.cull(.Back)
+    begin(d, s.world, f, vp)
+    d.set_i32(s.world, "u_kind", 0)
+    d.draw(s.terrain)
+    d.set_i32(s.world, "u_kind", 1)
+    // Tarmac, then the paint on it, in mesh order: no depth writes, so centimetres cannot flicker.
+    d.set_f32(s.world, "u_nearer", 0.9985)
+    d.depth(.Test)
+    d.draw(s.runways)
+    d.depth(.TestAndWrite)
+    d.set_f32(s.world, "u_nearer", 1.0)
+    d.draw(s.scenery)
+
+    begin(d, s.water, f, vp)
+    d.set_mat4(s.water, "u_model", math.Mat4.from_translation(math.Vec3.new(f.camera.pos.x, 0.0, f.camera.pos.z)))
+    d.draw(s.sea)
+
+    d.use_program(s.world)
+    for i in next_gate..gates.len() {
+        let here = gates[i]
+        let back = if i == 0 { f.state.pos } else { gates[i - 1] }
+        let way = here.sub(back)
+        let face = flight.heading_rot(std.f32.atan2(way.x, -way.z))
+        d.set_mat4(s.world, "u_model", math.Mat4.from_scale_rotation_translation(math.Vec3.splat(GATE_RADIUS), face, here))
+        if i == next_gate { d.draw(s.gate_next) } else { d.draw(s.gate_later) }
+    }
+
+    if f.show_aircraft { s.draw_aircraft(d, f, vp) }
+}
+
+priv fn Scene.draw_aircraft(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.Mat4) needs { flight.platform.Native, flight.platform.Driver } {
+    let body = math.Mat4.from_rotation_translation(f.state.rot, f.state.pos)
+
+    let up = f.state.pos.y - f.shadow_ground
+    let dark = 0.55 * std.f32.exp(-std.f32.max(up, 0.0) / 250.0) * (1.0 - 0.7 * f.air.cloud)
+    if dark > 0.02 {
+        begin(d, s.shadow, f, vp)
+        d.set_f32(s.shadow, "u_alpha", dark)
+        d.set_f32(s.shadow, "u_nearer", 0.997)
+        d.depth(.Test)
+        d.blend(.Alpha)
+        d.cull(.None)
+        d.stencil(.Once)
+        let flat = shadow_matrix(f.air.sun, f.shadow_ground + 0.14)
+        for p in s.aircraft {
+            if part_visible(p.part, f.state) && p.part.alpha > 0.9 {
+                d.set_mat4(s.shadow, "u_model", flat.mul(body).mul(part_transform(p.part, f.state)))
+                d.draw(p.mesh)
+            }
+        }
+        d.stencil(.Off)
+    }
+
+    // Solid parts, then see-through ones.
+    for pass in 0..2u32 {
+        if pass == 0 {
+            d.depth(.TestAndWrite)
+            d.blend(.Opaque)
+        } else {
+            d.depth(.Test)
+            d.blend(.Alpha)
+        }
+        d.cull(if pass == 0 { .Back } else { .None })
+        for p in s.aircraft {
+            if (p.part.alpha > 0.9) == (pass == 0) && part_visible(p.part, f.state) {
+                d.set_mat4(s.world, "u_model", body.mul(part_transform(p.part, f.state)))
+                d.set_i32(s.world, "u_kind", if p.part.glow { 3 } else { 2 })
+                d.set_f32(s.world, "u_alpha", p.part.alpha)
+                d.draw(p.mesh)
+            }
+        }
+    }
+    d.depth(.TestAndWrite)
+    d.blend(.Opaque)
+}
+
+/// Draws overlay triangles; `image` picks a colour texture over glyph coverage.
+pub fn Scene.draw_ui(s: Scene, d: flight.gpu.Device, width: i32, height: i32, v: [flight.Vertex2], tex: flight.gpu.Texture, image: bool) needs { flight.platform.Native, flight.platform.Driver } {
+    if v.len() == 0 { return }
+    d.depth(.Off)
+    d.cull(.None)
+    d.blend(.Alpha)
+    d.set_vec2(s.ui, "u_screen", math.Vec2.new(width.to_f32(), height.to_f32()))
+    d.set_i32(s.ui, "u_tex", 0)
+    d.set_i32(s.ui, "u_image", if image { 1 } else { 0 })
+    d.bind_texture(0, tex)
+    d.draw_2d(v)
+    d.blend(.Opaque)
+}
+
+/// Frees everything `Scene.new` made.
+pub fn Scene.close(move s: Scene, d: flight.gpu.Device) needs { flight.platform.Native, flight.platform.Driver } {
+    let Scene { world, water, sky, shadow, ui, terrain, scenery, runways, sea, gate_next, gate_later, map, aircraft } = move s
+    for p in move aircraft {
+        let GpuPart { mesh, .. } = move p
+        d.free_mesh(move mesh)
+    }
+    d.free_mesh(move terrain)
+    d.free_mesh(move scenery)
+    d.free_mesh(move runways)
+    d.free_mesh(move sea)
+    d.free_mesh(move gate_next)
+    d.free_mesh(move gate_later)
+    d.free_texture(move map)
+    d.free_program(move world)
+    d.free_program(move water)
+    d.free_program(move sky)
+    d.free_program(move shadow)
+    d.free_program(move ui)
+}

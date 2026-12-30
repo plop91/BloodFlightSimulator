@@ -1,0 +1,198 @@
+/// The map: terrain heights, airports and the gate course.
+namespace flight.world
+
+/// Grid points per side, and metres between them.
+pub const GRID: u64 = 641
+pub const CELL: f32 = 64.0
+/// Distance from the centre of the map to each edge.
+pub const HALF: f32 = 20480.0
+/// Open sea beyond the map has this floor.
+priv const DEEP: f32 = -80.0
+
+pub struct World {
+    /// Row-major grid of `n * n` heights (x fastest, z rows from north to south); empty means flat
+    /// ground at y = 0.
+    pub heights: Vec<f32> = []
+    pub n: u64 = 0
+    pub cell: f32 = 64.0
+    pub airports: Vec<flight.Airport> = []
+}
+
+/// Runway positions; `pos.y` is the plateau height. Index 0 is the home airport.
+priv const AIRPORTS: [flight.Airport; 4] = [
+    flight.Airport { index: 0, pos: math.Vec3 { x: 3200.0, y: 14.0, z: 8600.0 }, heading: 1.5708, length: 2600.0, width: 45.0 },
+    flight.Airport { index: 1, pos: math.Vec3 { x: 10200.0, y: 52.0, z: -3600.0 }, heading: 0.1745, length: 2600.0, width: 45.0 },
+    flight.Airport { index: 2, pos: math.Vec3 { x: -10200.0, y: 130.0, z: 4600.0 }, heading: 2.7053, length: 2600.0, width: 45.0 },
+    flight.Airport { index: 3, pos: math.Vec3 { x: 1500.0, y: 38.0, z: -12200.0 }, heading: 1.2217, length: 2600.0, width: 45.0 },
+]
+
+/// Name of airport `i`.
+pub fn airport_name(i: u32) -> str {
+    match i {
+        0 => "Port Vermilion",
+        1 => "Eastmere",
+        2 => "Highmoor",
+        3 => "Northcape",
+        _ => "Unknown",
+    }
+}
+
+/// Flat, dry ground at y = 0 with one north-facing runway at the origin. For tests.
+pub fn World.flat() -> World { World { airports: [flight.Airport {}] } }
+
+/// Builds the island. The same map every time.
+pub fn World.generate() -> World {
+    let w = World { n: GRID, cell: CELL, heights: Vec.with_capacity(GRID * GRID) }
+    for a in AIRPORTS { w.airports.push(a) }
+    for iz in 0..GRID {
+        for ix in 0..GRID {
+            w.heights.push(shape(ix.to_f32() * CELL - HALF, iz.to_f32() * CELL - HALF))
+        }
+    }
+    w
+}
+
+/// Position of (x, z) in an airport's own axes: metres right of the centreline, and metres along
+/// the runway heading from its centre.
+priv fn local(a: flight.Airport, x: f32, z: f32) -> (f32, f32) {
+    let s = std.f32.sin(a.heading)
+    let c = std.f32.cos(a.heading)
+    let dx = x - a.pos.x
+    let dz = z - a.pos.z
+    (dx * c + dz * s, dx * s - dz * c)
+}
+
+/// World position of a point given in an airport's axes, `up` metres above its plateau.
+priv fn place(a: flight.Airport, right: f32, along: f32, up: f32) -> math.Vec3 {
+    let s = std.f32.sin(a.heading)
+    let c = std.f32.cos(a.heading)
+    math.Vec3.new(a.pos.x + right * c + along * s, a.pos.y + up, a.pos.z + right * s - along * c)
+}
+
+/// The land before airports are levelled into it.
+priv fn island(x: f32, z: f32) -> f32 {
+    let warp = fbm(x / 5200.0, z / 5200.0, 5, 11)
+    let r = std.f32.sqrt(x * x + z * z) / 17500.0
+    // Positive inland, about 1 in the middle, negative at sea.
+    let land = 1.0 - r + warp * 0.55
+    if land < 0.0 { return std.f32.max(land * 260.0, DEEP) }
+    let inland = ramp(0.0, 0.45, land)
+    let rolling = fbm(x / 2600.0, z / 2600.0, 5, 37) * 0.5 + 0.5
+    let hills = land * 60.0 + inland * rolling * rolling * 260.0
+    // One main range running north-west to south-east, and a smaller massif in the south-west.
+    let along = (x * 0.6 + z * 0.8) + 1200.0
+    let across = (x * 0.8 - z * 0.6) + 1500.0
+    let range = std.f32.exp(-(along * along) / 38000000.0 - (across * across) / 11000000.0)
+    let dx = x + 6500.0
+    let dz = z - 9500.0
+    let massif = std.f32.exp(-(dx * dx + dz * dz) / 7000000.0) * 0.45
+    let peaks = ridged(x / 4600.0, z / 4600.0, 6, 71) * (range + massif) * 2500.0
+    hills + peaks * inland
+}
+
+/// Final terrain height: the island with a plateau and an open approach valley at each airport.
+priv fn shape(x: f32, z: f32) -> f32 {
+    let h = island(x, z)
+    for a in AIRPORTS {
+        let (right, along) = local(a, x, z)
+        let t = right.abs()
+        let past = along.abs() - a.length * 0.5
+        if t > 5000.0 || past > 10000.0 { continue }
+        // Obstacle surface: at most 1.6% up the approach, steeper to the sides.
+        let limit = a.pos.y + std.f32.max(past - 400.0, 0.0) * 0.016 + std.f32.max(t - 450.0, 0.0) * 0.22
+        if h > limit { h = limit + (h - limit) * ramp(1500.0, 4500.0, t) }
+        let out_t = std.f32.max(t - 620.0, 0.0)
+        let out_s = std.f32.max(past - 420.0, 0.0)
+        let out = std.f32.sqrt(out_t * out_t + out_s * out_s)
+        h = mix(a.pos.y, h, ramp(0.0, 1100.0, out))
+    }
+    h
+}
+
+/// Terrain height at grid point (ix, iz).
+pub fn World.at(w: World, ix: u64, iz: u64) -> f32 { w.heights[iz * w.n + ix] }
+
+/// Height of the bare terrain at (x, z), negative under the sea: exactly the drawn triangle.
+/// Each cell is cut from its north-east to its south-west corner.
+pub fn World.terrain(w: World, x: f32, z: f32) -> f32 {
+    if w.n < 2 { return 0.0 }
+    let half = (w.n - 1).to_f32() * w.cell * 0.5
+    let gx = (x + half) / w.cell
+    let gz = (z + half) / w.cell
+    let last = (w.n - 1).to_f32()
+    if !(gx >= 0.0 && gz >= 0.0 && gx < last && gz < last) { return DEEP }
+    let ix = gx.to_u64()
+    let iz = gz.to_u64()
+    let fx = gx - ix.to_f32()
+    let fz = gz - iz.to_f32()
+    let ne = w.at(ix + 1, iz)
+    let sw = w.at(ix, iz + 1)
+    if fx + fz <= 1.0 {
+        let nw = w.at(ix, iz)
+        nw + (ne - nw) * fx + (sw - nw) * fz
+    } else {
+        let se = w.at(ix + 1, iz + 1)
+        se + (sw - se) * (1.0 - fx) + (ne - se) * (1.0 - fz)
+    }
+}
+
+/// Height of the surface an aircraft would meet at (x, z): the terrain, or the sea at 0.
+pub fn World.ground(w: World, x: f32, z: f32) -> f32 { std.f32.max(w.terrain(x, z), 0.0) }
+
+/// Whether (x, z) is open water.
+pub fn World.is_water(w: World, x: f32, z: f32) -> bool { w.terrain(x, z) < 0.0 }
+
+/// Upward unit normal of the terrain at (x, z), smoothed over about one cell.
+pub fn World.normal(w: World, x: f32, z: f32) -> math.Vec3 {
+    let d = w.cell
+    let dx = w.terrain(x + d, z) - w.terrain(x - d, z)
+    let dz = w.terrain(x, z + d) - w.terrain(x, z - d)
+    math.Vec3.new(-dx, 2.0 * d, -dz).normalize_or_zero()
+}
+
+/// Highest surface within `radius` of (x, z).
+priv fn highest(w: World, x: f32, z: f32, radius: f32) -> f32 {
+    let top: f32 = 0.0
+    for i in 0..21i32 {
+        for j in 0..21i32 {
+            let ox = (i - 10).to_f32() * 0.1 * radius
+            let oz = (j - 10).to_f32() * 0.1 * radius
+            top = std.f32.max(top, w.ground(x + ox, z + oz))
+        }
+    }
+    top
+}
+
+/// Corners of the course; heights are found from the terrain. It opens on the climb-out of
+/// airport 0 and closes on its approach.
+priv const GATES: [math.Vec2; 10] = [
+    math.Vec2 { x: 8200.0, y: 8600.0 },
+    math.Vec2 { x: 12300.0, y: 5600.0 },
+    math.Vec2 { x: 12600.0, y: 600.0 },
+    math.Vec2 { x: 11200.0, y: -7000.0 },
+    math.Vec2 { x: 6500.0, y: -11600.0 },
+    math.Vec2 { x: -1500.0, y: -13200.0 },
+    math.Vec2 { x: -8000.0, y: -9500.0 },
+    math.Vec2 { x: -12300.0, y: -2500.0 },
+    math.Vec2 { x: -11800.0, y: 6200.0 },
+    math.Vec2 { x: -4500.0, y: 13200.0 },
+]
+
+/// Gate centres to fly through, in order: a scenic loop from airport 0. Straight lines between
+/// neighbouring gates clear the ground by at least 100 m.
+pub fn course(w: World) -> Vec<math.Vec3> {
+    let gates: Vec<math.Vec3> = []
+    for g in GATES { gates.push(math.Vec3.new(g.x, highest(w, g.x, g.y, 500.0) + 220.0, g.y)) }
+    for i in 1..gates.len() {
+        let a = gates[i - 1]
+        let b = gates[i]
+        let lift: f32 = 0.0
+        for k in 0..65u32 {
+            let p = a.lerp(b, k.to_f32() / 64.0)
+            lift = std.f32.max(lift, highest(w, p.x, p.z, 150.0) + 130.0 - p.y)
+        }
+        gates[i - 1] = math.Vec3.new(a.x, a.y + lift, a.z)
+        gates[i] = math.Vec3.new(b.x, b.y + lift, b.z)
+    }
+    gates
+}

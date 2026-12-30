@@ -1,0 +1,232 @@
+/// Entry point: opens the window and runs the frame loop.
+namespace flight
+
+/// Command-line options, for demos and automated screenshots.
+struct Options {
+    demo: bool = false
+    aircraft: u64 = 0
+    start: u64 = 0
+    time: u64 = 1
+    weather: u64 = 1
+    view: u64 = 0
+    /// Write a BMP here after `at` simulated seconds, then quit.
+    shot: Option<str> = .None
+    at: f32 = 5.0
+    menu: bool = false
+}
+
+priv const USAGE: str = """
+    Blood Flight
+
+      flight.exe [options]
+
+      --demo             start with the AI pilot flying
+      --aircraft 0..4    trainer, aerobat, commuter, airliner, fighter
+      --start 0..4       airport, or 4 to start in the air
+      --time 0..4        dawn, morning, midday, sunset, night
+      --weather 0..3     clear, fair, breezy, overcast
+      --view 0..3        chase, cockpit, orbit, fly-by
+      --shot FILE.bmp    save a picture after --at seconds (default 5) and quit
+      --menu             with --shot: picture the start menu instead
+    """
+
+priv fn parse(args: Vec<str>) -> Options fails { std.Malformed, std.Overflow } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if flag == "--demo" {
+            o.demo = true
+            continue
+        }
+        if flag == "--menu" {
+            o.menu = true
+            continue
+        }
+        if i >= args.len() { fail std.Malformed { at: i } }
+        let value = args[i].clone()
+        i += 1
+        match flag {
+            "--aircraft" => o.aircraft = std.num.min(std.num.parse_u64(value)?, 4)
+            "--start" => o.start = std.num.min(std.num.parse_u64(value)?, 4)
+            "--time" => o.time = std.num.min(std.num.parse_u64(value)?, 4)
+            "--weather" => o.weather = std.num.min(std.num.parse_u64(value)?, 3)
+            "--view" => o.view = std.num.min(std.num.parse_u64(value)?, 3)
+            "--at" => o.at = std.num.parse_f64(value)?.to_f32()
+            "--shot" => o.shot = .Some(value)
+            _ => fail std.Malformed { at: i }
+        }
+    }
+    o
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        // Swap `Pilot.Autopilot` for your own layer to let another AI fly.
+        provide { flight.platform.Native, flight.platform.Driver, std.sys.Host, flight.ai.Pilot.Autopilot } {
+            let options = parse(std.os.args()) catch { _ => {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2
+            } }
+            try {
+                run(options)?
+                0
+            } catch {
+                flight.gpu.GpuError.Shader(log) => { std.sys.Stdio.eprintln("A shader did not compile:\n$log"); 1 }
+                flight.gpu.GpuError.MissingFunction(name) => { std.sys.Stdio.eprintln("The graphics driver lacks $name; OpenGL 3.3 is needed."); 1 }
+                flight.platform.WindowError.NoWindow => { std.sys.Stdio.eprintln("Could not open a window."); 1 }
+                flight.platform.WindowError.NoPixelFormat | flight.platform.WindowError.NoContext => { std.sys.Stdio.eprintln("Could not start OpenGL 3.3."); 1 }
+                std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Could not write $path"); 1 }
+            }
+        }
+    }
+}
+
+/// The renderer's view of a GPU font atlas.
+priv fn canvas_font(f: flight.gpu.Font) -> flight.render.Font {
+    let a = f.uv(' ')
+    let next = f.uv('!')
+    let below = f.uv('0')
+    flight.render.Font { cell_w: f.cell_w, cell_h: f.cell_h, u0: a.0, v0: a.1, du: next.0 - a.0, dv: below.1 - a.1 }
+}
+
+priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, flight.ai.Pilot, std.sys.Fs, std.sys.Stdio }
+    fails { flight.gpu.GpuError, flight.platform.WindowError, std.sys.IoError } {
+    let window = flight.platform.Window.open("Blood Flight", flight.platform.WindowOptions { width: 1600, height: 900 })?
+    defer flight.platform.Window.close(move window)
+    let gpu = flight.gpu.Device.open()?
+    defer flight.gpu.Device.close(move gpu)
+    let font = gpu.font(44)
+    let audio = flight.platform.Audio.open()
+    defer flight.platform.Audio.close(move audio)
+
+    let g = Game.new(flight.world.World.generate())
+    g.setup = Setup { aircraft: o.aircraft, start: o.start, time: o.time, weather: o.weather, ai: o.demo }
+    for _ in 0..o.view { g.eye.view = g.eye.view.next() }
+    let scene = flight.render.Scene.new(gpu, g.world)?
+    let canvas = flight.render.Canvas.new(canvas_font(font))
+    let photo = o.shot.is_some()
+    if o.demo || (photo && !o.menu) { g.begin() } else { g.open_menu() }
+
+    let shown = flight.sim.KINDS.len()
+    let seat = math.Vec3 {}
+    let radius: f32 = 10.0
+    let last = flight.platform.now()
+    let elapsed: f32 = 0.0
+    while !window.should_close() && !g.quit {
+        let input = window.poll()
+        let now = flight.platform.now()
+        // Photos use a fixed step so that they repeat exactly.
+        let dt: f32 = if photo { 1.0 / 60.0 } else { std.f32.clamp((now - last).to_f32(), 0.0, 0.05) }
+        last = now
+        elapsed += dt
+        if photo { input = Input {} }
+        // A window dragged behind others should not fly itself into a hill.
+        if !input.focused && !photo && !o.demo && g.screen is .Flying && !g.ai { g.screen = .Paused }
+        if input.hit(KEY_F11) { window.toggle_fullscreen() }
+        if input.hit('N') {
+            audio.muted = !audio.muted
+            g.say(if audio.muted { "Sound off" } else { "Sound on" })
+        }
+
+        let flying = g.screen is .Flying && !g.help
+        window.capture_mouse(flying && input.focused && !photo && ((g.hands.mouse_fly && !g.ai) || g.looking(input)))
+        if flying { g.eye.look(input, g.looking(input), dt) }
+        g.update(input, dt)
+
+        if shown != g.setup.aircraft {
+            let m = flight.render.model(g.spec)
+            seat = m.eye
+            radius = m.radius
+            scene.set_aircraft(gpu, move m)
+            shown = g.setup.aircraft
+        }
+        if g.thump > 0.0 { audio.synth.touchdown(g.thump) }
+        if g.bang { audio.synth.crash() }
+        let live = g.screen is .Flying
+        audio.update(flight.platform.Sound {
+            engine: g.spec.engine
+            level: if live { g.state.engine } else { -1.0 }
+            airspeed: if live { g.data.airspeed } else { 0.0 }
+            stall: live && g.data.stalled && !g.data.on_ground
+            volume: if photo { 0.0 } else { 0.5 }
+        })
+
+        if window.width > 0 && window.height > 0 {
+            draw(gpu, scene, mut canvas, mut g, font, window.width, window.height, input.pad.connected, seat, radius, dt)
+            if o.shot is .Some(path) && elapsed >= o.at {
+                std.sys.Fs.write(path, flight.gpu.bmp(window.width, window.height, gpu.read_pixels(window.width, window.height)))?
+                std.sys.Stdio.eprintln("t=$elapsed speed=${g.data.airspeed} alt=${g.data.altitude} gates=${g.course.passed} gl=${gpu.error()}")
+                break
+            }
+        }
+        window.swap()
+    }
+    scene.close(gpu)
+    gpu.free_texture(move font.texture)
+}
+
+/// Draws one frame: the world, then the overlay.
+priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.render.Canvas, mut g: Game, font: flight.gpu.Font,
+    width: i32, height: i32, pad: bool, seat: math.Vec3, radius: f32, dt: f32) needs { flight.platform.Native, flight.platform.Driver } {
+    let menu = g.screen is .Menu
+    let camera = if menu { showroom(g, radius) } else { g.eye.camera(g.state, g.data, g.world, seat, radius, if g.screen is .Paused { 0.0 } else { dt }) }
+    let frame = flight.render.Frame {
+        camera: move camera
+        air: flight.render.Atmosphere.at(g.hour(), g.cloud())
+        time: g.time, width, height, state: g.state
+        shadow_ground: std.f32.max(g.world.ground(g.state.pos.x, g.state.pos.z), 0.0)
+    }
+    let none: Vec<math.Vec3> = []
+    if menu { scene.draw(gpu, frame, none, 0) } else { scene.draw(gpu, frame, g.course.gates, g.course.next) }
+
+    c.begin(width.to_f32(), height.to_f32())
+    if menu {
+        flight.render.menu(mut c, g.menu_view(pad))
+    } else {
+        // The map picture goes under its markers.
+        c.image(flight.render.minimap_rect(c), 0.0, 0.0, 1.0, 1.0, flight.render.Color {})
+        scene.draw_ui(gpu, width, height, c.verts, scene.map, true)
+        c.begin(width.to_f32(), height.to_f32())
+        overlay(mut c, g, frame)
+    }
+    if g.help { flight.render.help(mut c) }
+    scene.draw_ui(gpu, width, height, c.verts, font.texture, false)
+}
+
+/// Flight instruments, map markers and messages.
+priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame) {
+    let cockpit = g.eye.view is .Cockpit
+    let target = g.course.target()
+    flight.render.gate_marker(mut c, frame.view_proj(), target, target.distance(g.state.pos), "GATE ${g.course.next + 1}")
+    flight.render.hud(mut c, flight.render.HudView {
+        spec: g.spec, state: g.state, data: g.data, controls: g.controls
+        style: if cockpit { .Conformal } else { .Compact }
+        focal: 0.5 * c.height / std.f32.tan(frame.camera.fov * 0.5)
+        title: flight.sim.name(g.kind())
+        subtitle: if g.ai { "AI PILOT" } else if g.hands.assist { "ASSIST ON" } else { "ASSIST OFF" }
+        notice: g.notice.clone()
+        stick: if g.hands.mouse_fly && !g.ai { .Some((g.hands.mouse_x, g.hands.mouse_y)) } else { .None }
+    })
+    flight.render.minimap(mut c, flight.render.MapView {
+        world_size: flight.world.HALF * 2.0
+        pos: g.state.pos, heading: g.data.heading
+        airports: g.world.airports.clone(), gate: .Some(target)
+    })
+    if !g.help {
+        match g.screen {
+            .Paused => flight.render.pause(mut c)
+            .Crashed => flight.render.crashed(mut c, g.state.crash)
+            _ => {}
+        }
+    }
+}
+
+/// A slow turn around the parked aircraft, framed right of the menu.
+priv fn showroom(g: Game, radius: f32) -> flight.render.Camera {
+    let rot = heading_rot(g.data.heading).mul(math.Quat.from_rotation_y(2.5 + g.time * 0.12)).mul(math.Quat.from_rotation_x(-0.16))
+    let pos = g.state.pos.add(rot.mul_vec3(math.Vec3.new(-radius * 0.75, 0.0, radius * 2.7)))
+    pos.y = std.f32.max(pos.y, g.world.ground(pos.x, pos.z) + 1.0)
+    flight.render.Camera { pos, rot, fov: 0.8 }
+}

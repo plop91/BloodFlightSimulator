@@ -1,0 +1,247 @@
+/// The game's rules: what the player picked, what is happening, and one frame of simulation.
+namespace flight
+
+@derive(Copy, Eq)
+pub enum Screen { Menu, Flying, Paused, Crashed }
+
+const WEATHERS: [(str, f32, f32, f32); 4] = [("Clear", 0.12, 1.5, 0.0), ("Fair", 0.40, 4.0, 0.5), ("Breezy", 0.55, 8.0, 1.8), ("Overcast", 0.95, 6.0, 1.0)]
+const TIMES: [(str, f32); 5] = [("Dawn", 6.7), ("Morning", 9.5), ("Midday", 13.0), ("Sunset", 17.4), ("Night", 22.0)]
+const MENU_ROWS: u64 = 4
+
+/// Choices from the start menu.
+@derive(Copy)
+pub struct Setup {
+    pub aircraft: u64 = 0
+    /// An airport index, or one past the last for an airborne start.
+    pub start: u64 = 0
+    pub time: u64 = 1
+    pub weather: u64 = 1
+    /// Start with the AI pilot flying.
+    pub ai: bool = false
+    pub cursor: u64 = 0
+}
+
+pub struct Game {
+    pub world: flight.world.World
+    pub setup: Setup = Setup {}
+    pub screen: Screen = .Menu
+    pub help: bool = false
+    pub quit: bool = false
+    pub hands: Hands = Hands {}
+    pub eye: Eye = Eye {}
+    pub spec: AircraftSpec = AircraftSpec {}
+    pub state: AircraftState = AircraftState {}
+    pub data: FlightData = FlightData {}
+    /// What flew the last step, whoever was in charge.
+    pub controls: Controls = Controls {}
+    pub ai: bool = false
+    pub course: flight.ai.Course = flight.ai.Course {}
+    pub notice: str = ""
+    pub time: f32 = 0.0
+    /// Sound cues raised this frame: touchdown strength, and whether we crashed.
+    pub thump: f32 = 0.0
+    pub bang: bool = false
+    priv notice_left: f32 = 0.0
+    priv ai_clock: f32 = 0.0
+}
+
+pub fn Game.new(move world: flight.world.World) -> Game {
+    let g = Game { world }
+    g.preview()
+    g
+}
+
+pub fn Game.kind(g: Game) -> AircraftKind { flight.sim.KINDS[g.setup.aircraft] }
+
+pub fn Game.hour(g: Game) -> f32 { TIMES[g.setup.time].1 }
+
+pub fn Game.cloud(g: Game) -> f32 { WEATHERS[g.setup.weather].1 }
+
+pub fn Game.wind(g: Game) -> Wind {
+    let w = WEATHERS[g.setup.weather]
+    Wind { steady: heading_dir(1.1).scale(w.2), turbulence: w.3 }
+}
+
+pub fn Game.say(mut g: Game, text: str) {
+    g.notice = text.clone()
+    g.notice_left = 2.5
+}
+
+/// Parks the selected aircraft on a runway behind the menu.
+priv fn Game.preview(mut g: Game) {
+    g.spec = flight.sim.spec(g.kind())
+    let field = g.world.airports[if g.setup.start < g.world.airports.len() { g.setup.start } else { 0 }]
+    g.state = flight.sim.spawn_runway(g.spec, field)
+    g.data = FlightData { heading: field.heading, on_ground: true }
+    g.controls = Controls { brake: 1.0 }
+}
+
+pub fn Game.open_menu(mut g: Game) {
+    g.screen = .Menu
+    g.help = false
+    g.preview()
+}
+
+/// Starts, or restarts, the flight the menu describes.
+pub fn Game.begin(mut g: Game) {
+    g.spec = flight.sim.spec(g.kind())
+    let grounded = g.setup.start < g.world.airports.len()
+    let field = g.world.airports[if grounded { g.setup.start } else { 0 }]
+    g.state = if grounded {
+        flight.sim.spawn_runway(g.spec, field)
+    } else {
+        flight.sim.spawn_air(g.spec, field.pos.add(math.Vec3.new(-2500.0, 600.0, 0.0)), field.heading, g.spec.v_cruise * 0.9)
+    }
+    g.data = FlightData { heading: field.heading, on_ground: grounded, airspeed: g.state.vel.length(), altitude: g.state.pos.y }
+    g.hands = g.hands.ready(grounded, if grounded { 0.0 } else { 0.7 }, if grounded { 0.25 } else { 0.0 }, 0.0)
+    g.controls = g.hands.controls
+    g.course = flight.ai.Course { gates: flight.world.course(g.world), looped: true, runway_heading: field.heading }
+    g.ai = g.setup.ai
+    g.ai_clock = 0.0
+    g.screen = .Flying
+    g.help = false
+    g.eye.jump()
+    g.say(if g.ai { "The AI pilot is flying. Press T to take over." } else if grounded { "Hold Shift for throttle, then pull back gently." } else { "You have control." })
+}
+
+priv fn cycle(at: u64, n: u64, step: i32) -> u64 { (at + n + (if step > 0 { 1u64 } else { n - 1 })) % n }
+
+/// Moves through the start menu.
+pub fn Game.menu_input(mut g: Game, i: Input) {
+    let up = i.hit(KEY_UP) || i.hit('W') || i.pad.hit(PAD_UP)
+    let down = i.hit(KEY_DOWN) || i.hit('S') || i.pad.hit(PAD_DOWN)
+    let left = i.hit(KEY_LEFT) || i.hit('A') || i.pad.hit(PAD_LEFT)
+    let right = i.hit(KEY_RIGHT) || i.hit('D') || i.pad.hit(PAD_RIGHT)
+    let s = g.setup
+    let kinds = flight.sim.KINDS.len()
+    // Up and down walk the aircraft list and carry on into the options below it.
+    if down {
+        if s.cursor == 0 && s.aircraft + 1 < kinds { s.aircraft += 1 } else if s.cursor < MENU_ROWS { s.cursor += 1 }
+    }
+    if up {
+        if s.cursor > 0 { s.cursor -= 1 } else if s.aircraft > 0 { s.aircraft -= 1 }
+    }
+    if left || right {
+        let step: i32 = if right { 1 } else { -1 }
+        match s.cursor {
+            0 => s.aircraft = cycle(s.aircraft, kinds, step)
+            1 => s.start = cycle(s.start, g.world.airports.len() + 1, step)
+            2 => s.time = cycle(s.time, TIMES.len(), step)
+            3 => s.weather = cycle(s.weather, WEATHERS.len(), step)
+            _ => s.ai = !s.ai
+        }
+    }
+    let moved = s.aircraft != g.setup.aircraft || s.start != g.setup.start
+    g.setup = s
+    if moved { g.preview() }
+    if i.hit(KEY_ENTER) || i.pad.hit(PAD_A) { g.begin() }
+}
+
+pub fn Game.menu_view(g: Game, gamepad: bool) -> flight.render.MenuView {
+    let s = g.setup
+    let list: Vec<flight.render.MenuAircraft> = []
+    for k in flight.sim.KINDS {
+        list.push(flight.render.MenuAircraft { name: flight.sim.name(k), blurb: flight.sim.blurb(k), spec: flight.sim.spec(k) })
+    }
+    let start = if s.start < g.world.airports.len() { flight.world.airport_name(s.start.to_u32()) } else { "In the air" }
+    flight.render.MenuView {
+        aircraft: list, selected: s.aircraft, cursor: s.cursor, gamepad
+        rows: [
+            flight.render.MenuRow { label: "Start", value: start },
+            flight.render.MenuRow { label: "Time", value: TIMES[s.time].0.clone() },
+            flight.render.MenuRow { label: "Weather", value: WEATHERS[s.weather].0.clone() },
+            flight.render.MenuRow { label: "Pilot", value: if s.ai { "AI" } else { "You" } },
+        ]
+    }
+}
+
+/// Whether the mouse steers the camera instead of the stick.
+pub fn Game.looking(g: Game, i: Input) -> bool { i.down[KEY_RMB] || g.eye.view is .Orbit }
+
+/// Handles the keys that work during a flight.
+priv fn Game.flight_input(mut g: Game, i: Input) {
+    if i.hit('C') || i.pad.hit(PAD_Y) {
+        g.eye.view = g.eye.view.next()
+        g.eye.jump()
+        g.eye.zoom = 1.0
+        g.say(match g.eye.view {
+            .Chase => "Chase camera"
+            .Cockpit => "Cockpit"
+            .Orbit => "Orbit camera: move the mouse"
+            .Flyby => "Fly-by camera"
+        })
+    }
+    if i.hit('T') || i.pad.hit(PAD_X) {
+        g.ai = !g.ai
+        g.ai_clock = 0.0
+        if !g.ai { g.hands = g.hands.take(g.controls, g.data.pitch) }
+        g.say(if g.ai { "The AI pilot has control" } else { "You have control" })
+    }
+    if i.hit('M') {
+        g.hands.mouse_fly = !g.hands.mouse_fly
+        g.hands.mouse_x = 0.0
+        g.hands.mouse_y = 0.0
+        g.say(if g.hands.mouse_fly { "Mouse flying on" } else { "Mouse flying off" })
+    }
+    if i.hit('L') {
+        g.hands.assist = !g.hands.assist
+        g.say(if g.hands.assist { "Flight assist on" } else { "Flight assist off" })
+    }
+    if i.hit('P') { g.screen = .Paused }
+}
+
+/// Advances the game by `dt` seconds. The AI pilot is whichever `flight.ai.Pilot` layer is provided.
+pub fn Game.update(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot } {
+    g.thump = 0.0
+    g.bang = false
+    g.notice_left -= dt
+    if g.notice_left <= 0.0 { g.notice.clear() }
+    if !(g.screen is .Paused) { g.time += dt }
+    if i.hit('H') || i.hit(KEY_F1) { g.help = !g.help }
+
+    if i.hit(KEY_ESC) || i.pad.hit(PAD_START) {
+        if g.help { g.help = false } else if g.screen is .Menu { g.quit = i.hit(KEY_ESC) } else { g.open_menu() }
+        return
+    }
+    if g.help { return }
+    match g.screen {
+        .Menu => g.menu_input(i)
+        .Paused => {
+            if i.hit('P') { g.screen = .Flying }
+            if i.hit('R') || i.pad.hit(PAD_BACK) { g.begin() }
+        }
+        .Crashed => if i.hit('R') || i.pad.hit(PAD_BACK) { g.begin() }
+        .Flying => {
+            if i.hit('R') || i.pad.hit(PAD_BACK) {
+                g.begin()
+                return
+            }
+            g.flight_input(i)
+            if g.screen is .Flying { g.fly(i, dt) }
+        }
+    }
+}
+
+priv fn Game.fly(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot } {
+    if g.ai {
+        g.ai_clock -= dt
+        if g.ai_clock <= 0.0 {
+            g.ai_clock = std.f32.max(g.ai_clock + 1.0 / flight.ai.CONTROL_HZ.to_f32(), 0.0)
+            let seen = flight.ai.observe(g.spec, g.state, g.data, g.world, g.course.goal(g.spec))
+            g.controls = flight.ai.Pilot.act(seen).to_controls()
+        }
+    } else {
+        g.hands.update(i, g.state, g.data, g.looking(i), dt)
+        g.controls = g.hands.controls
+    }
+
+    let before = g.state.pos
+    let was = g.data
+    g.data = flight.sim.step(g.spec, g.world, g.wind(), g.controls, mut g.state, dt)
+    if g.data.on_ground && !was.on_ground { g.thump = clamp01(-was.vertical_speed / 3.0) }
+    if g.course.advance(before, g.state.pos) { g.say("Gate ${g.course.passed} passed") }
+    if !(g.state.crash is .None) {
+        g.screen = .Crashed
+        g.bang = true
+    }
+}

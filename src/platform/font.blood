@@ -1,0 +1,63 @@
+/// A monospaced font atlas drawn by GDI: white glyphs whose alpha is their coverage.
+namespace flight.gpu
+
+/// Glyph `c` (32..126) sits in cell `c - 32` of a 16 by 6 grid; the last cell is solid white.
+@derive(Copy)
+pub struct Font {
+    pub texture: Texture = Texture {}
+    /// Advance and line height in pixels; draw glyphs at this size for crisp text.
+    pub cell_w: f32 = 0.0
+    pub cell_h: f32 = 0.0
+}
+
+priv const COLUMNS: u64 = 16
+priv const ROWS: u64 = 6
+/// Empty border around each glyph so filtering never picks up a neighbour.
+priv const PAD: u64 = 4
+
+/// Texture rectangle `(u0, v0, u1, v1)` of an ASCII character; anything else gives '?'.
+pub fn Font.uv(f: Font, c: u8) -> (f32, f32, f32, f32) {
+    let code: u8 = if c >= 32 && c < 127 { c } else { '?' }
+    let i = (code - 32).to_u64()
+    let w = f.texture.width.to_f32()
+    let h = f.texture.height.to_f32()
+    let pad = PAD.to_f32()
+    let x = (i % COLUMNS).to_f32() * (f.cell_w + 2.0 * pad) + pad
+    let y = (i / COLUMNS).to_f32() * (f.cell_h + 2.0 * pad) + pad
+    (x / w, y / h, (x + f.cell_w) / w, (y + f.cell_h) / h)
+}
+
+/// A texture coordinate that is solid white, for shapes batched with text.
+pub fn Font.white(f: Font) -> (f32, f32) {
+    let c = COLUMNS.to_f32()
+    let r = ROWS.to_f32()
+    ((c - 0.5) / c, (r - 0.5) / r)
+}
+
+/// Draws anti-aliased Consolas `px` pixels tall into a new texture.
+pub fn Device.font(d: Device, px: i32) -> Font needs { Gl, GlExt, flight.platform.Win, flight.platform.Memory } {
+    let dc = flight.platform.Win.compatible_dc(0)
+    let face = flight.platform.Win.create_font(-px, 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 4, 1, c"Consolas")
+    let old_face = flight.platform.Win.select(dc, face)
+    let (cw, ch) = flight.platform.text_cell(dc)
+    let step_x = cw + 2 * PAD
+    let step_y = ch + 2 * PAD
+    let w = step_x * COLUMNS
+    let h = step_y * ROWS
+    let raw = flight.platform.draw_glyphs(dc, w, h, { i => ((i % COLUMNS) * step_x + PAD, (i / COLUMNS) * step_y + PAD) })
+    let _ = flight.platform.Win.select(dc, old_face)
+    let _ = flight.platform.Win.delete_object(face)
+    let _ = flight.platform.Win.delete_dc(dc)
+
+    let pixels: Vec<u8> = Vec.filled(w * h * 4, 255)
+    for i in 0..w * h {
+        // Inset, so the cells above and beside it stay clean.
+        let solid = i % w >= step_x * (COLUMNS - 1) + 2 * PAD && i / w >= step_y * (ROWS - 1) + 2 * PAD
+        pixels[i * 4 + 3] = if solid { 255 } else { raw[i * 4 + 1] }
+    }
+    Font {
+        texture: d.texture(w.to_i32(), h.to_i32(), pixels, .Mipmapped, .Clamp)
+        cell_w: cw.to_f32()
+        cell_h: ch.to_f32()
+    }
+}

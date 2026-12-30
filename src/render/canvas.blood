@@ -1,0 +1,284 @@
+/// 2D drawing for the overlay: appends `Vertex2` triangles in pixels from the top-left corner.
+/// Every length passed in is in pixels; multiply design units by `c.scale` with `c.px(..)`.
+namespace flight.render
+
+@derive(Copy, Eq)
+pub struct Color {
+    pub r: f32 = 1.0
+    pub g: f32 = 1.0
+    pub b: f32 = 1.0
+    pub a: f32 = 1.0
+}
+
+pub fn Color.alpha(c: Color, a: f32) -> Color { Color { a: c.a * a, ..c } }
+
+@derive(Copy)
+pub struct Rect {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+/// A monospaced glyph atlas holding ASCII 32..126 in rows of sixteen.
+@derive(Copy)
+pub struct Font {
+    /// Cell size in atlas pixels; only the ratio matters here.
+    pub cell_w: f32 = 9.0
+    pub cell_h: f32 = 16.0
+    /// Texture coordinates of the first cell, and the step to the next column and row.
+    pub u0: f32 = 0.0
+    pub v0: f32 = 0.0
+    pub du: f32 = 0.0625
+    pub dv: f32 = 0.125
+}
+
+@derive(Copy, Eq)
+pub enum Align { Left, Center, Right }
+
+pub struct Canvas {
+    pub verts: Vec<flight.Vertex2> = []
+    pub width: f32 = 1920.0
+    pub height: f32 = 1080.0
+    /// Pixels per design unit; screens are designed for 1920 x 1080.
+    pub scale: f32 = 1.0
+    pub font: Font = Font {}
+    priv clip: Option<Rect> = .None
+}
+
+pub fn Canvas.new(font: Font) -> Canvas { Canvas { font } }
+
+/// Starts a new frame, keeping the vertex buffer's storage.
+pub fn Canvas.begin(mut c: Canvas, width: f32, height: f32) {
+    c.verts.clear()
+    c.width = std.f32.max(width, 1.0)
+    c.height = std.f32.max(height, 1.0)
+    c.scale = std.f32.max(std.f32.min(c.width / 1920.0, c.height / 1080.0), 0.4)
+    c.clip = .None
+}
+
+/// Design units to pixels.
+pub fn Canvas.px(c: Canvas, units: f32) -> f32 { units * c.scale }
+
+/// Confines drawing to `r` until `unclip`.
+pub fn Canvas.clip_to(mut c: Canvas, r: Rect) { c.clip = .Some(r) }
+
+pub fn Canvas.unclip(mut c: Canvas) { c.clip = .None }
+
+priv fn corner(x: f32, y: f32, col: Color) -> flight.Vertex2 {
+    flight.Vertex2 { x, y, r: col.r, g: col.g, b: col.b, a: col.a }
+}
+
+priv fn mix2(p: flight.Vertex2, q: flight.Vertex2, t: f32) -> flight.Vertex2 {
+    flight.Vertex2 {
+        x: mixf(p.x, q.x, t), y: mixf(p.y, q.y, t), u: mixf(p.u, q.u, t), v: mixf(p.v, q.v, t)
+        r: mixf(p.r, q.r, t), g: mixf(p.g, q.g, t), b: mixf(p.b, q.b, t), a: mixf(p.a, q.a, t)
+    }
+}
+
+/// Signed distance inside clip edge `side`.
+priv fn inside(r: Rect, side: u64, p: flight.Vertex2) -> f32 {
+    match side {
+        0 => p.x - r.x
+        1 => r.x + r.w - p.x
+        2 => p.y - r.y
+        _ => r.y + r.h - p.y
+    }
+}
+
+/// The one place triangles enter the buffer; cuts them against the clip rectangle.
+priv fn Canvas.push(mut c: Canvas, p: flight.Vertex2, q: flight.Vertex2, s: flight.Vertex2) {
+    let whole = if c.clip is .Some(r) {
+        let ok = true
+        for side in 0..4u64 {
+            if inside(r, side, p) < 0.0 || inside(r, side, q) < 0.0 || inside(r, side, s) < 0.0 { ok = false }
+        }
+        ok
+    } else {
+        true
+    }
+    if whole {
+        c.verts.push(p)
+        c.verts.push(q)
+        c.verts.push(s)
+        return
+    }
+    let r = c.clip ?? return
+    // Sutherland-Hodgman; a triangle cut by four edges has at most seven corners.
+    let poly: [flight.Vertex2; 8] = [p; 8]
+    poly[1] = q
+    poly[2] = s
+    let n: u64 = 3
+    for side in 0..4u64 {
+        let out: [flight.Vertex2; 8] = [p; 8]
+        let k: u64 = 0
+        for i in 0..n {
+            let a = poly[i]
+            let b = poly[(i + 1) % n]
+            let da = inside(r, side, a)
+            let db = inside(r, side, b)
+            if da >= 0.0 {
+                out[k] = a
+                k += 1
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                out[k] = mix2(a, b, da / (da - db))
+                k += 1
+            }
+        }
+        poly = out
+        n = k
+        if n < 3 { return }
+    }
+    for i in 1..(n - 1) {
+        c.verts.push(poly[0])
+        c.verts.push(poly[i])
+        c.verts.push(poly[i + 1])
+    }
+}
+
+pub fn Canvas.triangle(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, col: Color) {
+    c.push(corner(x0, y0, col), corner(x1, y1, col), corner(x2, y2, col))
+}
+
+pub fn Canvas.rect(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, col: Color) { c.gradient(x, y, w, h, col, col) }
+
+/// A rectangle fading from `left` to `right`.
+pub fn Canvas.gradient(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, left: Color, right: Color) {
+    let a = corner(x, y, left)
+    let b = corner(x + w, y, right)
+    let d = corner(x + w, y + h, right)
+    let e = corner(x, y + h, left)
+    c.push(a, b, d)
+    c.push(a, d, e)
+}
+
+/// A textured quad covering `r`, tinted by `col`.
+pub fn Canvas.image(mut c: Canvas, r: Rect, u0: f32, v0: f32, u1: f32, v1: f32, col: Color) {
+    let a = flight.Vertex2 { u: u0, v: v0, ..corner(r.x, r.y, col) }
+    let b = flight.Vertex2 { u: u1, v: v0, ..corner(r.x + r.w, r.y, col) }
+    let d = flight.Vertex2 { u: u1, v: v1, ..corner(r.x + r.w, r.y + r.h, col) }
+    let e = flight.Vertex2 { u: u0, v: v1, ..corner(r.x, r.y + r.h, col) }
+    c.push(a, b, d)
+    c.push(a, d, e)
+}
+
+/// A line of the given thickness with softened edges.
+pub fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, col: Color) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 0.001 { return }
+    let nx = -dy / len
+    let ny = dx / len
+    let core = std.f32.max(thick * 0.5 - 0.5, 0.0)
+    let rim = core + 1.0
+    let clear = col.alpha(0.0)
+    let spans: [(f32, f32, Color, Color); 3] = [(-rim, -core, clear, col), (-core, core, col, col), (core, rim, col, clear)]
+    for (from, to, ca, cb) in spans {
+        let a = corner(x0 + nx * from, y0 + ny * from, ca)
+        let b = corner(x1 + nx * from, y1 + ny * from, ca)
+        let d = corner(x1 + nx * to, y1 + ny * to, cb)
+        let e = corner(x0 + nx * to, y0 + ny * to, cb)
+        c.push(a, b, d)
+        c.push(a, d, e)
+    }
+}
+
+pub fn Canvas.polyline(mut c: Canvas, points: [(f32, f32)], thick: f32, col: Color) {
+    if points.len() < 2 { return }
+    for i in 0..(points.len() - 1) { c.line(points[i].0, points[i].1, points[i + 1].0, points[i + 1].1, thick, col) }
+}
+
+/// Screen point at `angle` clockwise from up.
+priv fn dial(cx: f32, cy: f32, r: f32, angle: f32) -> (f32, f32) { (cx + r * std.f32.sin(angle), cy - r * std.f32.cos(angle)) }
+
+/// An arc between two angles measured clockwise from straight up.
+pub fn Canvas.arc(mut c: Canvas, cx: f32, cy: f32, r: f32, from: f32, to: f32, thick: f32, col: Color) {
+    let n = std.num.max<u64>(((to - from).abs() * std.f32.sqrt(std.f32.max(r, 1.0)) * 1.2).to_u64(), 3)
+    let last = dial(cx, cy, r, from)
+    for i in 1..=n {
+        let p = dial(cx, cy, r, mixf(from, to, i.to_f32() / n.to_f32()))
+        c.line(last.0, last.1, p.0, p.1, thick, col)
+        last = p
+    }
+}
+
+pub fn Canvas.circle(mut c: Canvas, cx: f32, cy: f32, r: f32, thick: f32, col: Color) { c.arc(cx, cy, r, 0.0, 2.0 * std.f32.PI, thick, col) }
+
+/// A filled slice of a disc whose boundary runs along the circle and closes with a straight chord.
+pub fn Canvas.segment(mut c: Canvas, cx: f32, cy: f32, r: f32, from: f32, to: f32, col: Color) {
+    let n: u64 = 40
+    let start = dial(cx, cy, r, from)
+    let last = start
+    for i in 1..=n {
+        let p = dial(cx, cy, r, mixf(from, to, i.to_f32() / n.to_f32()))
+        c.triangle(start.0, start.1, last.0, last.1, p.0, p.1, col)
+        last = p
+    }
+}
+
+pub fn Canvas.disc(mut c: Canvas, cx: f32, cy: f32, r: f32, col: Color) { c.segment(cx, cy, r, 0.0, 2.0 * std.f32.PI, col) }
+
+/// Points around a rounded rectangle, clockwise from the top-left corner.
+priv fn rounded(r: Rect, radius: f32) -> [(f32, f32); 24] {
+    let out: [(f32, f32); 24] = [(0.0, 0.0); 24]
+    let centers: [(f32, f32); 4] = [
+        (r.x + radius, r.y + radius),
+        (r.x + r.w - radius, r.y + radius),
+        (r.x + r.w - radius, r.y + r.h - radius),
+        (r.x + radius, r.y + r.h - radius),
+    ]
+    for k in 0..4u64 {
+        for i in 0..6u64 {
+            let a = (k.to_f32() - 1.0 + i.to_f32() / 5.0) * std.f32.PI * 0.5
+            out[k * 6 + i] = dial(centers[k].0, centers[k].1, radius, a)
+        }
+    }
+    out
+}
+
+pub fn Canvas.panel(mut c: Canvas, r: Rect, radius: f32, col: Color) {
+    let p = rounded(r, radius)
+    for i in 1..23u64 { c.triangle(p[0].0, p[0].1, p[i].0, p[i].1, p[i + 1].0, p[i + 1].1, col) }
+}
+
+pub fn Canvas.outline(mut c: Canvas, r: Rect, radius: f32, thick: f32, col: Color) {
+    let p = rounded(r, radius)
+    for i in 0..24u64 {
+        let q = p[(i + 1) % 24]
+        c.line(p[i].0, p[i].1, q.0, q.1, thick, col)
+    }
+}
+
+/// Width of `text` drawn `size` pixels tall.
+pub fn Canvas.text_width(c: Canvas, text: str, size: f32) -> f32 { text.len().to_f32() * size * c.font.cell_w / c.font.cell_h }
+
+/// Draws ASCII `text` with its vertical middle at `y`. `x` is the left, middle or right edge.
+pub fn Canvas.text(mut c: Canvas, x: f32, y: f32, size: f32, align: Align, col: Color, text: str) {
+    let f = c.font
+    let step = size * f.cell_w / f.cell_h
+    let width = c.text_width(text, size)
+    let left = match align {
+        .Left => x
+        .Center => x - width * 0.5
+        .Right => x - width
+    }
+    let top = y - size * 0.5
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b > ' ' && b < 127 {
+            let k = (b - ' ').to_u32()
+            let u = f.u0 + (k % 16).to_f32() * f.du
+            let v = f.v0 + (k / 16).to_f32() * f.dv
+            c.image(Rect { x: left + i.to_f32() * step, y: top, w: step, h: size }, u, v, u + f.du, v + f.dv, col)
+        }
+    }
+}
+
+/// Text with a dark drop shadow, for reading against sky and terrain.
+pub fn Canvas.label(mut c: Canvas, x: f32, y: f32, size: f32, align: Align, col: Color, text: str) {
+    let d = std.f32.max(size * 0.07, 1.0)
+    c.text(x + d, y + d, size, align, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 * col.a }, text)
+    c.text(x, y, size, align, col, text)
+}

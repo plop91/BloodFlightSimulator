@@ -1,0 +1,161 @@
+/// Shared vocabulary: every other module speaks these types.
+///
+/// World axes: +X east, +Y up, +Z south (north is -Z). Metres, seconds, kilograms, radians.
+/// Body axes: +X right wing, +Y up, +Z tail (the nose points along -Z).
+/// `AircraftState.rot` rotates body vectors into world vectors.
+namespace flight
+
+/// What a pilot (human, autopilot or AI agent) asks of the aircraft.
+@derive(Copy)
+pub struct Controls {
+    /// -1 nose down .. +1 nose up.
+    pub pitch: f32 = 0.0
+    /// -1 roll left .. +1 roll right.
+    pub roll: f32 = 0.0
+    /// -1 yaw left .. +1 yaw right. Also steers the nose wheel.
+    pub yaw: f32 = 0.0
+    /// 0 idle .. 1 full power.
+    pub throttle: f32 = 0.0
+    /// 0 up .. 1 full flaps.
+    pub flaps: f32 = 0.0
+    /// 0 off .. 1 full wheel brakes.
+    pub brake: f32 = 0.0
+    /// Elevator trim, -1 .. +1, added to `pitch` at reduced authority.
+    pub trim: f32 = 0.0
+    pub gear_down: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum EngineKind { Prop, Turboprop, Jet }
+
+/// Physical and visual description of one aircraft type.
+@derive(Copy)
+pub struct AircraftSpec {
+    pub kind: AircraftKind = .Trainer
+    pub engine: EngineKind = .Prop
+    /// Number of engines, for looks. Thrust below is the total.
+    pub engines: u32 = 1
+    pub mass: f32 = 1000.0
+    pub wing_area: f32 = 16.0
+    pub span: f32 = 11.0
+    /// Mean aerodynamic chord.
+    pub chord: f32 = 1.5
+    pub length: f32 = 8.0
+    /// Height of the centre of gravity above the ground, wheels down at rest.
+    pub gear_height: f32 = 1.3
+    pub retractable: bool = false
+    /// Total static thrust at sea level, newtons.
+    pub thrust: f32 = 3000.0
+    /// Total shaft power, watts. Limits propeller thrust at speed; 0 for jets.
+    pub power: f32 = 120000.0
+    pub cl0: f32 = 0.25
+    /// Lift slope per radian.
+    pub cl_alpha: f32 = 5.0
+    /// Stall angle of attack, radians.
+    pub alpha_stall: f32 = 0.28
+    /// Extra lift and drag coefficient at full flaps.
+    pub cl_flaps: f32 = 0.7
+    pub cd0: f32 = 0.028
+    pub cd_flaps: f32 = 0.05
+    pub cd_gear: f32 = 0.015
+    /// Induced drag factor: cd = cd0 + k * cl^2.
+    pub k_induced: f32 = 0.055
+    /// Full-aileron roll moment, full-elevator pitch moment, full-rudder yaw moment coefficients.
+    pub roll_power: f32 = 0.05
+    pub pitch_power: f32 = 0.35
+    pub yaw_power: f32 = 0.05
+    /// Structural/FBW limit; elevator authority fades so it is not exceeded.
+    pub g_limit: f32 = 4.0
+    /// Reference speeds, m/s: rotate, approach, cruise, never-exceed.
+    pub v_rotate: f32 = 28.0
+    pub v_approach: f32 = 33.0
+    pub v_cruise: f32 = 58.0
+    pub v_never: f32 = 82.0
+    /// Seconds for the engine to spool from idle to full.
+    pub spool: f32 = 0.8
+    /// Livery: main and accent colours, linear RGB.
+    pub color_a: math.Vec3 = math.Vec3 { x: 0.9, y: 0.9, z: 0.92 }
+    pub color_b: math.Vec3 = math.Vec3 { x: 0.8, y: 0.1, z: 0.1 }
+}
+
+@derive(Copy, Eq)
+pub enum AircraftKind { Trainer, Aerobat, Commuter, Airliner, Fighter }
+
+@derive(Copy, Eq)
+pub enum Crash { None, HardLanding, Terrain, Water, Overstress }
+
+/// Everything that changes as the aircraft flies.
+@derive(Copy)
+pub struct AircraftState {
+    pub pos: math.Vec3 = math.Vec3 {}
+    /// World-space velocity.
+    pub vel: math.Vec3 = math.Vec3 {}
+    pub rot: math.Quat = math.Quat {}
+    /// Body-space angular velocity, rad/s (+x nose up, +y yaw left, +z roll left).
+    pub omega: math.Vec3 = math.Vec3 {}
+    /// Actuator positions that follow `Controls` at finite rates.
+    pub elevator: f32 = 0.0
+    pub aileron: f32 = 0.0
+    pub rudder: f32 = 0.0
+    pub flaps: f32 = 0.0
+    /// 0 retracted .. 1 extended.
+    pub gear: f32 = 1.0
+    /// Engine output 0..1 after spool lag.
+    pub engine: f32 = 0.0
+    /// Propeller angle, radians, for drawing.
+    pub prop_angle: f32 = 0.0
+    pub time: f32 = 0.0
+    pub crash: Crash = .None
+}
+
+/// Instrument readings derived from the state each step.
+@derive(Copy)
+pub struct FlightData {
+    pub airspeed: f32 = 0.0
+    pub ground_speed: f32 = 0.0
+    /// Above sea level and above ground (wheels), metres.
+    pub altitude: f32 = 0.0
+    pub agl: f32 = 0.0
+    pub vertical_speed: f32 = 0.0
+    /// 0 north, pi/2 east; [0, 2pi).
+    pub heading: f32 = 0.0
+    /// + nose up, + right wing down.
+    pub pitch: f32 = 0.0
+    pub bank: f32 = 0.0
+    pub alpha: f32 = 0.0
+    pub beta: f32 = 0.0
+    /// Load factor along body up; 1 in level flight.
+    pub g_load: f32 = 1.0
+    pub mach: f32 = 0.0
+    pub on_ground: bool = false
+    pub stalled: bool = false
+}
+
+@derive(Copy)
+pub struct Wind {
+    /// Steady wind velocity (the direction the air moves), world space.
+    pub steady: math.Vec3 = math.Vec3 {}
+    /// Gust strength, m/s.
+    pub turbulence: f32 = 0.0
+}
+
+/// A runway centred at `pos` whose centreline points along compass `heading`.
+@derive(Copy)
+pub struct Airport {
+    pub index: u32 = 0
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub heading: f32 = 0.0
+    pub length: f32 = 1800.0
+    pub width: f32 = 40.0
+}
+
+/// Unit world vector for a compass heading.
+pub fn heading_dir(h: f32) -> math.Vec3 { math.Vec3 { x: std.f32.sin(h), y: 0.0, z: -std.f32.cos(h) } }
+
+/// Level attitude facing compass heading `h`.
+pub fn heading_rot(h: f32) -> math.Quat { math.Quat.from_rotation_y(-h) }
+
+/// Wraps an angle to [-pi, pi).
+pub fn wrap_angle(a: f32) -> f32 { std.f32.rem_euclid(a + std.f32.PI, 2.0 * std.f32.PI) - std.f32.PI }
+
+pub fn clamp01(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }

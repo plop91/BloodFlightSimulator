@@ -1,0 +1,212 @@
+/// Full-screen overlays: start menu, help, pause and crash.
+namespace flight.render
+
+pub struct MenuAircraft {
+    pub name: str
+    pub blurb: str
+    pub spec: flight.AircraftSpec
+}
+
+pub struct MenuRow {
+    pub label: str
+    pub value: str
+}
+
+/// The start menu. The app keeps the selection and draws the aircraft on the free right side.
+pub struct MenuView {
+    pub aircraft: Vec<MenuAircraft> = []
+    pub selected: u64 = 0
+    /// Options below the aircraft list, such as start, time, weather and pilot.
+    pub rows: Vec<MenuRow> = []
+    /// 0 is the aircraft list, 1.. the option rows.
+    pub cursor: u64 = 0
+    /// Show gamepad hints instead of keyboard ones.
+    pub gamepad: bool = false
+}
+
+pub fn menu(mut c: Canvas, m: MenuView) {
+    let w = c.px(700.0)
+    let dark = Color { r: 0.02, g: 0.035, b: 0.06, a: 0.9 }
+    c.rect(0.0, 0.0, w, c.height, dark)
+    c.gradient(w, 0.0, c.px(160.0), c.height, dark, dark.alpha(0.0))
+    let x = c.px(64.0)
+    let inner = w - c.px(96.0)
+    let y = c.height * 0.5 - c.px(470.0)
+    c.text(x, y + c.px(34.0), c.px(54.0), .Left, WHITE, "BLOOD")
+    c.text(x + c.text_width("BLOOD ", c.px(54.0)), y + c.px(34.0), c.px(54.0), .Left, RED, "FLIGHT")
+    c.text(x, y + c.px(78.0), c.px(19.0), .Left, DIM, "Pick an aircraft and take off.")
+    y += c.px(118.0)
+    let active = m.cursor == 0
+    for i in 0..m.aircraft.len() {
+        let on = i == m.selected
+        let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(50.0) }
+        if on {
+            c.panel(r, c.px(7.0), ACCENT.alpha(if active { 0.2 } else { 0.09 }))
+            if active { c.outline(r, c.px(7.0), c.px(1.8), ACCENT) }
+            c.rect(r.x, r.y + c.px(9.0), c.px(4.0), r.h - c.px(18.0), ACCENT)
+        }
+        c.text(x, y + r.h * 0.5, c.px(25.0), .Left, if on { WHITE } else { DIM.alpha(0.8) }, m.aircraft[i].name)
+        let kind = match m.aircraft[i].spec.engine {
+            .Prop => "PROP"
+            .Turboprop => "TURBOPROP"
+            .Jet => "JET"
+        }
+        c.text(x + inner - c.px(32.0), y + r.h * 0.5, c.px(17.0), .Right, DIM.alpha(if on { 1.0 } else { 0.6 }), kind)
+        y += c.px(56.0)
+    }
+    y += c.px(14.0)
+    if m.selected < m.aircraft.len() {
+        let a = m.aircraft[m.selected]
+        y = paragraph(mut c, x, y + c.px(10.0), inner - c.px(16.0), c.px(19.0), WHITE.alpha(0.9), a.blurb)
+        y += c.px(10.0)
+        let s = a.spec
+        let ratio = s.thrust / (s.mass * 9.81)
+        let stats: [(str, f32, str); 4] = [
+            ("Cruise", s.v_cruise / 260.0, "${whole(s.v_cruise * KNOTS)} kt"),
+            ("Landing", s.v_approach / 90.0, "${whole(s.v_approach * KNOTS)} kt"),
+            ("Thrust/wt", ratio / 1.2, mach_text(ratio)),
+            ("Max load", s.g_limit / 10.0, "${tenths(s.g_limit)} g"),
+        ]
+        for (name, frac, value) in stats {
+            c.text(x, y, c.px(18.0), .Left, DIM, name)
+            let bx = x + c.px(130.0)
+            let bw = inner - c.px(280.0)
+            c.rect(bx, y - c.px(3.0), bw, c.px(6.0), WHITE.alpha(0.12))
+            c.rect(bx, y - c.px(3.0), bw * flight.clamp01(frac), c.px(6.0), ACCENT)
+            c.text(x + inner - c.px(32.0), y, c.px(18.0), .Right, WHITE, value)
+            y += c.px(28.0)
+        }
+    }
+    y += c.px(16.0)
+    for i in 0..m.rows.len() {
+        let on = m.cursor == i + 1
+        let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(42.0) }
+        if on {
+            c.panel(r, c.px(7.0), ACCENT.alpha(0.2))
+            c.outline(r, c.px(7.0), c.px(1.8), ACCENT)
+        }
+        let mid = y + r.h * 0.5
+        c.text(x, mid, c.px(20.0), .Left, if on { WHITE } else { DIM }, m.rows[i].label)
+        let right = x + inner - c.px(32.0)
+        let arrow = if on { ACCENT } else { DIM.alpha(0.4) }
+        c.text(right, mid, c.px(20.0), .Right, arrow, ">")
+        c.text(right - c.px(130.0), mid, c.px(20.0), .Center, WHITE, m.rows[i].value)
+        c.text(right - c.px(260.0), mid, c.px(20.0), .Center, arrow, "<")
+        y += c.px(46.0)
+    }
+    y += c.px(26.0)
+    let go = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(56.0) }
+    c.panel(go, c.px(8.0), RED.alpha(0.85))
+    c.text(go.x + go.w * 0.5, y + go.h * 0.5, c.px(24.0), .Center, WHITE, if m.gamepad { "PRESS A TO FLY" } else { "PRESS ENTER TO FLY" })
+    let hint = if m.gamepad { "D-pad: choose and change" } else { "Arrows: choose and change    H: controls    Esc: quit" }
+    c.text(x, y + c.px(82.0), c.px(17.0), .Left, DIM, hint)
+}
+
+/// Wraps `text` at spaces; returns the y of the line after the last.
+priv fn paragraph(mut c: Canvas, x: f32, y: f32, width: f32, size: f32, col: Color, text: str) -> f32 {
+    let line = ""
+    let at = y
+    for word in text.split(" ") {
+        let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+        if c.text_width(longer, size) > width && !line.is_empty() {
+            c.text(x, at, size, .Left, col, line)
+            at += size * 1.4
+            line = word.clone()
+        } else {
+            line = move longer
+        }
+    }
+    c.text(x, at, size, .Left, col, line)
+    at + size * 1.4
+}
+
+priv const KEYBOARD: [(str, str); 18] = [
+    ("W / S", "Nose down / up"),
+    ("A / D", "Roll left / right"),
+    ("Q / E", "Rudder and nose wheel"),
+    ("Shift / Ctrl", "Throttle up / down"),
+    ("Mouse", "Fly (M turns it on or off)"),
+    ("Right button", "Hold to look around"),
+    ("Wheel", "Zoom"),
+    ("F / V", "Flaps down / up"),
+    ("G", "Landing gear"),
+    ("Space", "Wheel brakes"),
+    ("PgUp / PgDn", "Trim nose down / up"),
+    ("C", "Change camera"),
+    ("T", "Hand over to the AI pilot"),
+    ("L", "Flight assist on or off"),
+    ("P", "Pause"),
+    ("R", "Start again"),
+    ("N / F11", "Sound / full screen"),
+    ("Esc", "Menu"),
+]
+
+priv const GAMEPAD: [(str, str); 12] = [
+    ("Left stick", "Pitch and roll"),
+    ("Right stick", "Look around"),
+    ("LB / RB", "Rudder"),
+    ("RT / LT", "Throttle up / down"),
+    ("D-pad up/down", "Flaps up / down"),
+    ("D-pad left/right", "Trim"),
+    ("A", "Wheel brakes"),
+    ("B", "Landing gear"),
+    ("X", "AI pilot"),
+    ("Y", "Change camera"),
+    ("Start", "Menu"),
+    ("Back", "Start again"),
+]
+
+priv fn dim_screen(mut c: Canvas, a: f32) { c.rect(0.0, 0.0, c.width, c.height, Color { r: 0.0, g: 0.01, b: 0.03, a }) }
+
+/// The controls reference.
+pub fn help(mut c: Canvas) {
+    dim_screen(mut c, 0.55)
+    let w = c.px(1240.0)
+    let h = c.px(764.0)
+    let x = (c.width - w) * 0.5
+    let y = (c.height - h) * 0.5
+    c.panel(Rect { x, y, w, h }, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.94 })
+    c.text(x + c.px(48.0), y + c.px(52.0), c.px(32.0), .Left, WHITE, "Controls")
+    c.text(x + w - c.px(48.0), y + c.px(52.0), c.px(18.0), .Right, DIM, "H closes this")
+    let top = y + c.px(116.0)
+    let left = x + c.px(48.0)
+    c.text(left, top, c.px(18.0), .Left, ACCENT, "Keyboard and mouse")
+    for i in 0..KEYBOARD.len() { binding(mut c, left, top + c.px(36.0 + i.to_f32() * 32.0), 175.0, KEYBOARD[i]) }
+    let right = x + c.px(668.0)
+    c.text(right, top, c.px(18.0), .Left, ACCENT, "Controller")
+    for i in 0..GAMEPAD.len() { binding(mut c, right, top + c.px(36.0 + i.to_f32() * 32.0), 215.0, GAMEPAD[i]) }
+}
+
+priv fn binding(mut c: Canvas, x: f32, y: f32, gap: f32, b: (str, str)) {
+    c.text(x, y, c.px(20.0), .Left, WHITE, b.0)
+    c.text(x + c.px(gap), y, c.px(20.0), .Left, DIM, b.1)
+}
+
+priv fn notice_box(mut c: Canvas, title: str, tone: Color, detail: str, hint: str) {
+    let w = c.px(720.0)
+    let h = c.px(230.0)
+    let r = Rect { x: (c.width - w) * 0.5, y: (c.height - h) * 0.5, w, h }
+    c.panel(r, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.92 })
+    c.rect(r.x + c.px(48.0), r.y + c.px(96.0), c.px(56.0), c.px(4.0), tone)
+    c.text(r.x + c.px(48.0), r.y + c.px(62.0), c.px(40.0), .Left, tone, title)
+    c.text(r.x + c.px(48.0), r.y + c.px(132.0), c.px(21.0), .Left, WHITE, detail)
+    c.text(r.x + c.px(48.0), r.y + c.px(182.0), c.px(18.0), .Left, DIM, hint)
+}
+
+pub fn pause(mut c: Canvas) {
+    dim_screen(mut c, 0.45)
+    notice_box(mut c, "Paused", ACCENT, "P resumes the flight.", "R: start again    H: controls    Esc: menu")
+}
+
+/// Explains how the flight ended. Draws nothing while the aircraft is intact.
+pub fn crashed(mut c: Canvas, crash: flight.Crash) {
+    let detail = match crash {
+        .None => return
+        .HardLanding => "You touched down too hard. Aim for under 600 ft/min."
+        .Terrain => "You flew into the ground."
+        .Water => "You came down in the water."
+        .Overstress => "The airframe broke up. Ease off at high speed."
+    }
+    dim_screen(mut c, 0.4)
+    notice_box(mut c, "Crashed", RED, detail, "R: start again    Esc: menu")
+}

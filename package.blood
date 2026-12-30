@@ -1,0 +1,25 @@
+/// A semi-realistic flight simulator written entirely in Blood.
+Package {
+    name: "flight"
+    version: "0.1.0"
+    entry: "flight.main"
+    src: "src"
+    deps: [Dep { name: "math", source: .Blood }]
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "AdjustWindowRectExForDpi", "ChoosePixelFormat", "ClientToScreen", "ClipCursor",
+            "CreateCompatibleDC", "CreateDIBSection", "CreateFontA", "CreateWindowExA", "DeleteDC",
+            "DeleteObject", "DescribePixelFormat", "DestroyWindow", "DispatchMessageA", "GdiFlush",
+            "GetAsyncKeyState", "GetClientRect", "GetCursorPos", "GetDC", "GetDpiForSystem",
+            "GetForegroundWindow", "GetModuleHandleA", "GetMonitorInfoA", "GetProcAddress",
+            "GetSystemMetrics", "GetTextExtentPoint32A", "GetWindowLongPtrA", "GetWindowPlacement",
+            "IsWindow", "LoadCursorA", "LoadIconA", "MonitorFromWindow", "PeekMessageA",
+            "RegisterClassExA", "ReleaseCapture", "ReleaseDC", "RtlMoveMemory", "SelectObject",
+            "SetBkMode", "SetCapture", "SetCursorPos", "SetPixelFormat", "SetProcessDpiAwarenessContext",
+            "SetTextColor", "SetWindowLongPtrA", "SetWindowPlacement", "SetWindowPos", "SetWindowTextA",
+            "ShowCursor", "ShowWindow", "SwapBuffers", "TextOutA", "VirtualAlloc", "VirtualFree",
+            "XInputGetState", "gl*", "waveOut*", "wgl*"
+        ]
+        windows: Link { libs: ["user32", "gdi32", "opengl32", "kernel32", "winmm", "Xinput9_1_0"] }
+    }
+}

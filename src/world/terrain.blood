@@ -1,0 +1,114 @@
+/// Turns the height grid into a coloured mesh and a map picture.
+namespace flight.world
+
+priv fn rgb(r: f32, g: f32, b: f32) -> math.Vec3 { math.Vec3.new(r, g, b) }
+
+/// Damp places grow forest. Roughly [0, 1].
+priv fn moisture(x: f32, z: f32) -> f32 { flight.clamp01(fbm(x / 1900.0, z / 1900.0, 4, 131) * 1.1 + 0.5) }
+
+/// Ground colour, linear RGB, from height, steepness (`up` is the normal's y) and moisture.
+priv fn ground_color(x: f32, z: f32, h: f32, up: f32) -> math.Vec3 {
+    let speck = noise(x / 90.0, z / 90.0, 17)
+    if h < 0.0 {
+        return rgb(0.42, 0.37, 0.24).lerp(rgb(0.03, 0.08, 0.10), ramp(0.0, 25.0, -h))
+    }
+    let wet = moisture(x, z)
+    let grass = rgb(0.23, 0.24, 0.075).lerp(rgb(0.075, 0.17, 0.035), ramp(0.25, 0.6, wet))
+    let c = grass.lerp(rgb(0.032, 0.085, 0.024), ramp(0.55, 0.72, wet) * ramp(620.0, 420.0, h))
+    // Moorland, then bare rock, then snow.
+    c = c.lerp(rgb(0.17, 0.15, 0.085), ramp(350.0, 750.0, h + speck * 90.0))
+    let rock = rgb(0.19, 0.175, 0.16).scale(1.0 + speck * 0.18)
+    c = c.lerp(rock, std.f32.max(ramp(700.0, 1050.0, h + speck * 120.0), ramp(0.90, 0.78, up)))
+    c = c.lerp(rgb(0.82, 0.86, 0.92), ramp(1080.0, 1330.0, h + speck * 110.0) * ramp(0.62, 0.80, up))
+    c = c.lerp(rgb(0.50, 0.43, 0.28), ramp(9.0, 3.0, h + speck * 2.0))
+    // Mown grass around runways.
+    for a in AIRPORTS {
+        let (right, along) = local(a, x, z)
+        let out = std.f32.max(right.abs() - 480.0, along.abs() - a.length * 0.5 - 350.0)
+        if out < 160.0 { c = c.lerp(rgb(0.105, 0.19, 0.05), ramp(160.0, 0.0, out)) }
+    }
+    c.scale(1.0 + speck * 0.07)
+}
+
+/// Upward normal at a grid point from its neighbours.
+priv fn grid_normal(w: World, ix: u64, iz: u64) -> math.Vec3 {
+    let last = w.n - 1
+    let x0 = if ix > 0 { ix - 1 } else { 0 }
+    let z0 = if iz > 0 { iz - 1 } else { 0 }
+    let x1 = if ix < last { ix + 1 } else { last }
+    let z1 = if iz < last { iz + 1 } else { last }
+    let gx = (w.at(x1, iz) - w.at(x0, iz)) / ((x1 - x0).to_f32() * w.cell)
+    let gz = (w.at(ix, z1) - w.at(ix, z0)) / ((z1 - z0).to_f32() * w.cell)
+    math.Vec3.new(-gx, 1.0, -gz).normalize_or_zero()
+}
+
+/// Cells whose corners all lie deeper than this are left out: the sea hides them.
+priv const HIDDEN: f32 = -40.0
+
+/// The whole island, one vertex per grid point.
+pub fn terrain_mesh(w: World) -> flight.Mesh {
+    let m = flight.Mesh {}
+    if w.n < 2 { return m }
+    let n = w.n
+    let half = (n - 1).to_f32() * w.cell * 0.5
+    m.vertices.reserve(n * n)
+    m.indices.reserve((n - 1) * (n - 1) * 6)
+    for iz in 0..n {
+        for ix in 0..n {
+            let x = ix.to_f32() * w.cell - half
+            let z = iz.to_f32() * w.cell - half
+            let h = w.at(ix, iz)
+            let normal = grid_normal(w, ix, iz)
+            m.vertices.push(flight.Vertex { pos: math.Vec3.new(x, h, z), normal, color: ground_color(x, z, h, normal.y) })
+        }
+    }
+    for iz in 0..n - 1 {
+        for ix in 0..n - 1 {
+            let nw = iz * n + ix
+            if w.heights[nw] < HIDDEN && w.heights[nw + 1] < HIDDEN && w.heights[nw + n] < HIDDEN && w.heights[nw + n + 1] < HIDDEN {
+                continue
+            }
+            let a = nw.to_u32()
+            let row = n.to_u32()
+            m.indices.push(a)
+            m.indices.push(a + row)
+            m.indices.push(a + 1)
+            m.indices.push(a + 1)
+            m.indices.push(a + row)
+            m.indices.push(a + row + 1)
+        }
+    }
+    m
+}
+
+/// Linear light to an 8-bit sRGB value.
+priv fn srgb8(x: f32) -> u8 { (std.f32.pow(flight.clamp01(x), 0.4545) * 255.0).to_u8() }
+
+/// `size * size` RGBA pixels (sRGB, opaque), north at the top, covering the whole map.
+pub fn map_pixels(w: World, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(size * size * 4)
+    let light = math.Vec3.new(-0.5, 0.75, -0.45).normalize_or_zero()
+    let step = 2.0 * HALF / size.to_f32()
+    for py in 0..size {
+        for px in 0..size {
+            let x = (px.to_f32() + 0.5) * step - HALF
+            let z = (py.to_f32() + 0.5) * step - HALF
+            let h = w.terrain(x, z)
+            let c = if h < 0.0 {
+                rgb(0.10, 0.30, 0.36).lerp(rgb(0.015, 0.07, 0.15), ramp(0.0, 45.0, -h))
+            } else {
+                let normal = w.normal(x, z)
+                ground_color(x, z, h, normal.y).scale(std.f32.max(normal.dot(light), 0.0) * 1.5 + 0.35)
+            }
+            for a in w.airports {
+                let (right, along) = local(a, x, z)
+                if right.abs() < step * 0.75 && along.abs() < a.length * 0.5 { c = rgb(0.95, 0.95, 0.95) }
+            }
+            out.push(srgb8(c.x))
+            out.push(srgb8(c.y))
+            out.push(srgb8(c.z))
+            out.push(255)
+        }
+    }
+    out
+}

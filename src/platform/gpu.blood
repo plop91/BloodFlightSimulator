@@ -1,0 +1,418 @@
+/// A small drawing layer over OpenGL 3.3: programs, meshes, textures and fixed state.
+///
+/// Every call runs on the thread that opened the window. Free resources with `Device.free_*`
+/// before closing the device; the context takes anything left with it.
+namespace flight.gpu
+
+@derive(Show)
+pub enum GpuError {
+    MissingFunction(str)
+    /// The driver's compile or link log, headed by the program's name and stage.
+    Shader(str)
+}
+
+/// A message to show the player or print.
+pub fn GpuError.text(e: GpuError) -> str {
+    match e {
+        .MissingFunction(name) => "The graphics driver lacks $name; OpenGL 3.3 is required."
+        .Shader(log) => log.clone()
+    }
+}
+
+pub struct Device {
+    priv gl: Procs
+    /// Empty vertex array for draws that make their vertices from `gl_VertexID`.
+    priv no_vertices: u32 = 0
+    priv stream_array: u32 = 0
+    priv stream_buffer: u32 = 0
+}
+
+pub struct Program {
+    priv id: u32 = 0
+    priv uniforms: Vec<Uniform> = []
+}
+
+priv struct Uniform { name: str, at: i32 }
+
+@derive(Copy)
+pub struct GpuMesh {
+    priv array: u32 = 0
+    priv vertices: u32 = 0
+    priv indices: u32 = 0
+    pub count: i32 = 0
+}
+
+@derive(Copy)
+pub struct Texture {
+    priv id: u32 = 0
+    pub width: i32 = 0
+    pub height: i32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Filter { Nearest, Linear, Mipmapped }
+
+@derive(Copy, Eq)
+pub enum Wrap { Clamp, Repeat }
+
+@derive(Copy, Eq)
+pub enum Depth { Off, Test, TestAndWrite }
+
+@derive(Copy, Eq)
+pub enum Blend { Opaque, Alpha, Additive }
+
+@derive(Copy, Eq)
+pub enum Cull { None, Back, Front }
+
+@derive(Copy, Eq)
+pub enum Stencil {
+    Off
+    /// Draw each pixel at most once until the next clear, so overlapping shadows do not double up.
+    Once
+}
+
+priv const ARRAY_BUFFER: u32 = 0x8892
+priv const ELEMENT_BUFFER: u32 = 0x8893
+priv const TEXTURE_2D: u32 = 0x0DE1
+priv const FLOAT: u32 = 0x1406
+priv const TRIANGLES: u32 = 4
+
+/// Loads OpenGL for the current context and sets the default state.
+pub fn Device.open() -> Device needs { Gl, GlExt, flight.platform.Win } fails { GpuError } {
+    let gl = load_procs()?
+    let d = Device { gl }
+    GlExt.make(gl.gen_arrays, 1, mut d.no_vertices)
+    GlExt.make(gl.gen_arrays, 1, mut d.stream_array)
+    GlExt.make(gl.gen_buffers, 1, mut d.stream_buffer)
+    GlExt.bind(gl.bind_array, d.stream_array)
+    GlExt.bind_to(gl.bind_buffer, ARRAY_BUFFER, d.stream_buffer)
+    d.attributes([2, 2, 4], 32)
+    GlExt.bind(gl.bind_array, 0)
+    Gl.enable(0x809D) // GL_MULTISAMPLE
+    d.depth(.TestAndWrite)
+    d.cull(.Back)
+    d.blend(.Opaque)
+    d
+}
+
+pub fn Device.close(move d: Device) needs { GlExt } {
+    GlExt.make(d.gl.delete_arrays, 1, mut d.no_vertices)
+    GlExt.make(d.gl.delete_arrays, 1, mut d.stream_array)
+    GlExt.make(d.gl.delete_buffers, 1, mut d.stream_buffer)
+}
+
+/// Describes consecutive float attributes 0, 1, 2.. of the bound buffer.
+priv fn Device.attributes(d: Device, sizes: [i32], stride: i32) needs { GlExt } {
+    let offset: u64 = 0
+    for i in 0..sizes.len() {
+        GlExt.bind(d.gl.enable_attribute, i.to_u32())
+        GlExt.attribute(d.gl.attribute, i.to_u32(), sizes[i], FLOAT, 0, stride, offset)
+        offset += sizes[i].to_u64() * 4
+    }
+}
+
+/// Graphics card and OpenGL version, for a log line.
+pub fn Device.describe(d: Device) -> str needs { Gl } {
+    "${driver_text(0x1F01)}, OpenGL ${driver_text(0x1F02)}"
+}
+
+priv fn driver_text(name: u32) -> str needs { Gl } {
+    if Gl.string(name) is .Some(s) { s.to_str() catch { std.Malformed { .. } => "?" } } else { "?" }
+}
+
+/// The oldest pending OpenGL error code, or 0.
+pub fn Device.error(d: Device) -> u32 needs { Gl } { Gl.error() }
+
+// ---- Programs
+
+/// Compiles and links GLSL. Attribute 0, 1, 2 are position, normal, colour for a `GpuMesh`
+/// (three `vec3`) and position, uv, colour (`vec2 vec2 vec4`) for `Device.draw_2d`.
+pub fn Device.program(d: Device, name: str, vertex: str, fragment: str) -> Program needs { GlExt } fails { GpuError } {
+    let vs = d.shader(name, "vertex", 0x8B31, vertex)?
+    defer GlExt.bind(d.gl.delete_shader, vs)
+    let fs = d.shader(name, "fragment", 0x8B30, fragment)?
+    defer GlExt.bind(d.gl.delete_shader, fs)
+    let id = GlExt.create_program(d.gl.create_program)
+    GlExt.attach(d.gl.attach, id, vs)
+    GlExt.attach(d.gl.attach, id, fs)
+    GlExt.bind(d.gl.link, id)
+    let ok: i32 = 0
+    GlExt.query(d.gl.program_iv, id, 0x8B82, mut ok)
+    if ok == 0 {
+        let log = d.log(d.gl.program_iv, d.gl.program_log, id)
+        GlExt.bind(d.gl.delete_program, id)
+        fail .Shader("$name (link):\n$log")
+    }
+    Program { id, uniforms: d.uniforms(id) }
+}
+
+priv fn Device.shader(d: Device, name: str, stage: str, kind: u32, text: str) -> u32 needs { GlExt } fails { GpuError } {
+    let id = GlExt.create(d.gl.create_shader, kind)
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => c"" }
+        let at = c.as_ptr()
+        let len = text.len().to_i32()
+        GlExt.source(d.gl.source, id, 1, mut at, mut len)
+    }
+    GlExt.bind(d.gl.compile, id)
+    let ok: i32 = 0
+    GlExt.query(d.gl.shader_iv, id, 0x8B81, mut ok)
+    if ok == 0 {
+        let log = d.log(d.gl.shader_iv, d.gl.shader_log, id)
+        GlExt.bind(d.gl.delete_shader, id)
+        fail .Shader("$name ($stage):\n$log")
+    }
+    id
+}
+
+priv fn Device.log(d: Device, iv: u64, info: u64, id: u32) -> str needs { GlExt } {
+    let cap: i32 = 0
+    GlExt.query(iv, id, 0x8B84, mut cap)
+    if cap <= 1 { return "no log" }
+    let buf: Vec<u8> = Vec.filled(cap.to_u64(), 0)
+    let len: i32 = 0
+    GlExt.info_log(info, id, cap, mut len, mut buf)
+    std.text.from_utf8_lossy(buf.view_of()[0..len.to_u64()])
+}
+
+priv fn Device.uniforms(d: Device, id: u32) -> Vec<Uniform> needs { GlExt } {
+    let count: i32 = 0
+    GlExt.query(d.gl.program_iv, id, 0x8B86, mut count)
+    let out: Vec<Uniform> = []
+    for i in 0..count.to_u32() {
+        let buf: Vec<u8> = Vec.filled(128, 0)
+        let len: i32 = 0
+        let size: i32 = 0
+        let kind: u32 = 0
+        GlExt.active_uniform(d.gl.active_uniform, id, i, 128, mut len, mut size, mut kind, mut buf)
+        let name = std.text.from_utf8_lossy(buf.view_of()[0..len.to_u64()])
+        let at = provide { std.mem.Arena } {
+            GlExt.uniform_location(d.gl.uniform_location, id, std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => c"" })
+        }
+        out.push(Uniform { name, at })
+    }
+    out
+}
+
+/// Makes `p` current for draws. Setting one of its uniforms does this too.
+pub fn Device.use_program(d: Device, p: Program) needs { GlExt } { GlExt.bind(d.gl.use_program, p.id) }
+
+/// Uniform location, or -1 (ignored by OpenGL) when the name is unused in the shader.
+priv fn Program.find(p: Program, name: str) -> i32 {
+    for u in p.uniforms {
+        if u.name == name { return u.at }
+    }
+    -1
+}
+
+pub fn Device.set_i32(d: Device, p: Program, name: str, v: i32) needs { GlExt } {
+    d.use_program(p)
+    GlExt.uniform_i(d.gl.uniform_i, p.find(name), v)
+}
+
+pub fn Device.set_f32(d: Device, p: Program, name: str, v: f32) needs { GlExt } {
+    d.use_program(p)
+    GlExt.uniform_f(d.gl.uniform_f, p.find(name), v)
+}
+
+pub fn Device.set_vec2(d: Device, p: Program, name: str, v: math.Vec2) needs { GlExt } {
+    d.use_program(p)
+    GlExt.uniform_2(d.gl.uniform_2, p.find(name), v.x, v.y)
+}
+
+pub fn Device.set_vec3(d: Device, p: Program, name: str, v: math.Vec3) needs { GlExt } {
+    d.use_program(p)
+    GlExt.uniform_3(d.gl.uniform_3, p.find(name), v.x, v.y, v.z)
+}
+
+pub fn Device.set_vec4(d: Device, p: Program, name: str, v: math.Vec4) needs { GlExt } {
+    d.use_program(p)
+    GlExt.uniform_4(d.gl.uniform_4, p.find(name), v.x, v.y, v.z, v.w)
+}
+
+pub fn Device.set_mat4(d: Device, p: Program, name: str, m: math.Mat4) needs { GlExt } {
+    d.use_program(p)
+    GlExt.uniform_m(d.gl.uniform_m, p.find(name), 1, 0, m)
+}
+
+pub fn Device.free_program(d: Device, move p: Program) needs { GlExt } { GlExt.bind(d.gl.delete_program, p.id) }
+
+// ---- Geometry
+
+pub fn Device.mesh(d: Device, m: flight.Mesh) -> GpuMesh needs { GlExt } {
+    let out = GpuMesh { count: m.indices.len().to_i32() }
+    if out.count == 0 { return out }
+    GlExt.make(d.gl.gen_arrays, 1, mut out.array)
+    GlExt.make(d.gl.gen_buffers, 1, mut out.vertices)
+    GlExt.make(d.gl.gen_buffers, 1, mut out.indices)
+    GlExt.bind(d.gl.bind_array, out.array)
+    GlExt.bind_to(d.gl.bind_buffer, ARRAY_BUFFER, out.vertices)
+    GlExt.vertices(d.gl.buffer_data, ARRAY_BUFFER, m.vertices.len().to_i64() * 36, m.vertices, 0x88E4)
+    GlExt.bind_to(d.gl.bind_buffer, ELEMENT_BUFFER, out.indices)
+    GlExt.indices(d.gl.buffer_data, ELEMENT_BUFFER, m.indices.len().to_i64() * 4, m.indices, 0x88E4)
+    d.attributes([3, 3, 3], 36)
+    GlExt.bind(d.gl.bind_array, 0)
+    out
+}
+
+pub fn Device.free_mesh(d: Device, move m: GpuMesh) needs { GlExt } {
+    if m.count == 0 { return }
+    GlExt.make(d.gl.delete_arrays, 1, mut m.array)
+    GlExt.make(d.gl.delete_buffers, 1, mut m.vertices)
+    GlExt.make(d.gl.delete_buffers, 1, mut m.indices)
+}
+
+/// Draws with the current program.
+pub fn Device.draw(d: Device, m: GpuMesh) needs { Gl, GlExt } {
+    if m.count == 0 { return }
+    GlExt.bind(d.gl.bind_array, m.array)
+    Gl.draw_elements(TRIANGLES, m.count, 0x1405, 0)
+}
+
+/// Uploads and draws this frame's overlay triangles with the current program.
+pub fn Device.draw_2d(d: Device, v: [flight.Vertex2]) needs { Gl, GlExt } {
+    if v.len() == 0 { return }
+    GlExt.bind(d.gl.bind_array, d.stream_array)
+    GlExt.bind_to(d.gl.bind_buffer, ARRAY_BUFFER, d.stream_buffer)
+    GlExt.vertices2(d.gl.buffer_data, ARRAY_BUFFER, v.len().to_i64() * 32, v, 0x88E0)
+    Gl.draw_arrays(TRIANGLES, 0, v.len().to_i32())
+}
+
+/// Vertex shader for `Device.draw_fullscreen`; passes `vec2 ndc` (-1..1) on.
+pub const FULLSCREEN_VERTEX: str = """
+    #version 330 core
+    out vec2 ndc;
+    void main() {
+        ndc = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+        gl_Position = vec4(ndc, 1.0, 1.0);
+    }
+    """
+
+/// One triangle covering the screen at the far plane, with the current program.
+pub fn Device.draw_fullscreen(d: Device) needs { Gl, GlExt } {
+    GlExt.bind(d.gl.bind_array, d.no_vertices)
+    Gl.draw_arrays(TRIANGLES, 0, 3)
+}
+
+// ---- Textures
+
+/// Uploads tightly packed RGBA8, first row at v = 0. `pixels` must hold `w * h * 4` bytes.
+pub fn Device.texture(d: Device, w: i32, h: i32, pixels: [u8], filter: Filter, wrap: Wrap) -> Texture needs { Gl, GlExt }
+    requires pixels.len() == w.to_u64() * h.to_u64() * 4
+{
+    let t = Texture { width: w, height: h }
+    Gl.gen_textures(1, mut t.id)
+    GlExt.bind(d.gl.active_texture, 0x84C0)
+    Gl.bind_texture(TEXTURE_2D, t.id)
+    Gl.pixel_store(0x0CF5, 1)
+    Gl.tex_image(TEXTURE_2D, 0, 0x8058, w, h, 0, 0x1908, 0x1401, pixels)
+    let (min, mag): (i32, i32) = match filter {
+        .Nearest => (0x2600, 0x2600)
+        .Linear => (0x2601, 0x2601)
+        .Mipmapped => (0x2703, 0x2601)
+    }
+    Gl.tex_parameter(TEXTURE_2D, 0x2801, min)
+    Gl.tex_parameter(TEXTURE_2D, 0x2800, mag)
+    let edge: i32 = if wrap is .Repeat { 0x2901 } else { 0x812F }
+    Gl.tex_parameter(TEXTURE_2D, 0x2802, edge)
+    Gl.tex_parameter(TEXTURE_2D, 0x2803, edge)
+    if filter is .Mipmapped { GlExt.bind(d.gl.generate_mipmap, TEXTURE_2D) }
+    t
+}
+
+/// Binds `t` to texture unit `slot` (0..15); point a sampler at it with `set_i32`.
+pub fn Device.bind_texture(d: Device, slot: u32, t: Texture) needs { Gl, GlExt } {
+    GlExt.bind(d.gl.active_texture, 0x84C0 + slot)
+    Gl.bind_texture(TEXTURE_2D, t.id)
+}
+
+pub fn Device.free_texture(d: Device, move t: Texture) needs { Gl } { Gl.delete_textures(1, mut t.id) }
+
+// ---- State
+
+pub fn Device.viewport(d: Device, w: i32, h: i32) needs { Gl } { Gl.viewport(0, 0, w, h) }
+
+/// Clears colour, depth and stencil. Turns depth writes back on, as clearing needs them.
+pub fn Device.clear(d: Device, r: f32, g: f32, b: f32) needs { Gl } {
+    Gl.depth_mask(1)
+    Gl.clear_color(r, g, b, 1.0)
+    Gl.clear(0x4500)
+}
+
+pub fn Device.clear_depth(d: Device) needs { Gl } {
+    Gl.depth_mask(1)
+    Gl.clear(0x100)
+}
+
+priv fn toggle(cap: u32, on: bool) needs { Gl } { if on { Gl.enable(cap) } else { Gl.disable(cap) } }
+
+/// Depth passes at less-or-equal, so a sky drawn at the far plane still shows.
+pub fn Device.depth(d: Device, m: Depth) needs { Gl } {
+    toggle(0x0B71, m != .Off)
+    Gl.depth_func(0x0203)
+    Gl.depth_mask(if m == .TestAndWrite { 1 } else { 0 })
+}
+
+pub fn Device.blend(d: Device, m: Blend) needs { Gl } {
+    toggle(0x0BE2, m != .Opaque)
+    if m != .Opaque { Gl.blend_func(0x0302, if m == .Additive { 1 } else { 0x0303 }) }
+}
+
+pub fn Device.cull(d: Device, m: Cull) needs { Gl } {
+    toggle(0x0B44, m != .None)
+    if m != .None { Gl.cull_face(if m == .Front { 0x0404 } else { 0x0405 }) }
+}
+
+pub fn Device.stencil(d: Device, m: Stencil) needs { Gl } {
+    toggle(0x0B90, m != .Off)
+    if m == .Once {
+        Gl.stencil_func(0x0202, 0, 0xFF)
+        Gl.stencil_op(0x1E00, 0x1E00, 0x1E02)
+    }
+}
+
+/// Pulls filled triangles toward the camera (negative values) in depth; `0, 0` turns it off.
+/// Has no effect on shaders that write `gl_FragDepth`.
+pub fn Device.polygon_offset(d: Device, factor: f32, units: f32) needs { Gl } {
+    toggle(0x8037, factor != 0.0 || units != 0.0)
+    Gl.polygon_offset(factor, units)
+}
+
+// ---- Capture
+
+/// The frame drawn so far (call before `swap`) as RGBA8, top row first.
+pub fn Device.read_pixels(d: Device, w: i32, h: i32) -> Vec<u8> needs { Gl } {
+    let row = w.to_u64() * 4
+    let rows = h.to_u64()
+    let raw: Vec<u8> = Vec.filled(row * rows, 0)
+    Gl.pixel_store(0x0D05, 1)
+    Gl.read_pixels(0, 0, w, h, 0x1908, 0x1401, mut raw)
+    let out: Vec<u8> = Vec.with_capacity(raw.len())
+    for y in 0..rows {
+        let at = (rows - 1 - y) * row
+        for i in at..at + row { out.push(raw[i]) }
+    }
+    out
+}
+
+/// Encodes top-first RGBA8 as a 32-bit BMP file, ignoring alpha.
+pub fn bmp(w: i32, h: i32, rgba: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(rgba.len() + 54)
+    b.push_str("BM")
+    b.push_u32_le((rgba.len() + 54).to_u32())
+    b.push_u32_le(0)
+    b.push_u32_le(54)
+    b.push_u32_le(40)
+    b.push_u32_le(w.to_u32())
+    b.push_u32_le((-h).to_u32())
+    b.push_u16_le(1)
+    b.push_u16_le(32)
+    for i in 0..6u64 { b.push_u32_le(0) }
+    for i in 0..rgba.len() / 4 {
+        b.push_byte(rgba[i * 4 + 2])
+        b.push_byte(rgba[i * 4 + 1])
+        b.push_byte(rgba[i * 4])
+        b.push_byte(255)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}

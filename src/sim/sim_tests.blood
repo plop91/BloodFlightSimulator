@@ -1,0 +1,314 @@
+namespace flight.sim
+
+priv const DT: f32 = 0.0166666667
+
+/// A simple attitude-hold pilot: flies `pitch` with wings level.
+priv fn hold(st: flight.AircraftState, d: flight.FlightData, pitch: f32, throttle: f32) -> flight.Controls {
+    flight.Controls {
+        pitch: std.f32.clamp(5.0 * (pitch - d.pitch) - 1.5 * st.omega.x, -1.0, 1.0)
+        roll: std.f32.clamp(-2.0 * d.bank + 0.5 * st.omega.z, -1.0, 1.0)
+        yaw: 0.0
+        throttle
+        gear_down: d.on_ground
+    }
+}
+
+/// Runway 0 at the origin, 2600 m long, on flat ground.
+priv fn field() -> flight.world.World {
+    let w = flight.world.World.flat()
+    w.airports = [flight.Airport { length: 2600.0 }]
+    w
+}
+
+@derive(Copy)
+priv struct Perf {
+    roll_m: f32 = 0.0
+    liftoff: f32 = 0.0
+    climb: f32 = 0.0
+    stall: f32 = 0.0
+    cruise: f32 = 0.0
+    cruise_throttle: f32 = 0.0
+    top: f32 = 0.0
+}
+
+priv fn takeoff(kind: flight.AircraftKind) -> (Perf, flight.AircraftState) {
+    let s = spec(kind)
+    let w = field()
+    let st = spawn_runway(s, w.airports[0])
+    let start = st.pos
+    let d = flight.FlightData { on_ground: true }
+    let p = Perf {}
+    for i in 0..3600u64 {
+        let pitch: f32 = if d.airspeed > s.v_rotate { 0.19 } else { 0.0 }
+        let c = hold(st, d, pitch, 1.0)
+        c.flaps = if st.pos.y < 60.0 { 0.4 } else { 0.0 }
+        d = step(s, w, flight.Wind {}, c, mut st, DT)
+        if !d.on_ground && d.agl > 0.3 && p.liftoff == 0.0 {
+            p.liftoff = d.airspeed
+            p.roll_m = st.pos.distance(start)
+        }
+    }
+    (p, st)
+}
+
+priv fn cruise(kind: flight.AircraftKind) -> (flight.FlightData, f32, flight.Crash) {
+    let s = spec(kind)
+    let w = field()
+    let st = spawn_air(s, math.Vec3 { x: 0.0, y: 1000.0, z: 0.0 }, 1.0, s.v_cruise)
+    let d = flight.FlightData { airspeed: s.v_cruise, altitude: 1000.0 }
+    let base: f32 = 0.5
+    let used: f32 = 0.0
+    for i in 0..7200u64 {
+        let err = s.v_cruise - d.airspeed
+        base = flight.clamp01(base + 0.02 * err / s.v_cruise)
+        used = flight.clamp01(base + 4.0 * err / s.v_cruise)
+        let climb = std.f32.clamp(0.1 * (1000.0 - st.pos.y), -5.0, 5.0)
+        let pitch = d.alpha + std.f32.clamp(2.0 * (climb - d.vertical_speed) / s.v_cruise, -0.15, 0.15)
+        d = step(s, w, flight.Wind {}, hold(st, d, pitch, used), mut st, DT)
+    }
+    (d, used, st.crash)
+}
+
+/// Slows down power-off, holding height, until the wing lets go. Returns that airspeed.
+priv fn stall_speed(kind: flight.AircraftKind) -> f32 {
+    let s = spec(kind)
+    let w = field()
+    let st = spawn_air(s, math.Vec3 { x: 0.0, y: 300.0, z: 0.0 }, 0.0, 1.2 * s.v_approach)
+    let trim = std.f32.asin(st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }).y)
+    let d = flight.FlightData { airspeed: s.v_approach, pitch: trim }
+    for i in 0..7200u64 {
+        trim -= 0.03 * DT * d.vertical_speed
+        d = step(s, w, flight.Wind {}, hold(st, d, trim - 0.01 * d.vertical_speed, 0.0), mut st, DT)
+        if d.stalled { return d.airspeed }
+    }
+    0.0
+}
+
+/// Climb rate the spare power can sustain at 1.4x approach speed: the rate of gain of energy height.
+priv fn climb_rate(kind: flight.AircraftKind) -> f32 {
+    let s = spec(kind)
+    let w = field()
+    let st = spawn_air(s, math.Vec3 { x: 0.0, y: 300.0, z: 0.0 }, 0.0, 1.4 * s.v_approach)
+    st.engine = 1.0
+    let d = flight.FlightData { airspeed: 1.4 * s.v_approach }
+    let from = st.pos.y + 0.5 * st.vel.length_sq() / GRAVITY
+    for i in 0..240u64 {
+        let pitch = d.alpha + std.f32.clamp(-2.0 * d.vertical_speed / s.v_cruise, -0.15, 0.15)
+        d = step(s, w, flight.Wind {}, hold(st, d, pitch, 1.0), mut st, DT)
+    }
+    (st.pos.y + 0.5 * st.vel.length_sq() / GRAVITY - from) / 4.0
+}
+
+test "rests still on the runway" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let w = field()
+        let st = spawn_runway(s, w.airports[0])
+        let start = st.pos
+        let d = flight.FlightData {}
+        for i in 0..1200u64 { d = step(s, w, flight.Wind {}, flight.Controls {}, mut st, DT) }
+        assert st.crash is .None
+        assert d.on_ground && !d.stalled
+        assert st.pos.distance(start) < 0.1
+        assert st.vel.length() < 0.01 && d.pitch.abs() < 0.03 && d.bank.abs() < 0.01
+        assert (d.g_load - 1.0).abs() < 0.05
+    }
+}
+
+test "takes off within the runway and climbs away" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let (p, st) = takeoff(kind)
+        dbg("${name(kind)}: roll ${p.roll_m} m, liftoff ${p.liftoff} m/s, after 60 s ${st.pos.y} m ${st.vel.length()} m/s")
+        assert st.crash is .None
+        assert p.liftoff > 0.9 * s.v_rotate && p.liftoff < 1.4 * s.v_rotate
+        assert p.roll_m > 50.0 && p.roll_m < 2000.0
+        assert st.pos.y > 100.0
+    }
+}
+
+test "every aircraft has climb power to spare" {
+    for kind in KINDS {
+        let c = climb_rate(kind)
+        dbg("${name(kind)}: climb $c m/s")
+        assert c > 3.0
+    }
+}
+
+test "holds level cruise at part throttle" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let (d, throttle, crash) = cruise(kind)
+        dbg("${name(kind)}: cruise ${d.airspeed} m/s throttle $throttle alpha ${d.alpha}")
+        assert crash is .None
+        assert (d.airspeed - s.v_cruise).abs() < 0.03 * s.v_cruise
+        assert (d.altitude + s.gear_height - 1000.0).abs() < 25.0
+        assert throttle > 0.15 && throttle < 0.95
+        assert d.vertical_speed.abs() < 1.0
+    }
+}
+
+test "flies hands-off without diverging" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let (_, throttle, _) = cruise(kind)
+        let w = field()
+        let st = spawn_air(s, math.Vec3 { x: 0.0, y: 3000.0, z: 0.0 }, 0.0, s.v_cruise)
+        st.engine = throttle
+        let d = flight.FlightData {}
+        for i in 0..1800u64 { d = step(s, w, flight.Wind {}, flight.Controls { throttle }, mut st, DT) }
+        dbg("${name(kind)} hands off: y ${st.pos.y} v ${d.airspeed} pitch ${d.pitch} bank ${d.bank}")
+        assert st.crash is .None
+        // Only the gentle speed-for-height phugoid is left; it must stay a fraction of the kinetic energy.
+        assert (st.pos.y - 3000.0).abs() < 0.5 * s.v_cruise * s.v_cruise / GRAVITY
+        assert d.pitch.abs() < 0.3 && d.bank.abs() < 0.1
+    }
+}
+
+test "controls push the right way" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let w = field()
+        let from = spawn_air(s, math.Vec3 { x: 0.0, y: 1500.0, z: 0.0 }, 1.0, s.v_cruise)
+        let st = from
+        let d = flight.FlightData {}
+        for i in 0..60u64 { d = step(s, w, flight.Wind {}, flight.Controls { roll: 0.5, throttle: 0.6 }, mut st, DT) }
+        assert d.bank > 0.1
+        for i in 0..240u64 { d = step(s, w, flight.Wind {}, hold(st, flight.FlightData { bank: d.bank - 0.5, ..d }, d.pitch, 0.6), mut st, DT) }
+        assert flight.wrap_angle(d.heading - 1.0) > 0.03
+        st = from
+        for i in 0..90u64 { d = step(s, w, flight.Wind {}, flight.Controls { pitch: 0.5, throttle: 0.6 }, mut st, DT) }
+        assert d.pitch > 0.05 && d.g_load > 1.2
+        st = from
+        for i in 0..45u64 { d = step(s, w, flight.Wind {}, flight.Controls { yaw: 1.0, throttle: 0.6 }, mut st, DT) }
+        assert flight.wrap_angle(d.heading - 1.0) > 0.01
+    }
+}
+
+test "full stick respects the g limit and full aileron rolls briskly" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let w = field()
+        let st = spawn_air(s, math.Vec3 { x: 0.0, y: 2000.0, z: 0.0 }, 0.0, s.v_cruise)
+        let peak: f32 = 0.0
+        for i in 0..120u64 {
+            let d = step(s, w, flight.Wind {}, flight.Controls { pitch: 1.0, throttle: 0.8 }, mut st, DT)
+            peak = std.f32.max(peak, d.g_load)
+        }
+        assert st.crash is .None
+        assert peak > 0.5 * s.g_limit && peak < 1.6 * s.g_limit
+        st = spawn_air(s, math.Vec3 { x: 0.0, y: 2000.0, z: 0.0 }, 0.0, s.v_cruise)
+        let rate: f32 = 0.0
+        for i in 0..60u64 {
+            let _ = step(s, w, flight.Wind {}, flight.Controls { roll: 1.0, throttle: 0.8 }, mut st, DT)
+            rate = std.f32.max(rate, -st.omega.z)
+        }
+        dbg("${name(kind)}: peak g $peak roll rate $rate rad/s")
+        assert rate > 0.25 && rate < 8.0
+    }
+}
+
+test "stalls when slowed, near the expected speed" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let v = stall_speed(kind)
+        dbg("${name(kind)}: stall $v m/s")
+        assert v > 0.5 * s.v_rotate && v < 1.05 * s.v_rotate
+    }
+}
+
+test "steers right on the ground" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let w = field()
+        let st = spawn_runway(s, w.airports[0])
+        let d = flight.FlightData {}
+        for i in 0..600u64 {
+            let power: f32 = if d.ground_speed < 6.0 { 0.5 } else { 0.0 }
+            d = step(s, w, flight.Wind {}, flight.Controls { yaw: 0.5, throttle: power }, mut st, DT)
+        }
+        dbg("${name(kind)} steer: ${st.pos.x} ${d.ground_speed} bank ${d.bank}")
+        assert st.crash is .None
+        assert st.pos.x > 0.5
+    }
+}
+
+test "brakes stop a rollout" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let w = field()
+        let st = spawn_runway(s, w.airports[0])
+        st.vel = math.Vec3 { x: 0.0, y: 0.0, z: -0.6 * s.v_approach }
+        for i in 0..1500u64 { let _ = step(s, w, flight.Wind {}, flight.Controls { brake: 1.0 }, mut st, DT) }
+        assert st.crash is .None && st.vel.length() < 0.2
+    }
+}
+
+test "gentle touchdown survives, hard impact crashes" {
+    for kind in KINDS {
+        let s = spec(kind)
+        let w = field()
+        for sink in [1.5f32, 9.0f32] {
+            let st = spawn_air(s, math.Vec3 { x: 0.0, y: s.gear_height + 0.6, z: 1000.0 }, 0.0, s.v_approach)
+            st.gear = 1.0
+            st.flaps = 1.0
+            st.engine = 0.0
+            st.rot = math.Quat.from_rotation_x(0.06)
+            st.vel = math.Vec3 { x: 0.0, y: -sink, z: -s.v_approach }
+            for i in 0..900u64 {
+                let _ = step(s, w, flight.Wind {}, flight.Controls { flaps: 1.0, brake: 0.5 }, mut st, DT)
+            }
+            if sink < 2.0 {
+                assert st.crash is .None
+            } else {
+                assert st.crash is .HardLanding
+            }
+        }
+        let dive = spawn_air(s, math.Vec3 { x: 0.0, y: 300.0, z: 0.0 }, 0.0, s.v_cruise)
+        dive.rot = math.Quat.from_rotation_x(-0.9)
+        dive.vel = dive.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -s.v_cruise })
+        for i in 0..900u64 { let _ = step(s, w, flight.Wind {}, flight.Controls {}, mut dive, DT) }
+        assert !(dive.crash is .None)
+        assert dive.vel == math.Vec3.ZERO
+    }
+}
+
+test "never produces a NaN, whatever the pilot does" (seed: u64, mut t: std.Tape) {
+    let kind = KINDS[t.pick(5)]
+    let s = spec(kind)
+    let w = field()
+    let speed = 5.0 + t.pick(300).to_f32()
+    let st = spawn_air(s, math.Vec3 { x: 0.0, y: 50.0 + t.pick(1500).to_f32(), z: 0.0 }, 2.0, speed)
+    let wind = flight.Wind { steady: math.Vec3 { x: 5.0, y: 0.0, z: -3.0 }, turbulence: t.pick(8).to_f32() }
+    for i in 0..40u64 {
+        let c = flight.Controls {
+            pitch: t.pick(21).to_f32() / 10.0 - 1.0
+            roll: t.pick(21).to_f32() / 10.0 - 1.0
+            yaw: t.pick(21).to_f32() / 10.0 - 1.0
+            throttle: t.pick(11).to_f32() / 10.0
+            flaps: t.pick(11).to_f32() / 10.0
+            brake: 0.0
+            trim: t.pick(21).to_f32() / 10.0 - 1.0
+            gear_down: t.pick(2) == 0
+        }
+        for j in 0..10u64 {
+            let d = step(s, w, wind, c, mut st, 0.05)
+            assert st.pos.is_finite() && st.vel.is_finite() && st.omega.is_finite() && st.rot.is_finite()
+            assert std.f32.is_finite(d.g_load) && std.f32.is_finite(d.alpha) && std.f32.is_finite(d.heading)
+        }
+    }
+}
+
+test "the same inputs give the same flight" {
+    let s = spec(.Trainer)
+    let w = field()
+    let a = spawn_air(s, math.Vec3 { x: 0.0, y: 500.0, z: 0.0 }, 0.3, 50.0)
+    let b = a
+    let wind = flight.Wind { turbulence: 3.0 }
+    for i in 0..300u64 {
+        let c = flight.Controls { roll: 0.2, throttle: 0.7 }
+        let _ = step(s, w, wind, c, mut a, DT)
+        let _ = step(s, w, wind, c, mut b, DT)
+    }
+    assert a.pos == b.pos && a.rot == b.rot
+}

@@ -1,0 +1,9 @@
+namespace flight
+
+test "heading conventions agree" {
+    let east = heading_dir(std.f32.PI / 2.0)
+    assert east.x > 0.999 && east.z.abs() < 0.001
+    let nose = heading_rot(std.f32.PI / 2.0).mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
+    assert nose.distance(east) < 0.001
+    assert (wrap_angle(3.5 * std.f32.PI) + 0.5 * std.f32.PI).abs() < 0.001
+}

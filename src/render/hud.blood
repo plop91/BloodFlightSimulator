@@ -1,0 +1,508 @@
+/// The flight display, drawn from plain values each frame. Speeds show in knots and heights in feet.
+namespace flight.render
+
+priv const WHITE: Color = Color { r: 0.95, g: 0.97, b: 1.0, a: 1.0 }
+priv const DIM: Color = Color { r: 0.7, g: 0.76, b: 0.83, a: 1.0 }
+priv const ACCENT: Color = Color { r: 0.3, g: 0.85, b: 0.95, a: 1.0 }
+priv const GOOD: Color = Color { r: 0.35, g: 0.9, b: 0.5, a: 1.0 }
+priv const AMBER: Color = Color { r: 1.0, g: 0.72, b: 0.2, a: 1.0 }
+priv const RED: Color = Color { r: 1.0, g: 0.28, b: 0.25, a: 1.0 }
+priv const GLASS_PANEL: Color = Color { r: 0.03, g: 0.05, b: 0.08, a: 0.5 }
+
+priv const KNOTS: f32 = 1.943844
+priv const FEET: f32 = 3.28084
+priv const DEG: f32 = 57.29578
+
+/// Conformal draws a pitch ladder over the view, for the cockpit. Compact draws an attitude ball
+/// low on the screen, for outside views.
+@derive(Copy, Eq)
+pub enum HudStyle { Conformal, Compact }
+
+pub struct HudView {
+    pub spec: flight.AircraftSpec
+    pub state: flight.AircraftState
+    pub data: flight.FlightData
+    pub controls: flight.Controls
+    pub style: HudStyle = .Compact
+    /// Focal length in pixels (0.5 * height / tan(fov_y / 2)), so the pitch ladder lines up with the
+    /// horizon. Only `Conformal` uses it.
+    pub focal: f32 = 900.0
+    /// Shown top left: the aircraft, and who is flying.
+    pub title: str = ""
+    pub subtitle: str = ""
+    /// A short message under the heading tape, such as a camera name. Empty hides it.
+    pub notice: str = ""
+    /// Virtual stick position (roll, pitch) while flying by mouse.
+    pub stick: Option<(f32, f32)> = .None
+}
+
+/// Draws the whole flight display except the minimap and gate marker.
+pub fn hud(mut c: Canvas, v: HudView) {
+    let cx = c.width * 0.5
+    let cy = c.height * 0.5
+    if v.style is .Conformal {
+        ladder(mut c, v)
+    } else {
+        attitude_ball(mut c, v, cx, c.height - c.px(125.0), c.px(88.0))
+    }
+    let tape_h = c.px(330.0)
+    let reach = c.px(if v.style is .Conformal { 430.0 } else { 560.0 })
+    speed_tape(mut c, v, cx - reach, cy, tape_h)
+    altitude_tape(mut c, v, cx + reach, cy, tape_h)
+    heading_tape(mut c, v.data.heading, cx, c.px(58.0))
+    systems(mut c, v)
+    warnings(mut c, v)
+    c.label(c.px(36.0), c.px(42.0), c.px(26.0), .Left, WHITE, v.title)
+    c.label(c.px(36.0), c.px(72.0), c.px(19.0), .Left, ACCENT, v.subtitle)
+    if !v.notice.is_empty() { c.label(cx, c.px(122.0), c.px(20.0), .Center, DIM, v.notice) }
+    if v.stick is .Some(s) { stick_box(mut c, s.0, s.1) }
+}
+
+/// Rounds to the nearest integer and prints it.
+priv fn whole(x: f32) -> str { "${std.f32.round(x).to_i64()}" }
+
+/// One decimal place, such as `-1.4`.
+priv fn tenths(x: f32) -> str {
+    let t = std.f32.round(x.abs() * 10.0).to_u64()
+    let sign = if x < 0.0 && t > 0 { "-" } else { "" }
+    "$sign${t / 10}.${t % 10}"
+}
+
+priv fn pad3(n: u64) -> str { if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" } }
+
+/// Vertical scale shared by the speed and altitude tapes. `side` is +1 when ticks grow rightwards.
+priv fn tape(mut c: Canvas, x: f32, cy: f32, h: f32, w: f32, side: f32, value: f32, step: f32, every: u64, per_step: f32, floor: f32) {
+    let left = if side > 0.0 { x } else { x - w }
+    c.panel(Rect { x: left, y: cy - h * 0.5, w, h }, c.px(8.0), GLASS_PANEL)
+    c.clip_to(Rect { x: left, y: cy - h * 0.5, w, h })
+    let edge = if side > 0.0 { left } else { left + w }
+    let first = std.f32.floor(value / step - h * 0.5 / per_step).to_i64()
+    let count = (h / per_step).to_i64() + 2
+    for i in first..=(first + count) {
+        let at = i.to_f32() * step
+        if at >= floor {
+            let y = cy - (i.to_f32() - value / step) * per_step
+            let major = i % every.to_i64() == 0
+            c.line(edge, y, edge + side * c.px(if major { 16.0 } else { 8.0 }), y, c.px(1.8), DIM)
+            if major {
+                c.text(edge + side * c.px(24.0), y, c.px(19.0), if side > 0.0 { .Left } else { .Right }, DIM, whole(at))
+            }
+        }
+    }
+    c.unclip()
+}
+
+/// The current value in a box that points at the tape's edge.
+priv fn readout(mut c: Canvas, x: f32, cy: f32, w: f32, side: f32, text: str, col: Color) {
+    let left = if side > 0.0 { x + c.px(12.0) } else { x - c.px(12.0) - w }
+    let h = c.px(40.0)
+    let dark = Color { r: 0.02, g: 0.03, b: 0.05, a: 1.0 }
+    c.panel(Rect { x: left, y: cy - h * 0.5, w, h }, c.px(6.0), dark)
+    c.outline(Rect { x: left, y: cy - h * 0.5, w, h }, c.px(6.0), c.px(1.8), col)
+    c.triangle(x + side * c.px(1.0), cy, x + side * c.px(12.0), cy - c.px(8.0), x + side * c.px(12.0), cy + c.px(8.0), col)
+    c.text(left + w - c.px(10.0), cy, c.px(28.0), .Right, WHITE, text)
+}
+
+priv fn speed_tape(mut c: Canvas, v: HudView, x: f32, cy: f32, h: f32) {
+    let kn = v.data.airspeed * KNOTS
+    let w = c.px(104.0)
+    let per = c.px(26.0)
+    let step = 10.0
+    tape(mut c, x, cy, h, w, -1.0, kn, step, 2, per, 0.0)
+    // Coloured speed bands along the edge.
+    c.clip_to(Rect { x: x - c.px(2.0), y: cy - h * 0.5, w: c.px(8.0), h })
+    let stall = v.spec.v_approach / 1.3 * KNOTS
+    let bands: [(f32, f32, Color); 3] = [
+        (0.0, stall, RED),
+        (v.spec.v_approach * KNOTS, v.spec.v_cruise * 1.1 * KNOTS, GOOD),
+        (v.spec.v_never * KNOTS, v.spec.v_never * 3.0 * KNOTS, RED),
+    ]
+    for (lo, hi, col) in bands {
+        let y0 = cy - (hi - kn) / step * per
+        c.rect(x, y0, c.px(4.0), (hi - lo) / step * per, col)
+    }
+    c.unclip()
+    let hot = v.data.airspeed > v.spec.v_never || (!v.data.on_ground && kn < stall)
+    readout(mut c, x, cy, c.px(84.0), -1.0, whole(kn), if hot { RED } else { ACCENT })
+    let top = cy - h * 0.5 - c.px(18.0)
+    c.label(x, top, c.px(17.0), .Right, DIM, "KTS")
+    let low = cy + h * 0.5
+    let g = v.data.g_load
+    let strained = g > v.spec.g_limit * 0.85 || g < -1.5
+    c.label(x - w, low + c.px(24.0), c.px(20.0), .Left, if strained { AMBER } else { WHITE }, "G   ${tenths(g)}")
+    let steep = v.data.alpha > v.spec.alpha_stall * 0.85 && !v.data.on_ground
+    let aoa = if v.data.airspeed < 5.0 { 0.0 } else { v.data.alpha * DEG }
+    c.label(x - w, low + c.px(50.0), c.px(20.0), .Left, if steep { AMBER } else { WHITE }, "AOA ${tenths(aoa)}")
+    if v.data.mach > 0.4 { c.label(x - w, low + c.px(76.0), c.px(20.0), .Left, WHITE, "M   ${mach_text(v.data.mach)}") }
+}
+
+priv fn mach_text(m: f32) -> str {
+    let h = std.f32.round(m * 100.0).to_u64()
+    let f = h % 100
+    if f < 10 { "${h / 100}.0$f" } else { "${h / 100}.$f" }
+}
+
+priv fn altitude_tape(mut c: Canvas, v: HudView, x: f32, cy: f32, h: f32) {
+    let ft = v.data.altitude * FEET
+    let w = c.px(116.0)
+    let per = c.px(26.0)
+    tape(mut c, x, cy, h, w, 1.0, ft, 100.0, 5, per, -1000.0)
+    // The ground, hatched in brown as it rises up the tape.
+    let ground_y = cy + v.data.agl * FEET / 100.0 * per
+    if ground_y < cy + h * 0.5 {
+        c.clip_to(Rect { x, y: cy - h * 0.5, w, h })
+        c.rect(x, ground_y, w, h, Color { r: 0.55, g: 0.35, b: 0.12, a: 0.45 })
+        c.line(x, ground_y, x + w, ground_y, c.px(2.0), AMBER)
+        c.unclip()
+    }
+    readout(mut c, x, cy, c.px(98.0), 1.0, whole(ft), ACCENT)
+    c.label(x, cy - h * 0.5 - c.px(18.0), c.px(17.0), .Left, DIM, "FT")
+    if v.data.agl < 760.0 {
+        c.label(x, cy + h * 0.5 + c.px(24.0), c.px(20.0), .Left, WHITE, "RAD ${whole(std.f32.max(v.data.agl, 0.0) * FEET)}")
+    }
+    // Vertical speed: a needle bar with a square-root scale.
+    let vx = x + w + c.px(14.0)
+    let half = h * 0.5
+    let fpm = v.data.vertical_speed * FEET * 60.0
+    c.line(vx, cy - half, vx, cy + half, c.px(1.5), DIM.alpha(0.6))
+    for mark in [500.0f32, 1000.0, 2000.0, 4000.0] {
+        let off = std.f32.sqrt(mark / 6000.0) * half
+        c.line(vx, cy - off, vx + c.px(6.0), cy - off, c.px(1.5), DIM)
+        c.line(vx, cy + off, vx + c.px(6.0), cy + off, c.px(1.5), DIM)
+    }
+    let y = cy - std.f32.copysign(std.f32.sqrt(std.f32.min(fpm.abs(), 6000.0) / 6000.0) * half, fpm)
+    c.rect(vx, std.f32.min(cy, y), c.px(5.0), (y - cy).abs(), ACCENT)
+    c.triangle(vx + c.px(3.0), y, vx + c.px(14.0), y - c.px(6.0), vx + c.px(14.0), y + c.px(6.0), WHITE)
+    let shown = std.f32.round(fpm / 50.0) * 50.0
+    c.label(vx + c.px(20.0), y, c.px(17.0), .Left, WHITE, whole(shown))
+}
+
+priv fn heading_tape(mut c: Canvas, heading: f32, cx: f32, y: f32) {
+    let half = c.px(230.0)
+    let h = c.px(44.0)
+    let box = Rect { x: cx - half, y: y - h * 0.5, w: half * 2.0, h }
+    c.panel(box, c.px(8.0), GLASS_PANEL)
+    c.clip_to(box)
+    let deg = heading * DEG
+    let per = c.px(6.2)
+    let first = std.f32.floor((deg - 40.0) / 5.0).to_i64()
+    for i in first..(first + 18) {
+        let at = i * 5
+        let x = cx + (at.to_f32() - deg) * per
+        let turn = ((at % 360) + 360) % 360
+        let major = turn % 10 == 0
+        c.line(x, box.y + h, x, box.y + h - c.px(if major { 11.0 } else { 6.0 }), c.px(1.8), DIM)
+        if turn % 30 == 0 {
+            let (name, col) = match turn {
+                0 => ("N", ACCENT)
+                90 => ("E", ACCENT)
+                180 => ("S", ACCENT)
+                270 => ("W", ACCENT)
+                _ => ("${turn / 10}", DIM)
+            }
+            c.text(x, box.y + c.px(16.0), c.px(19.0), .Center, col, name)
+        }
+    }
+    c.unclip()
+    let tip = box.y + h
+    c.triangle(cx, tip - c.px(2.0), cx - c.px(8.0), tip + c.px(9.0), cx + c.px(8.0), tip + c.px(9.0), WHITE)
+    let shown = (std.f32.round(deg).to_i64() % 360 + 360) % 360
+    c.label(cx, tip + c.px(23.0), c.px(24.0), .Center, WHITE, pad3(shown.to_u64()))
+}
+
+/// Pitch ladder, horizon, flight-path marker and bank scale, registered with the outside view.
+priv fn ladder(mut c: Canvas, v: HudView) {
+    let cx = c.width * 0.5
+    let cy = c.height * 0.5
+    let sb = std.f32.sin(v.data.bank)
+    let cb = std.f32.cos(v.data.bank)
+    c.clip_to(Rect { x: cx - c.px(330.0), y: cy - c.px(270.0), w: c.px(660.0), h: c.px(540.0) })
+    for i in -17..18i64 {
+        let deg = i.to_f32() * 5.0
+        let off = deg / DEG - v.data.pitch
+        if off.abs() < 0.6 {
+            let up = std.f32.tan(off) * v.focal
+            // Rolling right turns the horizon left, so lines sit at angle -bank.
+            let mx = cx + up * -sb
+            let my = cy - up * cb
+            let flat = i == 0
+            let inner = c.px(if flat { 60.0 } else { 70.0 })
+            let outer = c.px(if flat { 320.0 } else { 150.0 })
+            let col = if flat { WHITE } else { WHITE.alpha(0.75) }
+            for side in SIDES {
+                if deg < 0.0 {
+                    for d in 0..4u64 {
+                        let a = mixf(inner, outer, d.to_f32() / 4.0)
+                        let b = mixf(inner, outer, (d.to_f32() + 0.6) / 4.0)
+                        c.line(mx + side * a * cb, my - side * a * sb, mx + side * b * cb, my - side * b * sb, c.px(2.0), col)
+                    }
+                } else {
+                    c.line(mx + side * inner * cb, my - side * inner * sb, mx + side * outer * cb, my - side * outer * sb, c.px(if flat { 2.4 } else { 2.0 }), col)
+                }
+                if !flat {
+                    // Ticks at the line ends point towards the horizon.
+                    let t = c.px(if deg > 0.0 { 9.0 } else { -9.0 })
+                    let ex = mx + side * outer * cb
+                    let ey = my - side * outer * sb
+                    c.line(ex, ey, ex + t * sb, ey + t * cb, c.px(2.0), col)
+                    let tx = mx + side * (outer + c.px(24.0)) * cb
+                    let ty = my - side * (outer + c.px(24.0)) * sb
+                    c.text(tx, ty, c.px(17.0), .Center, col, whole(deg))
+                }
+            }
+        }
+    }
+    c.unclip()
+    // Where the nose points.
+    c.line(cx - c.px(34.0), cy, cx - c.px(14.0), cy, c.px(2.6), ACCENT)
+    c.line(cx + c.px(14.0), cy, cx + c.px(34.0), cy, c.px(2.6), ACCENT)
+    c.line(cx - c.px(14.0), cy, cx, cy + c.px(9.0), c.px(2.6), ACCENT)
+    c.line(cx + c.px(14.0), cy, cx, cy + c.px(9.0), c.px(2.6), ACCENT)
+    // Where the aircraft is actually going.
+    if v.data.airspeed > 12.0 && v.data.alpha.abs() < 0.6 && v.data.beta.abs() < 0.6 {
+        let fx = cx + std.f32.tan(v.data.beta) * v.focal
+        let fy = cy + std.f32.tan(v.data.alpha) * v.focal
+        let r = c.px(9.0)
+        c.circle(fx, fy, r, c.px(2.2), GOOD)
+        c.line(fx - r * 2.4, fy, fx - r, fy, c.px(2.2), GOOD)
+        c.line(fx + r, fy, fx + r * 2.4, fy, c.px(2.2), GOOD)
+        c.line(fx, fy - r, fx, fy - r * 1.9, c.px(2.2), GOOD)
+    }
+    bank_scale(mut c, v, cx, cy, c.px(310.0))
+}
+
+/// Roll marks on an arc above the centre, with a pointer at the current bank.
+priv fn bank_scale(mut c: Canvas, v: HudView, cx: f32, cy: f32, r: f32) {
+    let marks: [f32; 11] = [-60.0, -45.0, -30.0, -20.0, -10.0, 0.0, 10.0, 20.0, 30.0, 45.0, 60.0]
+    for m in marks {
+        let long = m.abs() == 30.0 || m.abs() == 60.0 || m == 0.0
+        let a = dial(cx, cy, r, m / DEG)
+        let b = dial(cx, cy, r + c.px(if long { 14.0 } else { 8.0 }), m / DEG)
+        c.line(a.0, a.1, b.0, b.1, c.px(2.0), DIM)
+    }
+    let bank = std.f32.clamp(v.data.bank, -1.2, 1.2)
+    let p = dial(cx, cy, r - c.px(3.0), bank)
+    let q = dial(cx, cy, r - c.px(16.0), bank - c.px(8.0) / r)
+    let s = dial(cx, cy, r - c.px(16.0), bank + c.px(8.0) / r)
+    let steep = v.data.bank.abs() > 1.05 && v.spec.g_limit < 5.0
+    c.triangle(p.0, p.1, q.0, q.1, s.0, s.1, if steep { AMBER } else { ACCENT })
+    // The ball slides towards the side the aircraft is slipping to.
+    let slip = std.f32.clamp(v.data.beta * 4.0, -1.0, 1.0) * c.px(22.0)
+    let base = dial(cx, cy, r - c.px(24.0), 0.0)
+    c.rect(base.0 + slip - c.px(9.0), base.1, c.px(18.0), c.px(4.0), WHITE)
+}
+
+/// A round attitude indicator.
+priv fn attitude_ball(mut c: Canvas, v: HudView, cx: f32, cy: f32, r: f32) {
+    let sky = Color { r: 0.12, g: 0.36, b: 0.62, a: 0.92 }
+    let earth = Color { r: 0.36, g: 0.23, b: 0.12, a: 0.92 }
+    let per_rad = r / 0.5
+    // Height of the horizon above the ball's centre, along the aircraft's own up axis.
+    let up = std.f32.clamp(-v.data.pitch * per_rad, -r * 0.94, r * 0.94)
+    let spread = std.f32.acos(std.f32.clamp(up / r, -1.0, 1.0))
+    let roll = -v.data.bank
+    c.segment(cx, cy, r, roll - spread, roll + spread, sky)
+    c.segment(cx, cy, r, roll + spread, roll + 2.0 * std.f32.PI - spread, earth)
+    let a = dial(cx, cy, r, roll - spread)
+    let b = dial(cx, cy, r, roll + spread)
+    c.line(a.0, a.1, b.0, b.1, c.px(2.0), WHITE)
+    let ux = std.f32.sin(roll)
+    let uy = -std.f32.cos(roll)
+    for i in -8..9i64 {
+        let y = (i.to_f32() * 10.0 / DEG - v.data.pitch) * per_rad
+        if i != 0 && y.abs() < r * 0.72 {
+            let w = r * (if i % 2 == 0 { 0.34 } else { 0.2 })
+            c.line(cx + ux * y + uy * w, cy + uy * y - ux * w, cx + ux * y - uy * w, cy + uy * y + ux * w, c.px(1.6), WHITE.alpha(0.8))
+        }
+    }
+    c.circle(cx, cy, r, c.px(3.0), Color { r: 0.05, g: 0.07, b: 0.1, a: 0.95 })
+    bank_scale(mut c, v, cx, cy, r + c.px(6.0))
+    c.line(cx - r * 0.62, cy, cx - r * 0.24, cy, c.px(4.0), AMBER)
+    c.line(cx + r * 0.24, cy, cx + r * 0.62, cy, c.px(4.0), AMBER)
+    c.disc(cx, cy, c.px(3.5), AMBER)
+}
+
+/// Power, flaps, trim, gear and brakes, bottom left.
+priv fn systems(mut c: Canvas, v: HudView) {
+    let x = c.px(36.0)
+    let w = c.px(300.0)
+    let h = c.px(176.0)
+    let y = c.height - h - c.px(36.0)
+    c.panel(Rect { x, y, w, h }, c.px(10.0), GLASS_PANEL)
+    let rows: [(str, f32, f32); 2] = [("PWR", v.controls.throttle, v.state.engine), ("FLAP", v.controls.flaps, v.state.flaps)]
+    let row = y + c.px(30.0)
+    let bx = x + c.px(78.0)
+    let bw = w - c.px(150.0)
+    for (name, want, have) in rows {
+        c.text(x + c.px(18.0), row, c.px(19.0), .Left, DIM, name)
+        c.rect(bx, row - c.px(5.0), bw, c.px(10.0), WHITE.alpha(0.15))
+        c.rect(bx, row - c.px(5.0), bw * flight.clamp01(have), c.px(10.0), if name == "PWR" { ACCENT } else { GOOD })
+        let mark = bx + bw * flight.clamp01(want)
+        c.rect(mark - c.px(1.5), row - c.px(9.0), c.px(3.0), c.px(18.0), WHITE)
+        c.text(x + w - c.px(16.0), row, c.px(19.0), .Right, WHITE, "${whole(want * 100.0)}%")
+        row += c.px(34.0)
+    }
+    c.text(x + c.px(18.0), row, c.px(19.0), .Left, DIM, "TRIM")
+    c.rect(bx, row - c.px(1.0), bw, c.px(2.0), WHITE.alpha(0.3))
+    c.rect(bx + bw * 0.5 - c.px(1.0), row - c.px(6.0), c.px(2.0), c.px(12.0), WHITE.alpha(0.5))
+    c.disc(bx + bw * (0.5 + 0.5 * std.f32.clamp(v.controls.trim, -1.0, 1.0)), row, c.px(6.0), ACCENT)
+    row += c.px(44.0)
+    let (gear, tone) = if !v.spec.retractable {
+        ("GEAR FIXED", DIM)
+    } else if v.state.gear > 0.98 {
+        ("GEAR DOWN", GOOD)
+    } else if v.state.gear < 0.02 {
+        ("GEAR UP", DIM)
+    } else {
+        ("GEAR ...", AMBER)
+    }
+    lamp(mut c, x + c.px(18.0), row, c.px(150.0), gear, tone)
+    lamp(mut c, x + c.px(180.0), row, c.px(102.0), "BRAKE", if v.controls.brake > 0.05 { AMBER } else { DIM.alpha(0.55) })
+}
+
+priv fn lamp(mut c: Canvas, x: f32, y: f32, w: f32, text: str, col: Color) {
+    let r = Rect { x, y: y - c.px(15.0), w, h: c.px(30.0) }
+    c.panel(r, c.px(5.0), col.alpha(0.14))
+    c.outline(r, c.px(5.0), c.px(1.4), col.alpha(0.8))
+    c.text(x + w * 0.5, y, c.px(18.0), .Center, col, text)
+}
+
+/// Within six seconds of the ground at this sink rate, and not on a normal approach.
+priv fn sinking(v: HudView) -> bool {
+    let d = v.data
+    let slow = d.vertical_speed > -4.0
+    let landing = v.state.gear > 0.9 && d.vertical_speed > -7.0 && d.airspeed < v.spec.v_approach * 1.35
+    !d.on_ground && !slow && !landing && d.agl < -d.vertical_speed * 6.0
+}
+
+/// The most urgent thing the pilot should know, if any.
+pub fn warning(v: HudView) -> Option<str> {
+    let d = v.data
+    if !(v.state.crash is .None) { return .None }
+    if sinking(v) { return .Some("PULL UP") }
+    if d.stalled && !d.on_ground { return .Some("STALL") }
+    if d.airspeed > v.spec.v_never { return .Some("OVERSPEED") }
+    if v.spec.retractable && v.state.gear < 0.5 && d.agl < 150.0 && d.vertical_speed < -1.0 && d.airspeed < v.spec.v_approach * 1.4 {
+        return .Some("GEAR")
+    }
+    .None
+}
+
+priv fn warnings(mut c: Canvas, v: HudView) {
+    let text = warning(v) ?? return
+    // Flash twice a second.
+    let on = std.f32.fract(v.state.time * 2.0) < 0.65
+    let col = if text == "GEAR" { AMBER } else { RED }
+    let size = c.px(38.0)
+    let w = c.text_width(text, size) + c.px(56.0)
+    let r = Rect { x: c.width * 0.5 - w * 0.5, y: c.height * 0.5 - c.px(230.0), w, h: c.px(60.0) }
+    c.panel(r, c.px(8.0), Color { r: 0.1, g: 0.02, b: 0.02, a: 0.75 })
+    if on {
+        c.outline(r, c.px(8.0), c.px(2.5), col)
+        c.text(c.width * 0.5, r.y + r.h * 0.5, size, .Center, col, text)
+    }
+}
+
+/// The virtual stick for mouse flying.
+priv fn stick_box(mut c: Canvas, roll: f32, pitch: f32) {
+    let half = c.px(44.0)
+    let cx = c.px(400.0)
+    let cy = c.height - c.px(36.0) - half
+    c.panel(Rect { x: cx - half, y: cy - half, w: half * 2.0, h: half * 2.0 }, c.px(8.0), GLASS_PANEL)
+    c.line(cx - half, cy, cx + half, cy, c.px(1.0), WHITE.alpha(0.25))
+    c.line(cx, cy - half, cx, cy + half, c.px(1.0), WHITE.alpha(0.25))
+    let r = half - c.px(8.0)
+    // Pulling back (nose up) moves the dot down, like a real stick.
+    let x = cx + std.f32.clamp(roll, -1.0, 1.0) * r
+    let y = cy + std.f32.clamp(pitch, -1.0, 1.0) * r
+    c.line(cx, cy, x, y, c.px(1.6), ACCENT.alpha(0.6))
+    c.disc(x, y, c.px(6.0), ACCENT)
+    c.text(cx, cy - half - c.px(12.0), c.px(15.0), .Center, DIM, "MOUSE")
+}
+
+pub struct MapView {
+    /// Width of the square map, centred on the world origin, in metres.
+    pub world_size: f32 = 41000.0
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub heading: f32 = 0.0
+    pub airports: Vec<flight.Airport> = []
+    pub gate: Option<math.Vec3> = .None
+}
+
+/// Where to draw the map texture, before the canvas so that markers land on top.
+pub fn minimap_rect(c: Canvas) -> Rect {
+    let s = c.px(250.0)
+    Rect { x: c.width - s - c.px(36.0), y: c.height - s - c.px(36.0), w: s, h: s }
+}
+
+/// Frame and markers over the map texture.
+pub fn minimap(mut c: Canvas, m: MapView) {
+    let r = minimap_rect(c)
+    c.clip_to(r)
+    let here = map_point(r, m.world_size, m.pos)
+    for a in m.airports {
+        let p = map_point(r, m.world_size, a.pos)
+        let d = flight.heading_dir(a.heading)
+        let k = c.px(9.0)
+        c.line(p.0 - d.x * k, p.1 - d.z * k, p.0 + d.x * k, p.1 + d.z * k, c.px(6.0), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 })
+        c.line(p.0 - d.x * k, p.1 - d.z * k, p.0 + d.x * k, p.1 + d.z * k, c.px(3.0), WHITE)
+        let above = if p.1 > r.y + c.px(34.0) { -c.px(19.0) } else { c.px(19.0) }
+        c.label(p.0, p.1 + above, c.px(16.0), .Center, WHITE, "${a.index + 1}")
+    }
+    if m.gate is .Some(g) {
+        let p = map_point(r, m.world_size, g)
+        c.line(here.0, here.1, p.0, p.1, c.px(1.5), AMBER.alpha(0.6))
+        c.circle(p.0, p.1, c.px(6.0), c.px(2.5), AMBER)
+    }
+    let tip = dial(here.0, here.1, c.px(12.0), m.heading)
+    let left = dial(here.0, here.1, c.px(9.0), m.heading + 2.5)
+    let right = dial(here.0, here.1, c.px(9.0), m.heading - 2.5)
+    let tail = dial(here.0, here.1, c.px(4.0), m.heading + std.f32.PI)
+    c.triangle(tip.0, tip.1, left.0, left.1, tail.0, tail.1, ACCENT)
+    c.triangle(tip.0, tip.1, right.0, right.1, tail.0, tail.1, WHITE)
+    c.unclip()
+    c.outline(r, c.px(3.0), c.px(2.5), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.9 })
+    c.label(r.x + r.w * 0.5, r.y + c.px(13.0), c.px(15.0), .Center, WHITE, "N")
+}
+
+priv fn map_point(r: Rect, size: f32, p: math.Vec3) -> (f32, f32) {
+    (r.x + r.w * (0.5 + p.x / size), r.y + r.h * (0.5 + p.z / size))
+}
+
+/// Marks the next gate on screen, or points towards it from the edge of a circle when it is out of
+/// view. `view_proj` is the camera's OpenGL-style matrix and `distance` is in metres.
+pub fn gate_marker(mut c: Canvas, view_proj: math.Mat4, gate: math.Vec3, distance: f32, label: str) {
+    let q = view_proj.mul_vec4(gate.extend(1.0))
+    let front = q.w > 0.01
+    let w = if q.w.abs() < 0.01 { 0.01 } else { q.w }
+    let nx = q.x / w
+    let ny = q.y / w
+    let cx = c.width * 0.5
+    let cy = c.height * 0.5
+    let far = "${tenths(distance / 1852.0)} NM"
+    if front && nx.abs() < 0.94 && ny.abs() < 0.9 {
+        let x = cx + nx * cx
+        let y = cy - ny * cy
+        let r = c.px(17.0)
+        c.line(x, y - r, x + r, y, c.px(2.5), AMBER)
+        c.line(x + r, y, x, y + r, c.px(2.5), AMBER)
+        c.line(x, y + r, x - r, y, c.px(2.5), AMBER)
+        c.line(x - r, y, x, y - r, c.px(2.5), AMBER)
+        c.label(x, y - r - c.px(14.0), c.px(18.0), .Center, AMBER, label)
+        c.label(x, y + r + c.px(14.0), c.px(17.0), .Center, WHITE, far)
+        return
+    }
+    // Clip-space x and y still point the right way behind the camera.
+    let dx = q.x * c.width
+    let dy = -q.y * c.height
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 0.0001 { return }
+    let ux = dx / len
+    let uy = dy / len
+    let r = c.px(255.0)
+    let x = cx + ux * r
+    let y = cy + uy * r
+    let k = c.px(15.0)
+    c.triangle(x + ux * k, y + uy * k, x - uy * k * 0.7, y + ux * k * 0.7, x + uy * k * 0.7, y - ux * k * 0.7, AMBER)
+    c.label(cx + ux * (r - c.px(36.0)), cy + uy * (r - c.px(28.0)), c.px(17.0), .Center, AMBER, far)
+}

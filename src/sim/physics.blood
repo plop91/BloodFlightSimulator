@@ -1,0 +1,328 @@
+/// Six-degree-of-freedom flight model.
+///
+/// Forces and moments come from lift, drag and moment coefficients, so stalls, adverse yaw,
+/// ground effect and trim speeds emerge instead of being scripted. The same inputs always give
+/// the same flight.
+namespace flight.sim
+
+pub const GRAVITY: f32 = 9.80665
+priv const RHO0: f32 = 1.225
+/// Longest physics substep, seconds.
+priv const MAX_SUBSTEP: f32 = 0.004166667
+/// Wheel sink rate that breaks the gear, m/s.
+priv const HARD_LANDING: f32 = 4.5
+
+/// Air density at `altitude` metres (standard atmosphere, troposphere).
+pub fn air_density(altitude: f32) -> f32 {
+    let h = std.f32.clamp(altitude, -500.0, 11000.0)
+    RHO0 * std.f32.pow(1.0 - 0.0000225577 * h, 4.2559)
+}
+
+/// Speed of sound at `altitude` metres.
+pub fn sound_speed(altitude: f32) -> f32 {
+    std.f32.sqrt(401.874 * (288.15 - 0.0065 * std.f32.clamp(altitude, -500.0, 11000.0)))
+}
+
+/// Parked at the start of the runway, facing down it.
+pub fn spawn_runway(s: flight.AircraftSpec, a: flight.Airport) -> flight.AircraftState {
+    let back = flight.heading_dir(a.heading).scale(0.5 * s.length + 20.0 - 0.5 * a.length)
+    let p = a.pos.add(back)
+    flight.AircraftState {
+        pos: math.Vec3 { x: p.x, y: a.pos.y + s.gear_height, z: p.z }
+        rot: flight.heading_rot(a.heading)
+    }
+}
+
+/// Flying level at `speed`, gear up if it can be, already at the right angle of attack.
+pub fn spawn_air(s: flight.AircraftSpec, pos: math.Vec3, heading: f32, speed: f32) -> flight.AircraftState {
+    let alpha = std.f32.clamp(level_alpha(s, speed, air_density(pos.y)), -0.1, 0.8 * s.alpha_stall)
+    flight.AircraftState {
+        pos
+        vel: flight.heading_dir(heading).scale(speed)
+        rot: flight.heading_rot(heading).mul(math.Quat.from_rotation_x(alpha))
+        gear: if s.retractable { 0.0 } else { 1.0 }
+        engine: 0.6
+    }
+}
+
+/// Angle of attack that carries the weight at `speed`, flaps up.
+priv fn level_alpha(s: flight.AircraftSpec, speed: f32, rho: f32) -> f32 {
+    let q = 0.5 * rho * std.f32.max(speed * speed, 1.0)
+    (s.mass * GRAVITY / (q * s.wing_area) - s.cl0) / s.cl_alpha
+}
+
+priv fn slew(now: f32, want: f32, by: f32) -> f32 { now + std.f32.clamp(want - now, -by, by) }
+
+/// Smooth, repeatable gusts that vary along the flight path.
+priv fn gust(w: flight.Wind, pos: math.Vec3, t: f32) -> math.Vec3 {
+    if w.turbulence <= 0.0 { return math.Vec3.ZERO }
+    let a = 0.013 * pos.x + 0.011 * pos.z
+    let b = 0.017 * pos.z - 0.009 * pos.x + 0.02 * pos.y
+    math.Vec3 {
+        x: std.f32.sin(a + 0.7 * t) + 0.5 * std.f32.sin(2.3 * b + 1.9 * t)
+        y: 0.6 * std.f32.sin(1.3 * b + 1.1 * t + 2.0) + 0.4 * std.f32.sin(3.1 * a - 2.7 * t)
+        z: std.f32.sin(b + 0.6 * t + 4.0) + 0.5 * std.f32.sin(2.7 * a - 1.7 * t)
+    }.scale(0.6 * w.turbulence)
+}
+
+/// Lift coefficient and how far the wing has stalled (0..1).
+priv fn lift(s: flight.AircraftSpec, alpha: f32, flaps: f32) -> (f32, f32) {
+    let top = s.alpha_stall - 0.03 * flaps
+    let over = if alpha > 0.0 { alpha - top } else { -alpha - 0.85 * s.alpha_stall }
+    let stall = std.f32.smoothstep(0.0, 0.1, over)
+    let attached = s.cl0 + s.cl_alpha * alpha + s.cl_flaps * flaps
+    let plate = 0.95 * std.f32.sin(2.0 * alpha)
+    (std.f32.lerp(attached, plate, stall), stall)
+}
+
+/// Total thrust in newtons.
+priv fn thrust(s: flight.AircraftSpec, engine: f32, speed: f32, rho: f32, mach: f32) -> f32 {
+    let air = rho / RHO0
+    if s.engine is .Jet {
+        s.thrust * engine * std.f32.pow(air, 0.8) * (1.0 - 0.25 * std.f32.min(mach, 1.0))
+    } else {
+        engine * air * std.f32.min(s.thrust, 0.8 * s.power / std.f32.max(speed, 1.0))
+    }
+}
+
+@derive(Copy)
+priv struct Contact {
+    force: math.Vec3 = math.Vec3 {}
+    /// World-space torque about the centre of gravity.
+    torque: math.Vec3 = math.Vec3 {}
+    touching: bool = false
+    crash: flight.Crash = .None
+}
+
+/// One wheel: a damped spring along world up plus tyre friction.
+priv fn wheel(
+    s: flight.AircraftSpec, w: flight.world.World, st: flight.AircraftState, omega: math.Vec3,
+    side: f32, brake: f32, mut c: Contact,
+) {
+    let nose = side == 0.0
+    let sag = 0.06 + 0.05 * s.gear_height
+    let main_z = 0.035 * s.length
+    let nose_z = 0.33 * s.length
+    let share = if nose { main_z / (main_z + nose_z) } else { 0.5 * nose_z / (main_z + nose_z) }
+    let local = math.Vec3 {
+        x: side * std.f32.max(0.1 * s.span, 0.75 * s.gear_height + 0.2)
+        y: -(s.gear_height + sag)
+        z: if nose { -nose_z } else { main_z }
+    }
+    let r = st.rot.mul_vec3(local)
+    let p = st.pos.add(r)
+    let squash = w.ground(p.x, p.z) - p.y
+    if squash <= 0.0 { return }
+    if w.is_water(p.x, p.z) {
+        c.crash = .Water
+        return
+    }
+    let v = st.vel.add(omega.cross(r))
+    if squash > sag + 0.55 * s.gear_height {
+        c.crash = .Terrain
+        return
+    }
+    if v.y < -HARD_LANDING {
+        c.crash = .HardLanding
+        return
+    }
+    c.touching = true
+    let carried = s.mass * share
+    let k = carried * GRAVITY / sag
+    let damping = 1.3 * std.f32.sqrt(k * carried)
+    let load = std.f32.clamp(k * squash - damping * v.y, 0.0, 8.0 * carried * GRAVITY)
+
+    let fwd = st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
+    let ahead = math.Vec3 { x: fwd.x, y: 0.0, z: fwd.z }.normalize_or_zero()
+    let right = math.Vec3 { x: -ahead.z, y: 0.0, z: ahead.x }
+    let pace = std.f32.sqrt(v.x * v.x + v.z * v.z)
+    let steer = if nose { 0.6 * st.rudder / (1.0 + pace * pace / 60.0) } else { 0.0 }
+    let (sn, cs) = std.f32.sin_cos(steer)
+    let roll_dir = ahead.scale(cs).add(right.scale(sn))
+    let slip_dir = right.scale(cs).sub(ahead.scale(sn))
+    let along = v.dot(roll_dir)
+    let across = v.dot(slip_dir)
+    let grip = -0.8 * std.f32.clamp(across / std.f32.max(0.12 * along.abs(), 0.4), -1.0, 1.0)
+    let hold = if nose { 0.02 } else { 0.02 + 0.45 * brake }
+    let drag = -hold * std.f32.clamp(along / 0.3, -1.0, 1.0)
+    let f = roll_dir.scale(drag * load).add(slip_dir.scale(grip * load)).add(math.Vec3 { x: 0.0, y: load, z: 0.0 })
+    c.force = c.force.add(f)
+    c.torque = c.torque.add(r.cross(f))
+}
+
+/// Whether any part that is not a wheel has hit something.
+priv fn airframe_hit(s: flight.AircraftSpec, w: flight.world.World, st: flight.AircraftState) -> flight.Crash {
+    let half = 0.5 * s.span
+    let tips = 0.03 * s.span
+    let points: [math.Vec3; 5] = [
+        math.Vec3 { x: 0.0, y: 0.0, z: -0.47 * s.length },
+        math.Vec3 { x: 0.0, y: 0.05 * s.length, z: 0.5 * s.length },
+        math.Vec3 { x: half, y: tips, z: 0.0 },
+        math.Vec3 { x: -half, y: tips, z: 0.0 },
+        math.Vec3 { x: 0.0, y: -0.5 * s.gear_height, z: 0.0 },
+    ]
+    for local in points {
+        let p = st.pos.add(st.rot.mul_vec3(local))
+        if p.y < w.ground(p.x, p.z) {
+            return if w.is_water(p.x, p.z) { .Water } else { .Terrain }
+        }
+    }
+    .None
+}
+
+/// Advances the aircraft by `dt` seconds. A crashed aircraft stays where it stopped.
+pub fn step(
+    s: flight.AircraftSpec, w: flight.world.World, wind: flight.Wind, controls: flight.Controls,
+    mut state: flight.AircraftState, dt: f32,
+) -> flight.FlightData {
+    let n = std.f32.max(std.f32.ceil(std.f32.clamp(dt, 0.0, 0.25) / MAX_SUBSTEP), 1.0)
+    let h = std.f32.clamp(dt, 0.0, 0.25) / n
+    let data = flight.FlightData {}
+    let g_sum: f32 = 0.0
+    for i in 0..n.to_u64() {
+        data = substep(s, w, wind, controls, mut state, h)
+        g_sum += data.g_load
+    }
+    data.g_load = g_sum / n
+    data
+}
+
+priv fn substep(
+    s: flight.AircraftSpec, w: flight.world.World, wind: flight.Wind, c: flight.Controls,
+    mut st: flight.AircraftState, dt: f32,
+) -> flight.FlightData {
+    let rho = air_density(st.pos.y)
+    let flow = st.vel.sub(wind.steady).sub(gust(wind, st.pos, st.time))
+    let v = st.rot.conjugate().mul_vec3(flow)
+    let speed = v.length()
+    let alpha = if speed > 0.5 { std.f32.atan2(-v.y, -v.z) } else { 0.0 }
+    let beta = if speed > 0.5 { std.f32.asin(std.f32.clamp(v.x / speed, -1.0, 1.0)) } else { 0.0 }
+    let mach = speed / sound_speed(st.pos.y)
+    let q = 0.5 * rho * speed * speed
+    let agl = st.pos.y - s.gear_height - w.ground(st.pos.x, st.pos.z)
+    if !(st.crash is .None) {
+        return readings(s, st, speed, mach, alpha, beta, agl, 1.0, true, 0.0)
+    }
+
+    // Actuators and engine follow the controls at finite rates.
+    st.elevator = slew(st.elevator, std.f32.clamp(c.pitch, -1.0, 1.0), 5.0 * dt)
+    st.aileron = slew(st.aileron, std.f32.clamp(c.roll, -1.0, 1.0), 6.0 * dt)
+    st.rudder = slew(st.rudder, std.f32.clamp(c.yaw, -1.0, 1.0), 4.0 * dt)
+    st.flaps = slew(st.flaps, flight.clamp01(c.flaps), 0.25 * dt)
+    st.engine = slew(st.engine, flight.clamp01(c.throttle), dt / s.spool)
+
+    // Aerodynamic forces in body axes.
+    let (cl, stall) = lift(s, alpha, st.flaps)
+    let height = 16.0 * std.f32.max(agl + s.gear_height, 0.0) / s.span
+    let near_ground = height * height / (1.0 + height * height)
+    let crit: f32 = if s.kind is .Fighter { 0.95 } else { 0.78 }
+    let over = std.f32.max(mach - crit, 0.0)
+    let wave = std.f32.min(8.0 * over * over, 0.05)
+    let sa = std.f32.sin(alpha)
+    let sb = std.f32.sin(beta)
+    let cd = s.cd0 + s.k_induced * near_ground * cl * cl + s.cd_flaps * st.flaps + s.cd_gear * st.gear
+        + wave + 1.8 * stall * sa * sa + 0.3 * sb * sb
+    let force = math.Vec3.ZERO
+    let qs = q * s.wing_area
+    let push = thrust(s, st.engine, speed, rho, mach)
+    if speed > 0.5 {
+        let along = v.scale(1.0 / speed)
+        let up = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }.cross(along).normalize_or_zero()
+        force = up.scale(cl * qs).sub(along.scale(cd * qs))
+        force.x -= 0.7 * sb * qs
+    }
+    force.z -= push
+
+    // Moments. The elevator is neutral at cruise speed and full stick reaches just past the stall.
+    let reach = 1.25 * s.alpha_stall
+    let g_room = (s.g_limit - 1.0) * s.mass * GRAVITY / (std.f32.max(qs, 1.0) * s.cl_alpha * reach)
+    let elevator = std.f32.clamp(st.elevator + 0.5 * std.f32.clamp(c.trim, -1.0, 1.0), -1.0, 1.0)
+    let trimmed = level_alpha(s, s.v_cruise, RHO0)
+    let wash = if s.engine is .Jet { 0.0 } else { 0.5 * push / s.wing_area }
+    let q_tail = q + wash
+    let fade = std.f32.min(1.0, 1.6 * s.v_approach / std.f32.max(speed, 1.0))
+    let limp = 1.0 - 0.7 * stall
+    // Rotation rates as + nose up, + roll right, + yaw right; `turn` turns a rate into qbar * rate / 2V.
+    let pitching = st.omega.x
+    let rolling = -st.omega.z
+    let yawing = -st.omega.y
+    let turn = 0.25 * rho * std.f32.max(speed, 5.0) * s.wing_area
+    let m_pitch = s.chord * (qs * -s.pitch_power / reach * std.f32.sin(alpha - trimmed)
+        + q_tail * s.wing_area * s.pitch_power * elevator * std.f32.min(g_room, 1.0)
+        - turn * 18.0 * s.chord * pitching)
+    let m_roll = s.span * (qs * (s.roll_power * st.aileron * fade * limp - 0.06 * sb)
+        + turn * s.span * (0.1 * yawing - 0.5 * rolling))
+    let m_yaw = s.span * (qs * (0.1 * sb - 0.08 * s.roll_power * st.aileron * fade)
+        + q_tail * s.wing_area * s.yaw_power * st.rudder * fade
+        - turn * s.span * 0.17 * yawing)
+
+    // Wheels and anything else touching the ground.
+    let spin = st.rot.mul_vec3(st.omega)
+    let ground = Contact {}
+    if agl < 0.5 * s.length + 0.5 * s.span {
+        if st.gear > 0.9 {
+            let brake = flight.clamp01(c.brake)
+            wheel(s, w, st, spin, 0.0, brake, mut ground)
+            wheel(s, w, st, spin, -1.0, brake, mut ground)
+            wheel(s, w, st, spin, 1.0, brake, mut ground)
+        }
+        if ground.crash is .None { ground.crash = airframe_hit(s, w, st) }
+    }
+    if s.retractable && !ground.touching {
+        st.gear = slew(st.gear, if c.gear_down { 1.0 } else { 0.0 }, dt / 3.5)
+    }
+
+    // Integrate.
+    let torque = math.Vec3 { x: m_pitch, y: -m_yaw, z: -m_roll }.add(st.rot.conjugate().mul_vec3(ground.torque))
+    let inertia = math.Vec3 {
+        x: 0.036 * s.mass * s.length * s.length
+        y: 0.0095 * s.mass * (s.span + s.length) * (s.span + s.length)
+        z: 0.0156 * s.mass * s.span * s.span
+    }
+    let gyro = st.omega.cross(st.omega.mul(inertia))
+    let om = st.omega.add(torque.sub(gyro).div(inertia).scale(dt))
+    st.omega = om.clamp(math.Vec3.splat(-12.0), math.Vec3.splat(12.0))
+    let total = st.rot.mul_vec3(force).add(ground.force)
+    let felt = total.dot(st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })) / (s.mass * GRAVITY)
+    st.vel = st.vel.add(total.scale(dt / s.mass)).add(math.Vec3 { x: 0.0, y: -GRAVITY * dt, z: 0.0 })
+    st.pos = st.pos.add(st.vel.scale(dt))
+    st.rot = st.rot.integrate(st.rot.mul_vec3(st.omega), dt)
+    st.time += dt
+    st.prop_angle = std.f32.rem_euclid(st.prop_angle + (15.0 + 235.0 * st.engine) * dt, 2.0 * std.f32.PI)
+
+    if ground.crash is .None && !ground.touching {
+        if speed > 1.25 * s.v_never || felt.abs() > 1.8 * s.g_limit { ground.crash = .Overstress }
+    }
+    if !(ground.crash is .None) {
+        st.crash = ground.crash
+        st.vel = math.Vec3.ZERO
+        st.omega = math.Vec3.ZERO
+        st.engine = 0.0
+    }
+    readings(s, st, speed, mach, alpha, beta, agl, felt, ground.touching, stall)
+}
+
+priv fn readings(
+    s: flight.AircraftSpec, st: flight.AircraftState, speed: f32, mach: f32, alpha: f32, beta: f32,
+    agl: f32, g_load: f32, on_ground: bool, stall: f32,
+) -> flight.FlightData {
+    let nose = st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
+    let right = st.rot.mul_vec3(math.Vec3 { x: 1.0, y: 0.0, z: 0.0 })
+    let up = st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    flight.FlightData {
+        airspeed: speed
+        ground_speed: std.f32.sqrt(st.vel.x * st.vel.x + st.vel.z * st.vel.z)
+        altitude: st.pos.y - s.gear_height
+        agl
+        vertical_speed: st.vel.y
+        heading: std.f32.rem_euclid(std.f32.atan2(nose.x, -nose.z), 2.0 * std.f32.PI)
+        pitch: std.f32.asin(std.f32.clamp(nose.y, -1.0, 1.0))
+        bank: std.f32.atan2(-right.y, up.y)
+        alpha
+        beta
+        g_load
+        mach
+        on_ground
+        stalled: stall > 0.3 && !on_ground
+    }
+}

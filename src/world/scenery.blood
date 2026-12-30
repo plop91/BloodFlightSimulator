@@ -1,0 +1,251 @@
+/// Trees, buildings and airport structures, merged into one static mesh.
+namespace flight.world
+
+/// Adds a flat-shaded quad; corners counter-clockwise seen from the front.
+priv fn quad(mut m: flight.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, color: math.Vec3) {
+    let normal = b.sub(a).cross(d.sub(a)).normalize_or_zero()
+    let base = m.vertices.len().to_u32()
+    for pos in [a, b, c, d] { m.vertices.push(flight.Vertex { pos, normal, color }) }
+    for i in [0u32, 1, 2, 0, 2, 3] { m.indices.push(base + i) }
+}
+
+priv fn triangle(mut m: flight.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, color: math.Vec3) {
+    let normal = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+    let base = m.vertices.len().to_u32()
+    for pos in [a, b, c] { m.vertices.push(flight.Vertex { pos, normal, color }) }
+    for i in 0..3u32 { m.indices.push(base + i) }
+}
+
+/// A box standing at `at`, turned `yaw` like a compass heading.
+@derive(Copy)
+priv struct Block { at: math.Vec3, yaw: f32, hx: f32, hz: f32, height: f32 }
+
+/// A corner of the block: `x` right, `z` back, in half extents; `y` metres above its foot.
+priv fn Block.point(b: Block, x: f32, y: f32, z: f32) -> math.Vec3 {
+    let s = std.f32.sin(b.yaw)
+    let c = std.f32.cos(b.yaw)
+    math.Vec3.new(b.at.x + x * c - z * s, b.at.y + y, b.at.z + x * s + z * c)
+}
+
+/// Four walls between heights `y0` and `y1`, grown outwards by `grow`.
+priv fn walls(mut m: flight.Mesh, b: Block, y0: f32, y1: f32, grow: f32, color: math.Vec3) {
+    let x = b.hx + grow
+    let z = b.hz + grow
+    let xs = [-x, x, x, -x]
+    let zs = [z, z, -z, -z]
+    for i in 0..4u64 {
+        let j = (i + 1) % 4
+        quad(mut m, b.point(xs[i], y0, zs[i]), b.point(xs[j], y0, zs[j]), b.point(xs[j], y1, zs[j]), b.point(xs[i], y1, zs[i]), color)
+    }
+}
+
+priv fn flat_roof(mut m: flight.Mesh, b: Block, y: f32, grow: f32, color: math.Vec3) {
+    let x = b.hx + grow
+    let z = b.hz + grow
+    quad(mut m, b.point(-x, y, z), b.point(x, y, z), b.point(x, y, -z), b.point(-x, y, -z), color)
+}
+
+/// A ridged roof along the block's z axis.
+priv fn gable(mut m: flight.Mesh, b: Block, y: f32, rise: f32, wall: math.Vec3, roof: math.Vec3) {
+    let x = b.hx
+    let z = b.hz
+    let front = b.point(0.0, y + rise, z)
+    let back = b.point(0.0, y + rise, -z)
+    quad(mut m, b.point(x, y, z), b.point(x, y, -z), back, front, roof)
+    quad(mut m, b.point(-x, y, -z), b.point(-x, y, z), front, back, roof)
+    triangle(mut m, b.point(-x, y, z), b.point(x, y, z), front, wall)
+    triangle(mut m, b.point(x, y, -z), b.point(-x, y, -z), back, wall)
+}
+
+/// Walls reach this far below the foot so slopes never show daylight.
+priv const SUNK: f32 = -14.0
+
+/// An office or apartment block with bands of windows.
+priv fn tower_block(mut m: flight.Mesh, b: Block, color: math.Vec3) {
+    walls(mut m, b, SUNK, b.height, 0.0, color)
+    flat_roof(mut m, b, b.height, 0.0, color.scale(0.55))
+    let glass = rgb(0.045, 0.065, 0.085)
+    for i in 0..((b.height - 2.0) / 4.0).to_u32() {
+        let y = 1.8 + i.to_f32() * 4.0
+        walls(mut m, b, y, y + 1.7, 0.06, glass)
+    }
+}
+
+priv fn house(mut m: flight.Mesh, b: Block, wall: math.Vec3, roof: math.Vec3) {
+    walls(mut m, b, SUNK, b.height, 0.0, wall)
+    gable(mut m, b, b.height, b.hx * 0.75, wall, roof)
+}
+
+/// A smooth-shaded cone of six sides standing at `foot`.
+priv fn cone(mut m: flight.Mesh, foot: math.Vec3, radius: f32, height: f32, spin: f32, color: math.Vec3) {
+    let base = m.vertices.len().to_u32()
+    for i in 0..6u32 {
+        let (s, c) = std.f32.sin_cos(spin + i.to_f32() * std.f32.PI / 3.0)
+        let normal = math.Vec3.new(c * height, radius, s * height).normalize_or_zero()
+        let pos = math.Vec3.new(foot.x + c * radius, foot.y, foot.z + s * radius)
+        m.vertices.push(flight.Vertex { pos, normal, color: color.scale(0.65) })
+    }
+    m.vertices.push(flight.Vertex { pos: math.Vec3.new(foot.x, foot.y + height, foot.z), normal: math.Vec3.Y, color: color.scale(1.25) })
+    for i in 0..6u32 {
+        m.indices.push(base + (i + 1) % 6)
+        m.indices.push(base + i)
+        m.indices.push(base + 6)
+    }
+}
+
+/// A conifer: trunk hidden by two stacked cones.
+priv fn conifer(mut m: flight.Mesh, at: math.Vec3, size: f32, spin: f32, color: math.Vec3) {
+    cone(mut m, math.Vec3.new(at.x, at.y + size * 0.08, at.z), size * 0.26, size * 0.62, spin, color)
+    cone(mut m, math.Vec3.new(at.x, at.y + size * 0.42, at.z), size * 0.18, size * 0.58, spin + 0.5, color)
+}
+
+/// A broadleaf tree: a faceted ball on a short stem.
+priv fn broadleaf(mut m: flight.Mesh, at: math.Vec3, size: f32, spin: f32, color: math.Vec3) {
+    let base = m.vertices.len().to_u32()
+    let centre = math.Vec3.new(at.x, at.y + size * 0.58, at.z)
+    let radius = size * 0.42
+    for ring in 0..2u32 {
+        let up: f32 = if ring == 0 { -0.45 } else { 0.45 }
+        for i in 0..6u32 {
+            let (s, c) = std.f32.sin_cos(spin + (i.to_f32() + ring.to_f32() * 0.5) * std.f32.PI / 3.0)
+            let normal = math.Vec3.new(c * 0.893, up, s * 0.893)
+            m.vertices.push(flight.Vertex { pos: centre.add(normal.scale(radius)), normal, color: color.scale(1.0 + up * 0.6) })
+        }
+    }
+    m.vertices.push(flight.Vertex { pos: math.Vec3.new(at.x, at.y - 0.5, at.z), normal: math.Vec3.new(0.0, -1.0, 0.0), color: color.scale(0.5) })
+    m.vertices.push(flight.Vertex { pos: math.Vec3.new(centre.x, centre.y + radius, centre.z), normal: math.Vec3.Y, color: color.scale(1.35) })
+    for i in 0..6u32 {
+        let j = (i + 1) % 6
+        for k in [j, i, i + 6, j, i + 6, j + 6, i, j, 12, j + 6, i + 6, 13] { m.indices.push(base + k) }
+    }
+}
+
+/// Whether scenery `reach` metres wide may stand here: clear of runways, taxiways and approaches.
+priv fn is_clear(w: World, x: f32, z: f32, reach: f32) -> bool {
+    for a in w.airports {
+        let (right, along) = local(a, x, z)
+        let past = along.abs() - a.length * 0.5
+        if right.abs() < 500.0 + reach && past < 400.0 + reach { return false }
+        // The approach funnel widens with distance.
+        if past < 4500.0 && right.abs() < 260.0 + std.f32.max(past, 0.0) * 0.12 + reach { return false }
+    }
+    true
+}
+
+/// Centre and radius of each settlement; the first is the city.
+priv const TOWNS: [math.Vec3; 5] = [
+    math.Vec3 { x: 1300.0, y: 1500.0, z: 11300.0 },
+    math.Vec3 { x: 8000.0, y: 550.0, z: -900.0 },
+    math.Vec3 { x: -8000.0, y: 500.0, z: 2600.0 },
+    math.Vec3 { x: 3600.0, y: 550.0, z: -9900.0 },
+    math.Vec3 { x: 9300.0, y: 450.0, z: 5900.0 },
+]
+
+priv fn in_town(x: f32, z: f32) -> bool {
+    for t in TOWNS {
+        let dx = x - t.x
+        let dz = z - t.z
+        if dx * dx + dz * dz < t.y * t.y { return true }
+    }
+    false
+}
+
+priv fn add_town(mut m: flight.Mesh, w: World, index: u32, town: math.Vec3) {
+    let city = index == 0
+    let pitch: f32 = if city { 58.0 } else { 46.0 }
+    let yaw = index.to_f32() * 0.7 + 0.2
+    let grid = Block { at: town, yaw, hx: 0.0, hz: 0.0, height: 0.0 }
+    let reach = (town.y / pitch).to_i32()
+    let seed = 500 + index
+    for i in -reach..reach + 1 {
+        for j in -reach..reach + 1 {
+            // Every fourth row and column is a street.
+            if (i + reach) % 4 == 0 || (j + reach) % 4 == 0 { continue }
+            let at = grid.point(i.to_f32() * pitch, 0.0, j.to_f32() * pitch)
+            let dx = at.x - town.x
+            let dz = at.z - town.z
+            let edge = std.f32.sqrt(dx * dx + dz * dz) / town.y
+            let dice = rand01(i, j, seed)
+            if edge > 1.0 || dice < 0.12 + edge * edge * 0.45 { continue }
+            let h = w.terrain(at.x, at.z)
+            if h < 2.5 || !is_clear(w, at.x, at.z, 30.0) || w.normal(at.x, at.z).y < 0.96 { continue }
+            let foot = math.Vec3.new(at.x, h, at.z)
+            let tint = rand01(i, j, seed + 50)
+            let size = rand01(i, j, seed + 90)
+            let grey = rgb(0.42, 0.41, 0.39).lerp(rgb(0.50, 0.36, 0.26), tint)
+            if city && edge < 0.55 {
+                let core = 1.0 - edge / 0.55
+                let height = 12.0 + size * 14.0 + core * core * (18.0 + size * 75.0)
+                let half = 11.0 + tint * 9.0
+                tower_block(mut m, Block { at: foot, yaw, hx: half, hz: 11.0 + size * 9.0, height }, grey)
+            } else {
+                let roof = rgb(0.32, 0.10, 0.055).lerp(rgb(0.13, 0.13, 0.15), rand01(i, j, seed + 70).round())
+                let turn = yaw + if tint > 0.5 { std.f32.PI * 0.5 } else { 0.0 }
+                house(mut m, Block { at: foot, yaw: turn, hx: 5.0 + size * 2.5, hz: 7.0 + tint * 5.0, height: 5.0 + size * 3.0 }, grey.scale(1.35), roof)
+            }
+        }
+    }
+}
+
+/// Hangars, a terminal and a control tower along the far edge of the apron.
+priv fn add_airport(mut m: flight.Mesh, a: flight.Airport) {
+    let metal = rgb(0.36, 0.40, 0.43)
+    for i in 0..3u32 {
+        let s = i.to_f32() * 85.0 - 260.0
+        let b = Block { at: place(a, 420.0, s, 0.0), yaw: a.heading + std.f32.PI * 0.5, hx: 32.0, hz: 28.0, height: 13.0 }
+        walls(mut m, b, SUNK, 13.0, 0.0, metal)
+        gable(mut m, b, 13.0, 7.0, metal, rgb(0.20, 0.28, 0.36))
+        // Dark doorway facing the apron.
+        let x = 25.0f32
+        let z = b.hz + 0.08
+        quad(mut m, b.point(-x, 0.0, z), b.point(x, 0.0, z), b.point(x, 11.0, z), b.point(-x, 11.0, z), rgb(0.03, 0.035, 0.04))
+        let y = -b.hz - 0.08
+        quad(mut m, b.point(x, 0.0, y), b.point(-x, 0.0, y), b.point(-x, 11.0, y), b.point(x, 11.0, y), rgb(0.03, 0.035, 0.04))
+    }
+    tower_block(mut m, Block { at: place(a, 415.0, 150.0, 0.0), yaw: a.heading, hx: 18.0, hz: 95.0, height: 14.0 }, rgb(0.55, 0.55, 0.53))
+    let stem = Block { at: place(a, 420.0, 15.0, 0.0), yaw: a.heading, hx: 4.5, hz: 4.5, height: 34.0 }
+    walls(mut m, stem, SUNK, 34.0, 0.0, rgb(0.62, 0.62, 0.60))
+    walls(mut m, stem, 34.0, 35.0, 3.0, rgb(0.50, 0.50, 0.50))
+    walls(mut m, stem, 35.0, 39.0, 2.6, rgb(0.04, 0.09, 0.11))
+    walls(mut m, stem, 39.0, 40.5, 3.2, rgb(0.70, 0.12, 0.08))
+    flat_roof(mut m, stem, 40.5, 3.2, rgb(0.55, 0.55, 0.55))
+}
+
+/// Space between places a tree may stand.
+priv const TREE_PITCH: f32 = 72.0
+
+priv fn add_trees(mut m: flight.Mesh, w: World) {
+    let across = (2.0 * HALF / TREE_PITCH).to_i32()
+    for j in 0..across {
+        for i in 0..across {
+            let x = (i.to_f32() + rand01(i, j, 901)) * TREE_PITCH - HALF
+            let z = (j.to_f32() + rand01(i, j, 902)) * TREE_PITCH - HALF
+            let h = w.terrain(x, z)
+            if h < 6.0 || h > 720.0 { continue }
+            let wet = moisture(x, z)
+            let chance = 0.02 + ramp(0.52, 0.74, wet) * 0.62
+            if rand01(i, j, 903) > chance { continue }
+            if in_town(x, z) || !is_clear(w, x, z, 10.0) || w.normal(x, z).y < 0.84 { continue }
+            let size = 9.0 + rand01(i, j, 904) * 11.0
+            let shade = 0.75 + rand01(i, j, 905) * 0.5
+            let at = math.Vec3.new(x, h, z)
+            if h + rand01(i, j, 906) * 260.0 > 190.0 {
+                conifer(mut m, at, size * 1.25, shade * 7.0, rgb(0.026, 0.075, 0.026).scale(shade))
+            } else {
+                broadleaf(mut m, at, size, shade * 7.0, rgb(0.055, 0.125, 0.028).scale(shade))
+            }
+        }
+    }
+}
+
+/// Everything standing on the island.
+pub fn scenery_mesh(w: World) -> flight.Mesh {
+    let m = flight.Mesh {}
+    if w.n < 2 { return m }
+    m.vertices.reserve(700000)
+    m.indices.reserve(2000000)
+    for a in w.airports { add_airport(mut m, a) }
+    for i in 0..TOWNS.len() { add_town(mut m, w, i.to_u32(), TOWNS[i]) }
+    add_trees(mut m, w)
+    m
+}

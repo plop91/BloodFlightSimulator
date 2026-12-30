@@ -1,0 +1,145 @@
+namespace flight.world
+
+/// Whether every triangle has valid corners and faces the way its normals point.
+priv fn sound(m: flight.Mesh) -> bool {
+    if m.indices.len() == 0 || m.indices.len() % 3 != 0 { return false }
+    for i in m.indices { if i.to_u64() >= m.vertices.len() { return false } }
+    for t in 0..m.indices.len() / 3 {
+        let a = m.vertices[m.indices[t * 3].to_u64()]
+        let b = m.vertices[m.indices[t * 3 + 1].to_u64()]
+        let c = m.vertices[m.indices[t * 3 + 2].to_u64()]
+        let face = b.pos.sub(a.pos).cross(c.pos.sub(a.pos))
+        if !(face.dot(a.normal.add(b.normal).add(c.normal)) > 0.0) { return false }
+    }
+    true
+}
+
+test "runways are flat and dry with their surroundings, and approaches are open" {
+    let w = World.generate()
+    assert w.airports.len() >= 3
+    for a in w.airports {
+        assert a.length >= 2600.0 && a.width >= 45.0
+        let worst: f32 = 0.0
+        for i in 0..121i32 {
+            for j in 0..41i32 {
+                // 300 m past each end, and 500 m to either side.
+                let p = place(a, (j - 20).to_f32() * 25.0, (i - 60).to_f32() * (a.length * 0.5 + 300.0) / 60.0, 0.0)
+                worst = std.f32.max(worst, (w.ground(p.x, p.z) - a.pos.y).abs())
+                if w.is_water(p.x, p.z) { worst = 1000.0 }
+            }
+        }
+        assert worst < 0.01
+        // Below a 1.2 degree path for 8 km, so a 3 degree approach has plenty of room.
+        let above: f32 = -1000.0
+        for end in [-1.0f32, 1.0] {
+            for i in 0..161u32 {
+                for t in [-200.0f32, -100.0, 0.0, 100.0, 200.0] {
+                    let d = 300.0 + i.to_f32() * 50.0
+                    let p = place(a, t, end * (a.length * 0.5 + d), 0.0)
+                    above = std.f32.max(above, w.ground(p.x, p.z) - (a.pos.y + 0.021 * d))
+                }
+            }
+        }
+        assert above < 0.0
+    }
+}
+
+test "the same island every time" {
+    let a = World.generate()
+    let b = World.generate()
+    assert a.heights.len() == GRID * GRID && a.heights == b.heights
+}
+
+test "ground matches the drawn triangles" {
+    let w = World.generate()
+    let m = terrain_mesh(w)
+    assert m.vertices.len() == GRID * GRID
+    // Check the surface at points inside mesh triangles picked from all over.
+    let worst: f32 = 0.0
+    for k in 0..20000i32 {
+        let t = (rand01(k, 1, 7).to_f64() * (m.indices.len() / 3).to_f64()).to_u64()
+        let a = m.vertices[m.indices[t * 3].to_u64()].pos
+        let b = m.vertices[m.indices[t * 3 + 1].to_u64()].pos
+        let c = m.vertices[m.indices[t * 3 + 2].to_u64()].pos
+        let u = rand01(k, 2, 7) * 0.9 + 0.02
+        let v = (1.0 - u) * (rand01(k, 3, 7) * 0.9 + 0.02)
+        let p = a.scale(1.0 - u - v).add(b.scale(u)).add(c.scale(v))
+        worst = std.f32.max(worst, (w.terrain(p.x, p.z) - p.y).abs())
+        if w.ground(p.x, p.z) != std.f32.max(w.terrain(p.x, p.z), 0.0) { worst = 1000.0 }
+    }
+    assert worst < 0.05
+}
+
+test "meshes are well formed" {
+    let w = World.generate()
+    assert sound(terrain_mesh(w))
+    assert sound(runway_mesh(w))
+    assert sound(scenery_mesh(w))
+    assert scenery_mesh(w).vertices.len() < 1000000
+}
+
+test "scenery keeps off runways, taxiways and approaches" {
+    let w = World.generate()
+    let blocked: u64 = 0
+    for v in scenery_mesh(w).vertices {
+        for a in w.airports {
+            let (right, along) = local(a, v.pos.x, v.pos.z)
+            let past = along.abs() - a.length * 0.5
+            if past < 400.0 && right.abs() < 350.0 { blocked += 1 }
+            if past < 3000.0 && right.abs() < 240.0 { blocked += 1 }
+        }
+    }
+    assert blocked == 0
+}
+
+test "course gates clear the land and are flyable" {
+    let w = World.generate()
+    let gates = course(w)
+    assert gates.len() >= 8
+    let clearance: f32 = 10000.0
+    let steepest: f32 = 0.0
+    for i in 1..gates.len() {
+        let a = gates[i - 1]
+        let b = gates[i]
+        let run = std.f32.hypot(b.x - a.x, b.z - a.z)
+        steepest = std.f32.max(steepest, (b.y - a.y).abs() / run)
+        for k in 0..201u32 {
+            let p = a.lerp(b, k.to_f32() / 200.0)
+            clearance = std.f32.min(clearance, p.y - w.ground(p.x, p.z))
+        }
+    }
+    assert clearance > 100.0
+    assert steepest < 0.08
+}
+
+test "map picture has the asked size and shows sea at the edge" {
+    let w = World.generate()
+    let px = map_pixels(w, 64)
+    assert px.len() == 64 * 64 * 4
+    assert px[2] > px[0] && px[3] == 255
+}
+
+test "the flat test world is flat and dry everywhere" {
+    let w = World.flat()
+    assert w.ground(1234.0, -99999.0) == 0.0 && !w.is_water(5.0, 5.0)
+    assert w.airports.len() == 1
+}
+
+test "outside the map is sea" {
+    let w = World.generate()
+    assert w.is_water(HALF + 10.0, 0.0) && w.ground(-HALF * 3.0, 0.0) == 0.0
+}
+
+test "runway numbers" {
+    assert runway_number(0.0) == 36 && runway_number(1.5708) == 9 && runway_number(1.5708 + std.f32.PI) == 27
+}
+
+test "every town has buildings" {
+    let w = World.generate()
+    for i in 0..TOWNS.len() {
+        let m = flight.Mesh {}
+        add_town(mut m, w, i.to_u32(), TOWNS[i])
+        // A house is at least 32 vertices.
+        assert m.vertices.len() > 32 * 30
+    }
+}

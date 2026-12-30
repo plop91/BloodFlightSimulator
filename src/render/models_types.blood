@@ -1,0 +1,534 @@
+/// The five designs. All lengths are fractions of the spec's own dimensions.
+namespace flight.render
+
+/// High wing on struts, big cabin windows, fixed tricycle gear with spats.
+priv fn trainer(spec: flight.AircraftSpec) -> Model {
+    let l = spec.length
+    let z = -0.3 * l
+    let g = spec.gear_height
+    let body = flight.Mesh {}
+    let parts: Vec<Part> = []
+    let u = l / 8.2
+    let st: [Station; 9] = [
+        Station { z: z + 0.045 * l, w: 0.33 * u, h: 0.3 * u, y: 0.0 },
+        Station { z: z + 0.07 * l, w: 0.44 * u, h: 0.39 * u, y: -0.02 * u },
+        Station { z: z + 0.19 * l, w: 0.52 * u, h: 0.46 * u, y: -0.04 * u },
+        Station { z: z + 0.245 * l, w: 0.55 * u, h: 0.52 * u, y: 0.0 },
+        Station { z: z + 0.33 * l, w: 0.57 * u, h: 0.74 * u, y: 0.2 * u },
+        Station { z: z + 0.5 * l, w: 0.55 * u, h: 0.73 * u, y: 0.2 * u },
+        Station { z: z + 0.63 * l, w: 0.36 * u, h: 0.46 * u, y: 0.12 * u },
+        Station { z: z + 0.85 * l, w: 0.17 * u, h: 0.23 * u, y: 0.14 * u },
+        Station { z: z + 0.985 * l, w: 0.04 * u, h: 0.12 * u, y: 0.18 * u },
+    ]
+    loft(mut body, st, 0.0, 2.7, 90, 44) { at, h =>
+        let t = (at - z) / l
+        let screen = t > 0.255 && t < 0.325 && h > 0.12 + (0.325 - t) * 2.0
+        let side = ((t > 0.338 && t < 0.415) || (t > 0.427 && t < 0.5)) && h > 0.12 && h < 0.82
+        let rear = t > 0.512 && t < 0.58 && h > 0.2 && h < 0.8 - (t - 0.512) * 6.0
+        if screen || side || rear {
+            GLASS
+        } else if h > -0.22 && h < 0.0 {
+            spec.color_b
+        } else if h <= -0.52 {
+            spec.color_b.scale(0.8)
+        } else {
+            spec.color_a
+        }
+    }
+    // Cowling inlets.
+    for side in SIDES {
+        let inlet = v3(side * 0.2 * u, 0.02 * u, z + 0.0435 * l)
+        rod(mut body, inlet, inlet.add(Z_AXIS.scale(0.05)), 0.09 * u, 0.09 * u, DARK)
+    }
+    let rc = root_chord(spec, 0.72)
+    let wing = Plan {
+        le: v3(0.0, 0.93 * u, -0.32 * rc)
+        half_span: spec.span * 0.5
+        root_chord: rc
+        tip_chord: rc * 0.72
+        sweep: 0.09 * rc
+        rise: 0.16 * u
+        thick_root: 0.13
+        thick_tip: 0.12
+    }
+    wings(mut body, mut parts, wing, 0.1, 0.52, 0.95, spec)
+    let brace = plan_rib(wing, 0.48)
+    for side in SIDES {
+        let top = v3(side * brace.le.x, brace.le.y - 0.05 * u, brace.le.z + 0.36 * brace.chord)
+        rod(mut body, v3(side * 0.5 * u, -0.38 * u, 0.12 * u), top, 0.045 * u, 0.035 * u, spec.color_a)
+    }
+    let tail = Plan {
+        le: v3(0.0, 0.2 * u, z + 0.835 * l)
+        half_span: spec.span * 0.155
+        root_chord: 0.145 * l
+        tip_chord: 0.1 * l
+        sweep: 0.03 * l
+        rise: 0.0
+        thick_root: 0.09
+        thick_tip: 0.08
+    }
+    tailplane(mut body, mut parts, tail, spec)
+    let root = Rib { le: v3(0.0, 0.2 * u, z + 0.77 * l), chord: 0.21 * l, thick: 0.08 }
+    let tip = Rib { le: v3(0.0, 1.5 * u, z + 0.9 * l), chord: 0.1 * l, thick: 0.08 }
+    fin(mut body, mut parts, root, tip, spec.color_b)
+    // Fillet running forward of the fin.
+    panel(mut body, Rib { le: v3(0.0, 0.25 * u, z + 0.62 * l), chord: 0.2 * l, thick: 0.04 }, Rib { le: v3(0.0, 0.62 * u, z + 0.8 * l), chord: 0.03 * l, thick: 0.05 }, X_AXIS, 0.0, 1.0, spec.color_b, spec.color_b)
+    propeller(mut parts, v3(0.0, 0.0, z + 0.046 * l), 0.118 * l, 2, 0.17 * u, spec.color_b)
+    let r = 0.2 * u
+    leg(mut parts, v3(0.0, -0.3 * u, z + 0.14 * l), 0.0, z + 0.12 * l, g, r * 0.9, 0.13 * u, false, X_AXIS, 0.0, false)
+    spat(mut body, 0.0, r * 0.9 - g, z + 0.12 * l, r * 0.9, 0.13 * u, spec.color_a)
+    for side in SIDES {
+        let x = side * 1.2 * u
+        leg(mut parts, v3(side * 0.42 * u, -0.45 * u, 0.42 * u), x, 0.45 * u, g, r, 0.15 * u, false, Z_AXIS, 0.0, false)
+        spat(mut body, x, r - g, 0.45 * u, r, 0.15 * u, spec.color_a)
+    }
+    Model { parts: with_body(move body, move parts), eye: v3(-0.24 * u, 0.52 * u, -0.05 * l) }
+}
+
+/// Short-coupled low-wing stunt plane with a long bubble canopy and tail-dragger looks.
+priv fn aerobat(spec: flight.AircraftSpec) -> Model {
+    let l = spec.length
+    let z = -0.32 * l
+    let g = spec.gear_height
+    let u = l / 6.6
+    let body = flight.Mesh {}
+    let parts: Vec<Part> = []
+    let st: [Station; 7] = [
+        Station { z: z + 0.055 * l, w: 0.36 * u, h: 0.36 * u, y: 0.0 },
+        Station { z: z + 0.09 * l, w: 0.45 * u, h: 0.45 * u, y: 0.0 },
+        Station { z: z + 0.24 * l, w: 0.46 * u, h: 0.48 * u, y: 0.0 },
+        Station { z: z + 0.45 * l, w: 0.42 * u, h: 0.47 * u, y: 0.0 },
+        Station { z: z + 0.68 * l, w: 0.27 * u, h: 0.36 * u, y: 0.06 * u },
+        Station { z: z + 0.88 * l, w: 0.12 * u, h: 0.22 * u, y: 0.12 * u },
+        Station { z: z + 0.985 * l, w: 0.03 * u, h: 0.13 * u, y: 0.15 * u },
+    ]
+    loft(mut body, st, 0.0, 2.2, 80, 40) { at, h =>
+        let t = (at - z) / l
+        // A sweeping two-tone split that climbs towards the tail, with a dark pinstripe.
+        let split = -0.75 + 1.5 * flight.clamp01((t - 0.12) * 1.25)
+        if h < split - 0.12 {
+            spec.color_b
+        } else if h < split {
+            DARK
+        } else if t < 0.21 && t > 0.2 {
+            DARK
+        } else {
+            spec.color_a
+        }
+    }
+    let inlet = v3(0.0, -0.18 * u, z + 0.0535 * l)
+    rod(mut body, inlet, inlet.add(Z_AXIS.scale(0.05)), 0.13 * u, 0.13 * u, DARK)
+    let glass: [Station; 5] = [
+        Station { z: z + 0.3 * l, w: 0.05 * u, h: 0.03 * u, y: 0.42 * u },
+        Station { z: z + 0.37 * l, w: 0.31 * u, h: 0.32 * u, y: 0.4 * u },
+        Station { z: z + 0.46 * l, w: 0.35 * u, h: 0.45 * u, y: 0.4 * u },
+        Station { z: z + 0.58 * l, w: 0.29 * u, h: 0.34 * u, y: 0.36 * u },
+        Station { z: z + 0.74 * l, w: 0.04 * u, h: 0.06 * u, y: 0.34 * u },
+    ]
+    bubble(mut body, glass, [z + 0.385 * l], 0.012 * l, spec.color_a)
+    let rc = root_chord(spec, 0.5)
+    let wing = Plan {
+        le: v3(0.0, -0.22 * u, -0.34 * rc)
+        half_span: spec.span * 0.5
+        root_chord: rc
+        tip_chord: rc * 0.5
+        sweep: 0.12 * rc
+        rise: 0.08 * u
+        thick_root: 0.15
+        thick_tip: 0.13
+    }
+    wings(mut body, mut parts, wing, 0.13, 0.36, 0.94, spec)
+    let tail = Plan {
+        le: v3(0.0, 0.2 * u, z + 0.8 * l)
+        half_span: spec.span * 0.2
+        root_chord: 0.16 * l
+        tip_chord: 0.1 * l
+        sweep: 0.05 * l
+        rise: 0.0
+        thick_root: 0.1
+        thick_tip: 0.09
+    }
+    tailplane(mut body, mut parts, tail, spec)
+    let root = Rib { le: v3(0.0, 0.15 * u, z + 0.78 * l), chord: 0.21 * l, thick: 0.09 }
+    let tip = Rib { le: v3(0.0, 1.2 * u, z + 0.88 * l), chord: 0.115 * l, thick: 0.09 }
+    fin(mut body, mut parts, root, tip, spec.color_b)
+    propeller(mut parts, v3(0.0, 0.0, z + 0.06 * l), 0.15 * l, 3, 0.2 * u, spec.color_b)
+    let r = 0.19 * u
+    for side in SIDES {
+        let x = side * 0.95 * u
+        leg(mut parts, v3(side * 0.3 * u, -0.38 * u, -0.1 * l), x, -0.12 * l, g, r, 0.13 * u, false, Z_AXIS, 0.0, false)
+        spat(mut body, x, r - g, -0.12 * l, r, 0.13 * u, spec.color_b)
+    }
+    leg(mut parts, v3(0.0, 0.0, z + 0.9 * l), 0.0, z + 0.95 * l, g, 0.1 * u, 0.07 * u, false, X_AXIS, 0.0, false)
+    Model { parts: with_body(move body, move parts), eye: v3(0.0, 0.62 * u, z + 0.47 * l) }
+}
+
+/// Low-wing twin turboprop with a T-tail and a row of cabin windows.
+priv fn commuter(spec: flight.AircraftSpec) -> Model {
+    let l = spec.length
+    let z = -0.44 * l
+    let g = spec.gear_height
+    let u = l / 15.0
+    let body = flight.Mesh {}
+    let parts: Vec<Part> = []
+    let st: [Station; 9] = [
+        Station { z, w: 0.02 * u, h: 0.02 * u, y: -0.2 * u },
+        Station { z: z + 0.025 * l, w: 0.28 * u, h: 0.25 * u, y: -0.17 * u },
+        Station { z: z + 0.09 * l, w: 0.56 * u, h: 0.52 * u, y: -0.08 * u },
+        Station { z: z + 0.17 * l, w: 0.77 * u, h: 0.86 * u, y: 0.08 * u },
+        Station { z: z + 0.25 * l, w: 0.82 * u, h: 0.92 * u, y: 0.1 * u },
+        Station { z: z + 0.62 * l, w: 0.82 * u, h: 0.92 * u, y: 0.1 * u },
+        Station { z: z + 0.78 * l, w: 0.56 * u, h: 0.66 * u, y: 0.26 * u },
+        Station { z: z + 0.92 * l, w: 0.22 * u, h: 0.32 * u, y: 0.48 * u },
+        Station { z: z + 0.985 * l, w: 0.03 * u, h: 0.1 * u, y: 0.6 * u },
+    ]
+    loft(mut body, st, 0.0, 2.1, 100, 48) { at, h =>
+        let t = (at - z) / l
+        let cockpit = t > 0.115 && t < 0.185 && h > 0.28 + (0.185 - t) * 2.4 && h < 0.86
+        let pillar = (t > 0.143 && t < 0.149)
+        if cockpit && !pillar {
+            GLASS
+        } else if h < -0.32 && h > -0.5 {
+            v3(0.75, 0.6, 0.2)
+        } else if h <= -0.5 {
+            spec.color_b
+        } else {
+            spec.color_a
+        }
+    }
+    windows(mut body, st, 2.1, z + 0.235 * l, z + 0.64 * l, 9, 0.38 * u, 0.15 * u, 0.19 * u)
+    let rc = root_chord(spec, 0.42)
+    let wing = Plan {
+        le: v3(0.0, -0.55 * u, -0.36 * rc)
+        half_span: spec.span * 0.5
+        root_chord: rc
+        tip_chord: rc * 0.42
+        sweep: 0.2 * rc
+        rise: 0.75 * u
+        thick_root: 0.17
+        thick_tip: 0.12
+    }
+    wings(mut body, mut parts, wing, 0.12, 0.6, 0.95, spec)
+    let f = 0.29
+    let mount = plan_rib(wing, f)
+    let ex = mount.le.x
+    let ey = mount.le.y + 0.12 * u
+    let front = mount.le.z - 1.75 * u
+    for side in SIDES {
+        let nacelle: [Station; 6] = [
+            Station { z: front, w: 0.25 * u, h: 0.25 * u, y: ey },
+            Station { z: front + 0.2 * u, w: 0.36 * u, h: 0.4 * u, y: ey - 0.03 * u },
+            Station { z: front + 1.2 * u, w: 0.42 * u, h: 0.48 * u, y: ey - 0.05 * u },
+            Station { z: mount.le.z + 0.8 * mount.chord, w: 0.4 * u, h: 0.4 * u, y: ey - 0.08 * u },
+            Station { z: mount.le.z + 1.25 * mount.chord, w: 0.22 * u, h: 0.2 * u, y: ey - 0.05 * u },
+            Station { z: mount.le.z + 1.6 * mount.chord, w: 0.02 * u, h: 0.02 * u, y: ey },
+        ]
+        loft(mut body, nacelle, side * ex, 2.2, 40, 24) { _, h => if h < -0.2 { spec.color_b } else { spec.color_a } }
+        let scoop = v3(side * ex, ey - 0.36 * u, front + 0.1 * u)
+        rod(mut body, scoop, scoop.add(Z_AXIS.scale(0.5 * u)), 0.11 * u, 0.12 * u, DARK)
+        for s in SIDES {
+            let stack = v3(side * ex + s * 0.34 * u, ey - 0.05 * u, front + 0.75 * u)
+            rod(mut body, stack, stack.add(v3(s * 0.2 * u, -0.05 * u, 0.32 * u)), 0.1 * u, 0.09 * u, METAL.scale(0.6))
+        }
+        propeller(mut parts, v3(side * ex, ey, front), 1.32 * u, 4, 0.25 * u, METAL)
+        leg(mut parts, v3(side * ex, ey - 0.25 * u, 0.09 * l), side * ex, 0.075 * l, g, 0.36 * u, 0.2 * u, true, X_AXIS, 1.7, spec.retractable)
+    }
+    let top = 3.0 * u
+    let root = Rib { le: v3(0.0, 0.5 * u, z + 0.775 * l), chord: 0.19 * l, thick: 0.11 }
+    let tip = Rib { le: v3(0.0, top, z + 0.875 * l), chord: 0.11 * l, thick: 0.1 }
+    fin(mut body, mut parts, root, tip, spec.color_b)
+    let tail = Plan {
+        le: v3(0.0, top - 0.02 * u, z + 0.87 * l)
+        half_span: spec.span * 0.165
+        root_chord: 0.105 * l
+        tip_chord: 0.06 * l
+        sweep: 0.055 * l
+        rise: 0.05 * u
+        thick_root: 0.1
+        thick_tip: 0.09
+    }
+    tailplane(mut body, mut parts, tail, spec)
+    leg(mut parts, v3(0.0, -0.45 * u, z + 0.13 * l), 0.0, z + 0.115 * l, g, 0.28 * u, 0.15 * u, false, X_AXIS, -1.6, spec.retractable)
+    Model { parts: with_body(move body, move parts), eye: v3(-0.3 * u, 0.62 * u, z + 0.185 * l) }
+}
+
+/// Swept-wing jetliner with podded engines and winglets.
+priv fn airliner(spec: flight.AircraftSpec) -> Model {
+    let l = spec.length
+    let z = -0.45 * l
+    let g = spec.gear_height
+    let u = l / 37.0
+    let r = 1.98 * u
+    let body = flight.Mesh {}
+    let parts: Vec<Part> = []
+    let st: [Station; 10] = [
+        Station { z, w: 0.05 * u, h: 0.05 * u, y: -0.55 * u },
+        Station { z: z + 0.012 * l, w: 0.62 * u, h: 0.58 * u, y: -0.5 * u },
+        Station { z: z + 0.04 * l, w: 1.25 * u, h: 1.2 * u, y: -0.32 * u },
+        Station { z: z + 0.085 * l, w: 1.75 * u, h: 1.78 * u, y: -0.08 * u },
+        Station { z: z + 0.14 * l, w: r, h: 2.05 * u, y: 0.0 },
+        Station { z: z + 0.64 * l, w: r, h: 2.05 * u, y: 0.0 },
+        Station { z: z + 0.78 * l, w: 1.62 * u, h: 1.65 * u, y: 0.36 * u },
+        Station { z: z + 0.9 * l, w: 0.92 * u, h: 0.95 * u, y: 0.88 * u },
+        Station { z: z + 0.97 * l, w: 0.4 * u, h: 0.45 * u, y: 1.12 * u },
+        Station { z: z + 0.995 * l, w: 0.15 * u, h: 0.2 * u, y: 1.2 * u },
+    ]
+    loft(mut body, st, 0.0, 2.0, 120, 56) { at, h =>
+        let t = (at - z) / l
+        let cockpit = t > 0.038 && t < 0.074 && h > 0.3 + (0.074 - t) * 6.0 && h < 0.74
+        let pillar = t > 0.0535 && t < 0.0555
+        // The fin colour sweeps forward and down over the rear fuselage.
+        let sweep = t > 0.8 - 0.09 * h
+        if cockpit && !pillar {
+            GLASS
+        } else if sweep {
+            spec.color_b
+        } else if h < -0.45 {
+            v3(0.5, 0.52, 0.55)
+        } else {
+            spec.color_a
+        }
+    }
+    windows(mut body, st, 2.0, z + 0.13 * l, z + 0.76 * l, 44, 0.52 * u, 0.13 * u, 0.19 * u)
+    let rc = root_chord(spec, 0.26)
+    let half = spec.span * 0.5
+    let wing = Plan {
+        le: v3(0.0, -1.15 * u, -0.52 * rc)
+        half_span: half
+        root_chord: rc
+        tip_chord: rc * 0.26
+        sweep: 0.46 * half
+        rise: 0.085 * half
+        thick_root: 0.14
+        thick_tip: 0.1
+    }
+    // Belly fairing over the wing joint.
+    let belly: [Station; 5] = [
+        Station { z: -0.75 * rc, w: 0.3 * u, h: 0.1 * u, y: -1.9 * u },
+        Station { z: -0.4 * rc, w: 1.85 * u, h: 0.75 * u, y: -1.6 * u },
+        Station { z: 0.25 * rc, w: 2.1 * u, h: 0.85 * u, y: -1.55 * u },
+        Station { z: 0.7 * rc, w: 1.7 * u, h: 0.65 * u, y: -1.6 * u },
+        Station { z: 1.05 * rc, w: 0.2 * u, h: 0.1 * u, y: -1.85 * u },
+    ]
+    loft(mut body, belly, 0.0, 2.4, 30, 28) { _, _ => v3(0.5, 0.52, 0.55) }
+    wings(mut body, mut parts, wing, 0.13, 0.7, 0.93, spec)
+    let end = plan_rib(wing, 1.0)
+    for side in SIDES {
+        let foot = Rib { le: v3(side * (half - 0.03 * u), end.le.y, end.le.z + 0.15 * end.chord), chord: end.chord * 0.85, thick: 0.09 }
+        let peak = Rib { le: v3(side * half, end.le.y + 1.9 * u, end.le.z + 1.25 * end.chord), chord: end.chord * 0.38, thick: 0.09 }
+        panel(mut body, foot, peak, X_AXIS, 0.0, 1.0, spec.color_b, spec.color_b)
+        let f = 0.335
+        let mount = plan_rib(wing, f)
+        let er = 1.08 * u
+        let ey = std.f32.max(mount.le.y - 1.15 * u, 0.5 * u + er - g)
+        let front = mount.le.z - 2.6 * u
+        let lip = v3(0.72, 0.73, 0.75)
+        let pod: [Ring; 13] = [
+            Ring { at: 0.9 * u, r: 0.0, color: DARK },
+            Ring { at: 0.9 * u, r: 0.82 * er, color: DARK },
+            Ring { at: 0.18 * u, r: 0.84 * er, color: lip },
+            Ring { at: 0.0, r: 0.9 * er, color: lip },
+            Ring { at: 0.12 * u, r: 0.97 * er, color: lip },
+            Ring { at: 0.35 * u, r: 1.0 * er, color: spec.color_b },
+            Ring { at: 1.5 * u, r: 1.04 * er, color: spec.color_b },
+            Ring { at: 2.8 * u, r: 0.93 * er, color: spec.color_b },
+            Ring { at: 3.6 * u, r: 0.76 * er, color: DARK },
+            Ring { at: 3.55 * u, r: 0.55 * er, color: METAL },
+            Ring { at: 4.5 * u, r: 0.4 * er, color: DARK },
+            Ring { at: 4.45 * u, r: 0.24 * er, color: METAL.scale(0.6) },
+            Ring { at: 5.1 * u, r: 0.0, color: METAL },
+        ]
+        let c = v3(side * mount.le.x, ey, front)
+        lathe(mut body, c, Z_AXIS, pod, 32)
+        let cone: [Ring; 3] = [Ring { at: 0.4 * u, r: 0.0, color: lip }, Ring { at: 0.55 * u, r: 0.14 * er, color: METAL }, Ring { at: 0.9 * u, r: 0.3 * er, color: METAL }]
+        lathe(mut body, c, Z_AXIS, cone, 16)
+        for k in 0..18u64 {
+            let a = k.to_f32() / 18.0 * 2.0 * std.f32.PI
+            let out = v3(std.f32.cos(a), std.f32.sin(a), 0.0)
+            let across = v3(-std.f32.sin(a), std.f32.cos(a), 0.0)
+            let p = c.add(Z_AXIS.scale(0.84 * u))
+            flat_quad(
+                mut body,
+                p.add(out.scale(0.25 * er)).sub(across.scale(0.02 * er)),
+                p.add(out.scale(0.25 * er)).add(across.scale(0.02 * er)),
+                p.add(out.scale(0.82 * er)).add(across.scale(0.07 * er)),
+                p.add(out.scale(0.82 * er)).sub(across.scale(0.07 * er)),
+                Z_AXIS.neg(),
+                v3(0.16, 0.17, 0.19),
+            )
+        }
+        let hang = Rib { le: v3(side * mount.le.x, ey + 0.8 * er, front + 1.0 * u), chord: 4.4 * u, thick: 0.07 }
+        let hold = Rib { le: v3(side * mount.le.x, mount.le.y + 0.02 * u, mount.le.z + 0.1 * u), chord: 3.6 * u, thick: 0.08 }
+        panel(mut body, hang, hold, X_AXIS, 0.0, 1.0, spec.color_a, spec.color_a)
+        leg(mut parts, v3(side * 3.6 * u, plan_rib(wing, 0.21).le.y, 0.055 * l), side * 3.55 * u, 0.055 * l, g, 0.58 * u, 0.4 * u, true, Z_AXIS, side * -1.45, spec.retractable)
+    }
+    let root = Rib { le: v3(0.0, 1.3 * u, z + 0.8 * l), chord: 0.165 * l, thick: 0.1 }
+    let tip = Rib { le: v3(0.0, 7.9 * u, z + 0.935 * l), chord: 0.06 * l, thick: 0.09 }
+    fin(mut body, mut parts, root, tip, spec.color_b)
+    let tail = Plan {
+        le: v3(0.0, 1.15 * u, z + 0.86 * l)
+        half_span: spec.span * 0.18
+        root_chord: 0.115 * l
+        tip_chord: 0.04 * l
+        sweep: 0.09 * l
+        rise: 0.6 * u
+        thick_root: 0.1
+        thick_tip: 0.09
+    }
+    tailplane(mut body, mut parts, tail, spec)
+    leg(mut parts, v3(0.0, -1.5 * u, z + 0.135 * l), 0.0, z + 0.13 * l, g, 0.4 * u, 0.24 * u, true, X_AXIS, -1.6, spec.retractable)
+    Model { parts: with_body(move body, move parts), eye: v3(-0.5 * u, 0.95 * u, z + 0.066 * l) }
+}
+
+/// Cropped-delta fighter: side intakes, canted twin fins, all-moving tailplanes, afterburners.
+priv fn fighter(spec: flight.AircraftSpec) -> Model {
+    let l = spec.length
+    let z = -0.58 * l
+    let g = spec.gear_height
+    let u = l / 15.0
+    let body = flight.Mesh {}
+    let parts: Vec<Part> = []
+    let belly = spec.color_a.scale(0.72)
+    let st: [Station; 9] = [
+        Station { z, w: 0.01 * u, h: 0.01 * u, y: -0.12 * u },
+        Station { z: z + 0.06 * l, w: 0.2 * u, h: 0.18 * u, y: -0.09 * u },
+        Station { z: z + 0.16 * l, w: 0.42 * u, h: 0.4 * u, y: 0.0 },
+        Station { z: z + 0.3 * l, w: 0.55 * u, h: 0.56 * u, y: 0.05 * u },
+        Station { z: z + 0.42 * l, w: 0.72 * u, h: 0.6 * u, y: 0.05 * u },
+        Station { z: z + 0.6 * l, w: 0.95 * u, h: 0.58 * u, y: 0.02 * u },
+        Station { z: z + 0.8 * l, w: 0.95 * u, h: 0.5 * u, y: 0.0 },
+        Station { z: z + 0.9 * l, w: 0.86 * u, h: 0.4 * u, y: 0.0 },
+        Station { z: z + 0.945 * l, w: 0.75 * u, h: 0.28 * u, y: 0.0 },
+    ]
+    loft(mut body, st, 0.0, 2.4, 90, 44) { at, h =>
+        let t = (at - z) / l
+        if t < 0.055 {
+            v3(0.12, 0.12, 0.13)
+        } else if t > 0.115 && t < 0.29 && h > 0.72 {
+            v3(0.06, 0.065, 0.07)
+        } else if h < -0.25 {
+            belly
+        } else {
+            spec.color_a
+        }
+    }
+    let glass: [Station; 6] = [
+        Station { z: z + 0.17 * l, w: 0.04 * u, h: 0.02 * u, y: 0.4 * u },
+        Station { z: z + 0.215 * l, w: 0.3 * u, h: 0.36 * u, y: 0.4 * u },
+        Station { z: z + 0.265 * l, w: 0.38 * u, h: 0.55 * u, y: 0.42 * u },
+        Station { z: z + 0.33 * l, w: 0.35 * u, h: 0.47 * u, y: 0.44 * u },
+        Station { z: z + 0.42 * l, w: 0.22 * u, h: 0.22 * u, y: 0.5 * u },
+        Station { z: z + 0.52 * l, w: 0.03 * u, h: 0.03 * u, y: 0.56 * u },
+    ]
+    bubble(mut body, glass, [z + 0.225 * l, z + 0.415 * l], 0.006 * l, spec.color_a)
+    let rc = root_chord(spec, 0.2)
+    let half = spec.span * 0.5
+    let wing = Plan {
+        le: v3(0.0, 0.0, 0.06 * l - 0.36 * rc)
+        half_span: half
+        root_chord: rc
+        tip_chord: rc * 0.2
+        sweep: 0.66 * rc
+        rise: -0.02 * half
+        thick_root: 0.05
+        thick_tip: 0.045
+    }
+    wings(mut body, mut parts, wing, 0.24, 0.62, 0.93, spec)
+    let two = spec.engines > 1
+    for side in SIDES {
+        // Intake trunk: a raked box with a dark mouth, blended into the wing root.
+        let trunk: [Station; 5] = [
+            Station { z: z + 0.365 * l, w: 0.36 * u, h: 0.5 * u, y: -0.12 * u },
+            Station { z: z + 0.42 * l, w: 0.4 * u, h: 0.54 * u, y: -0.12 * u },
+            Station { z: z + 0.6 * l, w: 0.44 * u, h: 0.52 * u, y: -0.1 * u },
+            Station { z: z + 0.8 * l, w: 0.42 * u, h: 0.48 * u, y: -0.04 * u },
+            Station { z: z + 0.93 * l, w: 0.3 * u, h: 0.36 * u, y: 0.0 },
+        ]
+        loft(mut body, trunk, side * 0.86 * u, 4.5, 24, 28) { at, h =>
+            if at < z + 0.366 * l { DARK } else if h < -0.25 { belly } else { spec.color_a }
+        }
+        flat_quad(
+            mut body,
+            v3(side * 0.56 * u, 0.32 * u, z + 0.3645 * l),
+            v3(side * 1.16 * u, 0.32 * u, z + 0.3645 * l),
+            v3(side * 1.16 * u, -0.56 * u, z + 0.3645 * l),
+            v3(side * 0.56 * u, -0.56 * u, z + 0.3645 * l),
+            Z_AXIS.neg(),
+            DARK,
+        )
+        // Leading-edge extension.
+        let near = Rib { le: v3(side * 0.45 * u, 0.12 * u, z + 0.27 * l), chord: 0.3 * l, thick: 0.02 }
+        let far = Rib { le: v3(side * 1.45 * u, 0.02 * u, z + 0.49 * l), chord: 0.09 * l, thick: 0.03 }
+        panel(mut body, near, far, Y_AXIS, 0.0, 1.0, spec.color_a, belly)
+        let foot = Rib { le: v3(side * 1.0 * u, 0.3 * u, z + 0.71 * l), chord: 0.19 * l, thick: 0.05 }
+        let peak = Rib { le: v3(side * 1.75 * u, 2.45 * u, z + 0.835 * l), chord: 0.075 * l, thick: 0.045 }
+        fin(mut body, mut parts, foot, peak, spec.color_a.scale(0.92))
+        let cap = Rib { le: peak.le.add(v3(side * 0.05 * u, 0.14 * u, 0.008 * l)), chord: 0.067 * l, thick: 0.045 }
+        panel(mut body, peak, cap, v3(0.94, -side * 0.33, 0.0).normalize_or_zero(), 0.0, 1.0, spec.color_b, spec.color_b)
+        // The whole stabilator turns about mid-chord.
+        let stab = flight.Mesh {}
+        let a = Rib { le: v3(side * 1.12 * u, -0.05 * u, z + 0.805 * l), chord: 0.175 * l, thick: 0.045 }
+        let b = Rib { le: v3(side * (half * 0.62), -0.12 * u, z + 0.905 * l), chord: 0.075 * l, thick: 0.04 }
+        panel(mut stab, a, b, Y_AXIS, 0.0, 1.0, spec.color_a, belly)
+        parts.push(Part { mesh: move stab, drive: .Elevator, pivot: v3(0.0, -0.08 * u, z + 0.895 * l), axis: X_AXIS, travel: 0.35 })
+        // Wing-tip rail with a missile, inside the span.
+        let end = plan_rib(wing, 0.985)
+        let tip = v3(side * (half - 0.07 * u), end.le.y, end.le.z - 0.35 * u)
+        let store: [Ring; 5] = [
+            Ring { at: -0.55 * u, r: 0.0, color: spec.color_b },
+            Ring { at: -0.3 * u, r: 0.07 * u, color: v3(0.8, 0.8, 0.8) },
+            Ring { at: 1.9 * u, r: 0.07 * u, color: DARK },
+            Ring { at: 1.95 * u, r: 0.05 * u, color: DARK },
+            Ring { at: 1.95 * u, r: 0.0, color: DARK },
+        ]
+        lathe(mut body, tip, Z_AXIS, store, 12)
+        leg(mut parts, v3(side * 0.95 * u, -0.4 * u, 0.1 * l), side * 1.25 * u, 0.085 * l, g, 0.36 * u, 0.22 * u, false, X_AXIS, -1.6, spec.retractable)
+    }
+    let count: u64 = if two { 2 } else { 1 }
+    for i in 0..count {
+        let x = if two { (i.to_f32() - 0.5) * 0.92 * u } else { 0.0 }
+        let nr = if two { 0.42 * u } else { 0.5 * u }
+        let c = v3(x, 0.0, z + 0.9 * l)
+        let e = 0.1 * l
+        let nozzle: [Ring; 7] = [
+            Ring { at: 0.0, r: nr, color: METAL.scale(0.5) },
+            Ring { at: 0.4 * e, r: 1.02 * nr, color: METAL.scale(0.35) },
+            Ring { at: e, r: 0.78 * nr, color: DARK },
+            Ring { at: 0.97 * e, r: 0.72 * nr, color: DARK },
+            Ring { at: 0.45 * e, r: 0.8 * nr, color: v3(0.25, 0.1, 0.04) },
+            Ring { at: 0.4 * e, r: 0.35 * nr, color: DARK },
+            Ring { at: 0.4 * e, r: 0.0, color: DARK },
+        ]
+        lathe(mut body, c, Z_AXIS, nozzle, 28)
+        for layer in 0..2u64 {
+            let outer = layer == 0
+            let fr = nr * (if outer { 0.7 } else { 0.42 })
+            let len = l * (if outer { 0.3 } else { 0.19 })
+            let hue = if outer { v3(1.0, 0.36, 0.08) } else { v3(0.75, 0.82, 1.0) }
+            let flame = flight.Mesh {}
+            let plume: [Ring; 5] = [
+                Ring { at: 0.0, r: fr * 0.9, color: hue },
+                Ring { at: 0.18 * len, r: fr, color: hue },
+                Ring { at: 0.5 * len, r: fr * 0.7, color: hue.scale(0.8) },
+                Ring { at: 0.8 * len, r: fr * 0.33, color: hue.scale(0.6) },
+                Ring { at: len, r: 0.0, color: hue.scale(0.5) },
+            ]
+            let from = c.add(Z_AXIS.scale(0.6 * e))
+            lathe(mut flame, from, Z_AXIS, plume, 20)
+            parts.push(Part { mesh: move flame, drive: .Exhaust, pivot: from, axis: Z_AXIS, alpha: if outer { 0.35 } else { 0.7 }, glow: true })
+        }
+    }
+    leg(mut parts, v3(0.0, -0.35 * u, z + 0.27 * l), 0.0, z + 0.255 * l, g, 0.27 * u, 0.15 * u, false, X_AXIS, 1.6, spec.retractable)
+    Model { parts: with_body(move body, move parts), eye: v3(0.0, 0.72 * u, z + 0.262 * l) }
+}
+
+/// The body first, then the moving parts, with see-through parts at the end.
+priv fn with_body(move body: flight.Mesh, move parts: Vec<Part>) -> Vec<Part> {
+    let out: Vec<Part> = [Part { mesh: move body }]
+    let clear: Vec<Part> = []
+    for p in move parts {
+        if p.alpha < 1.0 { clear.push(move p) } else { out.push(move p) }
+    }
+    for p in move clear { out.push(move p) }
+    out
+}

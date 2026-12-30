@@ -1,0 +1,172 @@
+/// What an agent sees. Everything is derived from the public flight state, so a learned pilot, the
+/// built-in autopilot and a test all read the same numbers.
+namespace flight.ai
+
+/// Seconds of flight along the ground track at which `Observation.clearance` samples the terrain.
+pub const LOOKAHEAD: [f32; 4] = [4.0, 8.0, 16.0, 28.0]
+
+/// Angle off the track of the two side terrain probes, radians.
+priv const SIDE_PROBE: f32 = 0.7
+
+/// Where the pilot is asked to go.
+@derive(Copy)
+pub struct Goal {
+    /// World position of the gate to fly through.
+    pub target: math.Vec3 = math.Vec3 {}
+    /// Altitude above sea level to arrive at, metres.
+    pub altitude: f32 = 300.0
+    /// Airspeed to hold, m/s.
+    pub speed: f32 = 50.0
+    /// Compass heading to keep while still on the runway.
+    pub runway_heading: f32 = 0.0
+}
+
+/// One look at the world, in SI units and radians. `to_vec` gives the scaled form for a network.
+@derive(Copy)
+pub struct Observation {
+    pub airspeed: f32 = 0.0
+    pub vertical_speed: f32 = 0.0
+    /// Above sea level, and above the ground right below.
+    pub altitude: f32 = 0.0
+    pub agl: f32 = 0.0
+    /// + nose up, + right wing down.
+    pub pitch: f32 = 0.0
+    pub bank: f32 = 0.0
+    pub alpha: f32 = 0.0
+    pub beta: f32 = 0.0
+    /// Remaining angle of attack before the stall; negative once past it.
+    pub stall_margin: f32 = 0.3
+    pub g_load: f32 = 1.0
+    /// Body rates, rad/s: + nose up, + rolling right, + yawing right.
+    pub pitch_rate: f32 = 0.0
+    pub roll_rate: f32 = 0.0
+    pub yaw_rate: f32 = 0.0
+    /// Actuators as they are now, not as commanded.
+    pub elevator: f32 = 0.0
+    pub aileron: f32 = 0.0
+    pub rudder: f32 = 0.0
+    pub flaps: f32 = 0.0
+    pub gear: f32 = 1.0
+    pub engine: f32 = 0.0
+    pub on_ground: bool = false
+    /// Bearing of the goal from the nose, + to the right, [-pi, pi).
+    pub goal_bearing: f32 = 0.0
+    /// Horizontal distance to the goal, metres.
+    pub goal_distance: f32 = 0.0
+    /// Goal altitude minus own altitude.
+    pub goal_climb: f32 = 0.0
+    /// Goal airspeed minus own airspeed.
+    pub goal_speed_error: f32 = 0.0
+    /// Ground track minus heading: how far the wind pushes sideways, + to the right.
+    pub drift: f32 = 0.0
+    /// Runway heading minus heading, for the take-off roll.
+    pub runway_error: f32 = 0.0
+    /// Own altitude minus terrain height `LOOKAHEAD` seconds ahead along the track.
+    pub clearance: [f32; 4] = [0.0; 4]
+    /// The same 12 seconds ahead, 40 degrees to each side.
+    pub clearance_left: f32 = 0.0
+    pub clearance_right: f32 = 0.0
+    /// Constants of the aircraft being flown, so one policy can serve all types.
+    pub v_rotate: f32 = 28.0
+    pub v_approach: f32 = 33.0
+    pub v_cruise: f32 = 58.0
+    pub g_limit: f32 = 4.0
+}
+
+/// Height of `pos` over the surface `seconds` ahead along compass `angle`. Water counts as ground.
+priv fn probe(world: flight.world.World, pos: math.Vec3, speed: f32, angle: f32, seconds: f32) -> f32 {
+    let at = pos.add(flight.heading_dir(angle).scale(speed * seconds))
+    pos.y - std.f32.max(world.ground(at.x, at.z), 0.0)
+}
+
+pub fn observe(spec: flight.AircraftSpec, state: flight.AircraftState, data: flight.FlightData, world: flight.world.World, goal: Goal) -> Observation {
+    let to = goal.target.sub(state.pos)
+    let bearing = std.f32.atan2(to.x, -to.z)
+    let moving = data.ground_speed > 5.0
+    let track = if moving { std.f32.atan2(state.vel.x, -state.vel.z) } else { data.heading }
+    let reach = std.f32.max(data.ground_speed, spec.v_rotate)
+    Observation {
+        airspeed: data.airspeed
+        vertical_speed: data.vertical_speed
+        altitude: data.altitude
+        agl: data.agl
+        pitch: data.pitch
+        bank: data.bank
+        alpha: data.alpha
+        beta: data.beta
+        stall_margin: spec.alpha_stall - data.alpha
+        g_load: data.g_load
+        pitch_rate: state.omega.x
+        roll_rate: -state.omega.z
+        yaw_rate: -state.omega.y
+        elevator: state.elevator
+        aileron: state.aileron
+        rudder: state.rudder
+        flaps: state.flaps
+        gear: state.gear
+        engine: state.engine
+        on_ground: data.on_ground
+        goal_bearing: flight.wrap_angle(bearing - data.heading)
+        goal_distance: std.f32.hypot(to.x, to.z)
+        goal_climb: goal.altitude - data.altitude
+        goal_speed_error: goal.speed - data.airspeed
+        drift: flight.wrap_angle(track - data.heading)
+        runway_error: flight.wrap_angle(goal.runway_heading - data.heading)
+        clearance: [probe(world, state.pos, reach, track, LOOKAHEAD[0]), probe(world, state.pos, reach, track, LOOKAHEAD[1]), probe(world, state.pos, reach, track, LOOKAHEAD[2]), probe(world, state.pos, reach, track, LOOKAHEAD[3])]
+        clearance_left: probe(world, state.pos, reach, track - SIDE_PROBE, 12.0)
+        clearance_right: probe(world, state.pos, reach, track + SIDE_PROBE, 12.0)
+        v_rotate: spec.v_rotate
+        v_approach: spec.v_approach
+        v_cruise: spec.v_cruise
+        g_limit: spec.g_limit
+    }
+}
+
+/// Length of `Observation.to_vec`.
+pub const OBSERVATION_SIZE: u64 = 32
+
+priv fn squash(x: f32, scale: f32) -> f32 {
+    let v = x / scale
+    if v.is_nan() { 0.0 } else { std.f32.clamp(v, -1.0, 1.0) }
+}
+
+/// The observation as numbers in [-1, 1], in the order documented in `docs/AI.md`. Speeds are scaled
+/// by the aircraft's own cruise speed, so the vector means the same thing in every type.
+pub fn Observation.to_vec(o: Observation) -> [f32; 32] {
+    let v = std.f32.max(o.v_cruise, 1.0)
+    let pi = std.f32.PI
+    [
+        squash(o.airspeed, 2.0 * v),
+        squash(o.vertical_speed, 0.5 * v),
+        squash(o.altitude, 3000.0),
+        squash(o.agl, 1000.0),
+        squash(o.pitch, 0.5 * pi),
+        squash(o.bank, pi),
+        squash(o.alpha, 0.5),
+        squash(o.beta, 0.5),
+        squash(o.stall_margin, 0.5),
+        squash(o.g_load, 2.0 * o.g_limit),
+        squash(o.pitch_rate, 2.0),
+        squash(o.roll_rate, 4.0),
+        squash(o.yaw_rate, 2.0),
+        squash(o.elevator, 1.0),
+        squash(o.aileron, 1.0),
+        squash(o.rudder, 1.0),
+        squash(o.flaps, 1.0),
+        squash(o.gear, 1.0),
+        squash(o.engine, 1.0),
+        if o.on_ground { 1.0 } else { 0.0 },
+        std.f32.sin(o.goal_bearing),
+        std.f32.cos(o.goal_bearing),
+        squash(o.goal_distance, 10000.0),
+        squash(o.goal_climb, 1000.0),
+        squash(o.goal_speed_error, v),
+        squash(o.drift, 1.0),
+        squash(o.clearance[0], 1000.0),
+        squash(o.clearance[1], 1000.0),
+        squash(o.clearance[2], 1000.0),
+        squash(o.clearance[3], 1000.0),
+        squash(o.clearance_left, 1000.0),
+        squash(o.clearance_right, 1000.0),
+    ]
+}

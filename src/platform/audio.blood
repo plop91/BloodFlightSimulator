@@ -1,0 +1,73 @@
+/// Streams the synthesiser to the default sound device without ever waiting for it.
+namespace flight.platform
+
+/// Six blocks of 23 ms: enough to ride out a slow frame, short enough to feel immediate.
+priv const BLOCKS: u64 = 6
+priv const FRAMES: u64 = 1024
+priv const BLOCK_BYTES: u64 = 4096
+priv const HEADER_BYTES: u64 = 48
+
+pub struct Audio {
+    /// 0 when there is no usable device; every call is then a no-op.
+    priv device: u64 = 0
+    /// OS memory that stays put while the driver reads it: headers, then sample blocks.
+    priv memory: u64 = 0
+    priv scratch: Vec<i16> = []
+    pub synth: Synth = Synth {}
+    pub muted: bool = false
+}
+
+/// Opens the default device. Without one the game simply runs silent.
+pub fn Audio.open() -> Audio needs { Win, Memory } {
+    let format = WaveFormat {}
+    let device: u64 = 0
+    if Win.wave_open(mut device, std.u32.MAX, mut format, 0, 0, 0) != 0 { return Audio {} }
+    let memory = Win.virtual_alloc(0, BLOCKS * (HEADER_BYTES + BLOCK_BYTES), 0x3000, 4)
+    if memory == 0 {
+        let _ = Win.wave_close(device)
+        return Audio {}
+    }
+    for i in 0..BLOCKS {
+        let header = WaveHeader { data: memory + BLOCKS * HEADER_BYTES + i * BLOCK_BYTES, bytes: BLOCK_BYTES.to_u32() }
+        let at = memory + i * HEADER_BYTES
+        Memory.write_header(at, header, HEADER_BYTES)
+        let _ = Win.wave_prepare(device, at, HEADER_BYTES.to_u32())
+    }
+    Audio { device, memory, scratch: Vec.with_capacity(FRAMES * 2) }
+}
+
+pub fn Audio.is_open(a: Audio) -> bool { a.device != 0 }
+
+/// Refills whichever blocks the device has finished with. Call once per frame.
+pub fn Audio.update(mut a: Audio, sound: Sound) needs { Win, Memory } {
+    if a.device == 0 { return }
+    let heard = if a.muted { Sound { volume: 0.0, ..sound } } else { sound }
+    for i in 0..BLOCKS {
+        let at = a.memory + i * HEADER_BYTES
+        let header = WaveHeader {}
+        Memory.read_header(mut header, at, HEADER_BYTES)
+        // WHDR_INQUEUE: still playing.
+        if (header.flags & 0x10) == 0 {
+            a.scratch.clear()
+            a.synth.render(heard, FRAMES, mut a.scratch)
+            Memory.write_samples(header.data, a.scratch, BLOCK_BYTES)
+            if Win.wave_write(a.device, at, HEADER_BYTES.to_u32()) != 0 {
+                // The device went away, for example unplugged headphones.
+                a.shut()
+                return
+            }
+        }
+    }
+}
+
+priv fn Audio.shut(mut a: Audio) needs { Win } {
+    if a.device == 0 { return }
+    let _ = Win.wave_reset(a.device)
+    for i in 0..BLOCKS { let _ = Win.wave_unprepare(a.device, a.memory + i * HEADER_BYTES, HEADER_BYTES.to_u32()) }
+    let _ = Win.wave_close(a.device)
+    let _ = Win.virtual_free(a.memory, 0, 0x8000)
+    a.device = 0
+    a.memory = 0
+}
+
+pub fn Audio.close(move a: Audio) needs { Win } { a.shut() }

@@ -1,0 +1,108 @@
+/// Runway, taxiway and apron surfaces with their painted markings.
+namespace flight.world
+
+/// Height of tarmac and of paint above the plateau.
+priv const TARMAC: f32 = 0.05
+priv const PAINT: f32 = 0.08
+
+/// Taxiway and apron offsets to the right of the runway centreline.
+priv const TAXI: f32 = 190.0
+priv const APRON_NEAR: f32 = 210.0
+priv const APRON_FAR: f32 = 380.0
+priv const APRON_HALF: f32 = 300.0
+
+/// Adds a flat rectangle in an airport's axes, facing up.
+priv fn pad(mut m: flight.Mesh, a: flight.Airport, t0: f32, t1: f32, s0: f32, s1: f32, up: f32, color: math.Vec3) {
+    quad(mut m, place(a, t0, s0, up), place(a, t1, s0, up), place(a, t1, s1, up), place(a, t0, s1, up), color)
+}
+
+/// Lit segments of each digit: top, upper left, upper right, middle, lower left, lower right, bottom.
+priv const SEGMENTS: [u32; 10] = [0x77, 0x24, 0x5D, 0x6D, 0x2E, 0x6B, 0x7B, 0x25, 0x7F, 0x6F]
+
+/// Paints one 9 m tall digit whose lower-left corner, seen by a landing pilot, is at (t, s).
+/// `dir` is +1 when landing along the airport heading and -1 for the other end.
+priv fn digit(mut m: flight.Mesh, a: flight.Airport, d: u32, t: f32, s: f32, dir: f32, color: math.Vec3) {
+    let bars: [[f32; 4]; 7] = [
+        [0.0, 5.0, 8.0, 9.0], [0.0, 1.0, 4.5, 9.0], [4.0, 5.0, 4.5, 9.0], [0.0, 5.0, 4.0, 5.0],
+        [0.0, 1.0, 0.0, 4.5], [4.0, 5.0, 0.0, 4.5], [0.0, 5.0, 0.0, 1.0],
+    ]
+    let lit = SEGMENTS[(d % 10).to_u64()]
+    for i in 0..7u64 {
+        if (lit >> i.to_u32()) & 1 == 0 { continue }
+        let b = bars[i]
+        let t0 = (t + b[0]) * dir
+        let t1 = (t + b[1]) * dir
+        let s0 = (s + b[2]) * dir
+        let s1 = (s + b[3]) * dir
+        pad(mut m, a, std.f32.min(t0, t1), std.f32.max(t0, t1), std.f32.min(s0, s1), std.f32.max(s0, s1), PAINT, color)
+    }
+}
+
+/// Paints a rectangle `width` wide centred `t` to the right, between `from` and `to` metres past the
+/// threshold that `dir` names.
+priv fn bar(mut m: flight.Mesh, a: flight.Airport, dir: f32, t: f32, width: f32, from: f32, to: f32, up: f32, c: math.Vec3) {
+    let s0 = (from - a.length * 0.5) * dir
+    let s1 = (to - a.length * 0.5) * dir
+    pad(mut m, a, t - width * 0.5, t + width * 0.5, std.f32.min(s0, s1), std.f32.max(s0, s1), up, c)
+}
+
+/// Two-digit runway number for landing on compass heading `h`.
+pub fn runway_number(h: f32) -> u32 {
+    let tens = (std.f32.rem_euclid(h, 2.0 * std.f32.PI) * 180.0 / std.f32.PI / 10.0).round().to_u32()
+    if tens == 0 { 36 } else { tens }
+}
+
+/// Paved surfaces and paint for every airport.
+pub fn runway_mesh(w: World) -> flight.Mesh {
+    let m = flight.Mesh {}
+    let asphalt = rgb(0.055, 0.057, 0.062)
+    let worn = rgb(0.032, 0.033, 0.036)
+    let concrete = rgb(0.23, 0.23, 0.22)
+    let white = rgb(0.80, 0.80, 0.78)
+    let yellow = rgb(0.75, 0.50, 0.04)
+    let lamp = rgb(1.0, 0.95, 0.75)
+    for a in w.airports {
+        let half = a.length * 0.5
+        let side = a.width * 0.5
+        pad(mut m, a, -side, side, -half, half, TARMAC, asphalt)
+        for i in 0..(a.length / 50.0).to_u32() {
+            let s = i.to_f32() * 50.0 - half
+            // Centreline dashes, clear of the numbers and thresholds.
+            if s > 80.0 - half && s < half - 110.0 { pad(mut m, a, -0.45, 0.45, s, s + 30.0, PAINT, white) }
+            for edge in [-side - 1.5, side + 1.0] { pad(mut m, a, edge, edge + 0.5, s, s + 0.5, PAINT, lamp) }
+        }
+        pad(mut m, a, 0.9 - side, 1.8 - side, -half, half, PAINT, white)
+        pad(mut m, a, side - 1.8, side - 0.9, -half, half, PAINT, white)
+        for end in 0..2u32 {
+            let dir: f32 = if end == 0 { 1.0 } else { -1.0 }
+            let stripes = (side / 3.6).to_u32()
+            for i in 0..stripes {
+                let t = 2.0 + i.to_f32() * 3.4
+                bar(mut m, a, dir, t, 1.8, 6.0, 36.0, PAINT, white)
+                bar(mut m, a, dir, -t, 1.8, 6.0, 36.0, PAINT, white)
+            }
+            // Rubber deposits, aiming point and touchdown bars.
+            bar(mut m, a, dir, 0.0, 14.0, 250.0, 700.0, 0.065, worn)
+            for t in [-9.0f32, 9.0] {
+                bar(mut m, a, dir, t, 6.0, 300.0, 345.0, PAINT, white)
+                for d in [150.0f32, 450.0, 600.0] { bar(mut m, a, dir, t, 3.0, d, d + 22.0, PAINT, white) }
+            }
+            let number = runway_number(if end == 0 { a.heading } else { a.heading + std.f32.PI })
+            digit(mut m, a, number / 10, -6.5, 46.0 - half, dir, white)
+            digit(mut m, a, number % 10, 1.5, 46.0 - half, dir, white)
+        }
+        // Parallel taxiway, links to the runway, and the apron.
+        pad(mut m, a, TAXI - 11.0, TAXI + 11.0, -half, half, TARMAC, asphalt)
+        pad(mut m, a, TAXI - 0.3, TAXI + 0.3, -half, half, PAINT, yellow)
+        for s in [11.0 - half, -half * 0.4, half * 0.4, half - 11.0] {
+            pad(mut m, a, side, TAXI - 11.0, s - 11.0, s + 11.0, TARMAC, asphalt)
+            pad(mut m, a, side + 5.0, TAXI, s - 0.3, s + 0.3, PAINT, yellow)
+        }
+        pad(mut m, a, TAXI + 11.0, APRON_FAR, -APRON_HALF, APRON_HALF, TARMAC, concrete)
+        for i in 0..9u32 {
+            let s = i.to_f32() * 65.0 - 260.0
+            pad(mut m, a, APRON_NEAR, APRON_FAR - 60.0, s - 0.25, s + 0.25, PAINT, yellow)
+        }
+    }
+    m
+}

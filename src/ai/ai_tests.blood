@@ -1,0 +1,89 @@
+namespace flight.ai
+
+/// Runs up to `seconds`, stopping early once `gates` are passed; checks the numbers stay sane.
+priv fn fly(mut env: Env, start: Start, seconds: u32, gates: u64) -> Outcome needs { Pilot } {
+    let obs = env.reset(start)
+    for _i in 0..seconds * CONTROL_HZ {
+        let r = env.step(Pilot.act(obs))
+        obs = r.observation
+        for x in obs.to_vec() { assert x >= -1.0 && x <= 1.0 }
+        if r.done { return r.reason }
+        if env.course.passed >= gates { return .Running }
+    }
+    .TimeLimit
+}
+
+test "actions are clamped and round-trip" {
+    let c = Action { pitch: 9.0, roll: -9.0, throttle: 0.0, flaps: 5.0, gear: -1.0 }.to_controls()
+    assert c.pitch == 1.0 && c.roll == -1.0 && c.throttle == 0.5 && c.flaps == 1.0 && c.brake == 0.0
+    assert !c.gear_down
+    let nan: f32 = 0.0 / 0.0
+    let wild = Action { pitch: nan, throttle: nan }.to_controls()
+    assert wild.pitch == 0.0 && wild.throttle == 0.5
+    let v = Action { pitch: 0.25, trim: -0.5, gear: 1.0 }.to_vec()
+    assert Action.from_vec(v).to_vec() == v
+}
+
+test "vector sizes match their constants" {
+    assert Observation {}.to_vec().len() == OBSERVATION_SIZE && Action {}.to_vec().len() == ACTION_SIZE
+}
+
+test "a course advances only through its gates, in order" {
+    let near = math.Vec3 { x: 0.0, y: 300.0, z: -1000.0 }
+    let far = math.Vec3 { x: 0.0, y: 300.0, z: -9000.0 }
+    let c = Course { gates: [near, far] }
+    let start = math.Vec3 { x: 0.0, y: 300.0, z: 0.0 }
+    assert !c.advance(start, math.Vec3 { z: -500.0, ..start })
+    assert c.advance(math.Vec3 { z: -500.0, ..start }, math.Vec3 { z: -1500.0, ..start })
+    assert c.next == 1 && !c.finished()
+    assert c.advance(near, far) && c.finished() && c.passed == 2
+    assert !c.advance(near, far)
+}
+
+test "goal bearing is positive to the right" {
+    let spec = flight.sim.spec(.Trainer)
+    let state = flight.sim.spawn_air(spec, math.Vec3 { x: 0.0, y: 500.0, z: 0.0 }, 0.0, 50.0)
+    let goal = Goal { target: math.Vec3 { x: 1000.0, y: 500.0, z: 0.0 } }
+    let o = observe(spec, state, flight.FlightData { altitude: 500.0 }, flight.world.World.flat(), goal)
+    assert (o.goal_bearing - 0.5 * std.f32.PI).abs() < 0.01 && (o.goal_distance - 1000.0).abs() < 0.5
+    assert o.clearance[0] == 500.0
+}
+
+test "doing nothing stays parked until the time limit" {
+    provide { Pilot.NoOp } {
+        let env = Env.new(flight.world.World.flat())
+        let r = fly(mut env, Start { time_limit: 5.0 }, 10, 1)
+        assert r == .TimeLimit && env.data.ground_speed < 1.0
+    }
+}
+
+test "the same seed gives the same flight" {
+    provide { Pilot.Autopilot } {
+        let a = Env.new(flight.world.World.flat())
+        let b = Env.new(flight.world.World.flat())
+        let start = Start { seed: 3 }
+        let _ = fly(mut a, start, 60, 1)
+        let _ = fly(mut b, start, 60, 1)
+        assert a.state.pos.x == b.state.pos.x && a.state.pos.y == b.state.pos.y && a.state.pos.z == b.state.pos.z
+    }
+}
+
+test "the autopilot takes off everywhere and passes a gate in every aircraft" {
+    provide { Pilot.Autopilot } {
+        let env = Env.new(flight.world.World.generate())
+        for kind in flight.sim.KINDS {
+            for airport in 0..env.world.airports.len() {
+                let r = fly(mut env, Start { kind, airport, seed: airport + 3 }, 500, 1)
+                assert r == .Running && env.course.passed == 1
+            }
+        }
+    }
+}
+
+test "the fighter and the airliner fly the whole course in wind" {
+    provide { Pilot.Autopilot } {
+        let env = Env.new(flight.world.World.generate())
+        assert fly(mut env, Start { kind: .Fighter, airport: 3, seed: 7 }, 900, 99) == .Finished
+        assert fly(mut env, Start { kind: .Airliner, airport: 1, seed: 7, airborne: true }, 900, 99) == .Finished
+    }
+}

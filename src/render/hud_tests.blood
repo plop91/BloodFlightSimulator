@@ -1,0 +1,121 @@
+namespace flight.render
+
+priv fn sample_menu(cursor: u64) -> MenuView {
+    let names: [str; 5] = ["Kestrel 172", "Swift Aerobat", "Atlas Commuter", "Meridian 320", "Viper"]
+    let aircraft: Vec<MenuAircraft> = []
+    let i: u64 = 0
+    for spec in sample_specs() {
+        aircraft.push(MenuAircraft { name: names[i].clone(), blurb: "Stable, slow and forgiving. The right place to learn take-offs and landings.", spec })
+        i += 1
+    }
+    MenuView {
+        aircraft: move aircraft
+        cursor
+        rows: [
+            MenuRow { label: "Start", value: "Runway 1" },
+            MenuRow { label: "Time", value: "Afternoon" },
+            MenuRow { label: "Weather", value: "Breezy" },
+            MenuRow { label: "Pilot", value: "You" },
+        ]
+    }
+}
+
+priv fn sample_view(style: HudStyle) -> HudView {
+    HudView {
+        spec: sample_specs()[4]
+        state: flight.AircraftState { gear: 0.0, flaps: 0.3, engine: 0.6, time: 1.0 }
+        data: flight.FlightData {
+            airspeed: 72.0, altitude: 300.0, agl: 140.0, vertical_speed: -4.2, heading: 6.2, pitch: 0.12, bank: 0.4
+            alpha: 0.09, beta: 0.02, g_load: 1.4, mach: 0.62
+        }
+        controls: flight.Controls { throttle: 0.8, flaps: 0.5, trim: 0.2, brake: 0.0 }
+        style
+        title: "Viper"
+        subtitle: "You are flying"
+        notice: "Chase camera"
+        stick: .Some((0.4, -0.3))
+    }
+}
+
+priv fn finite(c: Canvas) -> bool {
+    let ok = true
+    for v in c.verts {
+        if !std.f32.is_finite(v.x + v.y + v.u + v.v + v.r + v.g + v.b + v.a) { ok = false }
+    }
+    ok
+}
+
+test "every screen draws finite triangles at any size" {
+    for size in [(1920.0f32, 1080.0f32), (1280.0, 720.0), (3440.0, 1440.0), (640.0, 900.0), (0.0, 0.0)] {
+        let c = Canvas.new(Font {})
+        c.begin(size.0, size.1)
+        hud(mut c, sample_view(.Compact))
+        hud(mut c, sample_view(.Conformal))
+        minimap(mut c, MapView { airports: [flight.Airport {}], gate: .Some(v3(900.0, 200.0, -4000.0)) })
+        gate_marker(mut c, math.Mat4.IDENTITY, v3(0.2, 0.3, 0.0), 1200.0, "GATE 1")
+        gate_marker(mut c, math.Mat4.IDENTITY, v3(4.0, 0.3, 0.0), 1200.0, "GATE 1")
+        menu(mut c, sample_menu(1))
+        help(mut c)
+        pause(mut c)
+        crashed(mut c, .Water)
+        assert c.verts.len() > 1000 && c.verts.len() % 3 == 0
+        assert finite(c)
+    }
+}
+
+test "extreme flight data never breaks the display" {
+    for angle in [-3.14159f32, -1.5708, 0.0, 1.5708, 3.14159] {
+        for style in [HudStyle.Compact, HudStyle.Conformal] {
+            let v = sample_view(style)
+            v.data.pitch = std.f32.clamp(angle, -1.5708, 1.5708)
+            v.data.bank = angle
+            v.data.heading = angle + 3.14159
+            v.data.alpha = angle
+            v.data.vertical_speed = angle * 100.0
+            v.data.altitude = angle * 5000.0
+            v.data.agl = -3.0
+            v.data.airspeed = 0.0
+            let c = Canvas.new(Font {})
+            c.begin(1920.0, 1080.0)
+            hud(mut c, v)
+            assert finite(c)
+        }
+    }
+}
+
+test "clipping keeps triangles inside" {
+    let c = Canvas.new(Font {})
+    c.begin(100.0, 100.0)
+    c.clip_to(Rect { x: 10.0, y: 10.0, w: 20.0, h: 20.0 })
+    c.triangle(-50.0, -20.0, 90.0, 15.0, 0.0, 95.0, WHITE)
+    assert c.verts.len() >= 3
+    for v in c.verts { assert v.x > 9.99 && v.x < 30.01 && v.y > 9.99 && v.y < 30.01 }
+    c.triangle(50.0, 50.0, 60.0, 50.0, 55.0, 60.0, WHITE)
+    let n = c.verts.len()
+    c.unclip()
+    c.triangle(50.0, 50.0, 60.0, 50.0, 55.0, 60.0, WHITE)
+    assert c.verts.len() == n + 3
+}
+
+test "warnings pick the most urgent problem" {
+    let v = sample_view(.Compact)
+    v.data.vertical_speed = -40.0
+    v.data.stalled = true
+    assert (warning(v) ?? "") == "PULL UP"
+    v.data.agl = 2000.0
+    assert (warning(v) ?? "") == "STALL"
+    v.data.stalled = false
+    v.data.airspeed = 5000.0
+    assert (warning(v) ?? "") == "OVERSPEED"
+    v.data.airspeed = v.spec.v_approach
+    v.data.agl = 100.0
+    v.data.vertical_speed = -3.0
+    assert (warning(v) ?? "") == "GEAR"
+    v.state.gear = 1.0
+    assert warning(v) is .None
+}
+
+test "numbers read naturally" {
+    assert tenths(-0.04) == "0.0" && tenths(-1.26) == "-1.3" && whole(1234.6) == "1235"
+    assert mach_text(0.8) == "0.80" && pad3(7) == "007"
+}

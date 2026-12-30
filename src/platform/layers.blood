@@ -1,0 +1,8 @@
+/// The services the game needs from Windows, under one name each.
+///
+/// `Native` holds ordinary imports. `Driver` holds calls through driver-supplied addresses, so it
+/// can only be provided inside `provide { std.Unsafe }`.
+namespace flight.platform
+
+pub layer Native = { Win, Memory, flight.gpu.Gl }
+pub layer Driver = { WglExt, flight.gpu.GlExt }

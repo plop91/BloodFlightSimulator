@@ -1,0 +1,49 @@
+/// Progress through a list of gates. The game and the training environment share it.
+namespace flight.ai
+
+/// A gate counts as passed within this many metres.
+pub const GATE_RADIUS: f32 = 150.0
+
+pub struct Course {
+    pub gates: Vec<math.Vec3> = []
+    /// Index of the gate to fly through now; equals `gates.len()` once finished.
+    pub next: u64 = 0
+    pub passed: u64 = 0
+    /// Start again after the last gate instead of finishing.
+    pub looped: bool = false
+    pub runway_heading: f32 = 0.0
+}
+
+pub fn Course.finished(c: Course) -> bool { c.next >= c.gates.len() }
+
+/// Current target, or the last gate once finished.
+pub fn Course.target(c: Course) -> math.Vec3 {
+    let n = c.gates.len()
+    if n == 0 { return math.Vec3 { x: 0.0, y: 500.0, z: 0.0 } }
+    c.gates[if c.next < n { c.next } else { n - 1 }]
+}
+
+/// Goal for the current gate, at a speed the aircraft can turn tightly at.
+pub fn Course.goal(c: Course, spec: flight.AircraftSpec) -> Goal {
+    let target = c.target()
+    Goal {
+        target
+        altitude: target.y
+        speed: std.f32.min(spec.v_cruise, 1.7 * spec.v_approach)
+        runway_heading: c.runway_heading
+    }
+}
+
+/// Updates progress after moving from `a` to `b`; true when that passed the current gate.
+pub fn Course.advance(mut c: Course, a: math.Vec3, b: math.Vec3) -> bool {
+    if c.finished() { return false }
+    let gate = c.target()
+    let ab = b.sub(a)
+    let len2 = ab.length_sq()
+    let t = if len2 > 0.0 { flight.clamp01(gate.sub(a).dot(ab) / len2) } else { 0.0 }
+    if a.add(ab.scale(t)).distance(gate) > GATE_RADIUS { return false }
+    c.passed += 1
+    c.next += 1
+    if c.looped && c.next >= c.gates.len() { c.next = 0 }
+    true
+}

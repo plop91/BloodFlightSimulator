@@ -1,0 +1,248 @@
+/// GLSL 3.30 sources. World-space programs share one lighting and haze model, and write a
+/// logarithmic depth so that a cockpit at 0.3 m and a mountain at 40 km fit in one buffer.
+namespace flight.render
+
+/// Uniforms and helpers shared by every world-space fragment shader.
+priv const COMMON_FS: str = """
+#version 330 core
+uniform vec3 u_eye;
+uniform vec3 u_sun;        // direction towards the sun
+uniform vec3 u_sun_color;
+uniform vec3 u_zenith;
+uniform vec3 u_horizon;
+uniform float u_haze;      // 1 / metres
+uniform float u_time;
+uniform float u_cloud;     // 0 clear .. 1 overcast
+uniform float u_nearer;    // just under 1 lifts decals off the surface they lie on
+
+float hash(vec2 p) {
+    p = fract(p * vec2(0.1031, 0.1030));
+    p += dot(p, p.yx + 33.33);
+    return fract((p.x + p.y) * p.x);
+}
+float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+               mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+    float s = 0.0, a = 0.5;
+    for (int i = 0; i < 5; i++) { s += a * noise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+    return s;
+}
+vec3 sky(vec3 d) {
+    float h = clamp(d.y, 0.0, 1.0);
+    vec3 c = mix(u_horizon, u_zenith, 1.0 - pow(1.0 - h, 3.0));
+    float s = max(dot(d, u_sun), 0.0);
+    c += u_sun_color * (0.10 * pow(s, 6.0) + 0.25 * pow(s, 90.0));
+    return c;
+}
+vec3 haze(vec3 c, vec3 world) {
+    vec3 ray = world - u_eye;
+    float dist = length(ray);
+    vec3 d = ray / max(dist, 0.001);
+    // Haze thins with height, so mountains stand clear of the murk.
+    float mid = max(0.5 * (world.y + u_eye.y), 0.0);
+    float f = 1.0 - exp(-dist * u_haze * exp(-mid / 1800.0));
+    vec3 tint = sky(normalize(vec3(d.x, max(d.y, 0.02), d.z)));
+    return mix(c, tint, f);
+}
+vec3 tonemap(vec3 c) {
+    c = max(c, 0.0);
+    c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+    return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+"""
+
+priv const WORLD_VS_SRC: str = """
+#version 330 core
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec3 a_color;
+uniform mat4 u_view_proj;
+uniform mat4 u_model;
+out vec3 v_world;
+out vec3 v_normal;
+out vec3 v_color;
+out float v_w;
+void main() {
+    vec4 w = u_model * vec4(a_pos, 1.0);
+    v_world = w.xyz;
+    v_normal = mat3(u_model) * a_normal;
+    v_color = a_color;
+    gl_Position = u_view_proj * w;
+    v_w = 1.0 + gl_Position.w;
+}
+"""
+
+/// `u_kind`: 0 terrain, 1 man-made and scenery, 2 aircraft paint, 3 self-lit.
+priv const WORLD_FS_BODY: str = """
+in vec3 v_world;
+in vec3 v_normal;
+in vec3 v_color;
+in float v_w;
+uniform int u_kind;
+uniform float u_alpha;
+out vec4 frag;
+void main() {
+    gl_FragDepth = log2(max(v_w * u_nearer, 1e-6)) / 17.0;
+    vec3 n = normalize(v_normal);
+    vec3 view = normalize(u_eye - v_world);
+    vec3 base = v_color;
+    if (u_kind == 0) {
+        float dist = length(u_eye - v_world);
+        float near = exp(-dist / 900.0);
+        float mid = exp(-dist / 9000.0);
+        float grain = noise(v_world.xz * 0.9) * 0.6 + noise(v_world.xz * 4.1) * 0.4;
+        float patches = fbm(v_world.xz * 0.006);
+        base *= mix(1.0, 0.72 + 0.56 * grain, near);
+        base *= mix(1.0, 0.70 + 0.62 * patches, 0.35 + 0.65 * mid);
+        vec2 e = vec2(1.5, 0.0);
+        float g0 = noise(v_world.xz * 0.25);
+        n = normalize(n + near * 0.8 * vec3(g0 - noise((v_world.xz + e.xy) * 0.25), 0.0,
+                                            g0 - noise((v_world.xz + e.yx) * 0.25)));
+    }
+    float sun = max(dot(n, u_sun), 0.0);
+    // Drifting cloud shadows on the ground.
+    if (u_kind != 2) {
+        vec2 cp = v_world.xz + u_sun.xz / max(u_sun.y, 0.15) * (2600.0 - v_world.y);
+        float c = fbm(cp * 0.00022 + u_time * 0.0012);
+        sun *= 1.0 - 0.55 * u_cloud * smoothstep(0.62 - 0.3 * u_cloud, 0.85 - 0.2 * u_cloud, c);
+    }
+    vec3 ambient = mix(u_horizon * 0.30, u_zenith * 0.55 + u_horizon * 0.25, 0.5 + 0.5 * n.y);
+    vec3 c = base * (u_sun_color * sun + ambient);
+    if (u_kind == 2) {
+        vec3 r = reflect(-view, n);
+        float fres = 0.04 + 0.5 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
+        c += fres * sky(vec3(r.x, abs(r.y), r.z)) * (r.y > 0.0 ? 1.0 : 0.35);
+        c += u_sun_color * 0.6 * pow(max(dot(r, u_sun), 0.0), 60.0) * step(0.0, sun - 0.001);
+    }
+    if (u_kind == 3) { c = base * 2.0; }
+    frag = vec4(tonemap(haze(c, v_world)), u_alpha);
+}
+"""
+
+priv const WATER_FS_BODY: str = """
+in vec3 v_world;
+in vec3 v_normal;
+in vec3 v_color;
+in float v_w;
+out vec4 frag;
+vec2 slope(vec2 p, float scale, vec2 drift) {
+    p = p * scale + drift * u_time;
+    float e = 0.35, h = noise(p);
+    return vec2(h - noise(p + vec2(e, 0.0)), h - noise(p + vec2(0.0, e))) / e;
+}
+void main() {
+    gl_FragDepth = log2(max(v_w * u_nearer, 1e-6)) / 17.0;
+    vec3 ray = v_world - u_eye;
+    float dist = length(ray);
+    vec3 view = -ray / dist;
+    vec2 p = v_world.xz;
+    vec2 s = slope(p, 0.35, vec2(0.5, 0.3)) * 0.10 * exp(-dist / 500.0)
+           + slope(p, 0.06, vec2(0.12, -0.2)) * 0.10 * exp(-dist / 3500.0)
+           + slope(p, 0.011, vec2(-0.03, 0.04)) * 0.05 * exp(-dist / 16000.0);
+    vec3 n = normalize(vec3(s.x, 1.0, s.y));
+    vec3 r = reflect(-view, n);
+    r.y = abs(r.y);
+    float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
+    vec3 deep = vec3(0.012, 0.075, 0.115) * (0.35 + u_sun_color.g * max(u_sun.y, 0.0));
+    vec3 c = mix(deep, sky(r), clamp(fres, 0.0, 0.9));
+    c += u_sun_color * 1.6 * pow(max(dot(r, u_sun), 0.0), 220.0);
+    frag = vec4(tonemap(haze(c, v_world)), 1.0);
+}
+"""
+
+/// Draws one triangle that covers the screen, at the far plane.
+priv const SKY_VS_SRC: str = """
+#version 330 core
+uniform vec3 u_right;     // camera axes, scaled by the tangent of the half field of view
+uniform vec3 u_up;
+uniform vec3 u_forward;
+out vec3 v_ray;
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0;
+    v_ray = u_forward + u_right * p.x + u_up * p.y;
+    gl_Position = vec4(p, 0.9999, 1.0);
+}
+"""
+
+priv const SKY_FS_BODY: str = """
+in vec3 v_ray;
+out vec4 frag;
+void main() {
+    vec3 d = normalize(v_ray);
+    vec3 c = sky(d);
+    float s = dot(d, u_sun);
+    c += u_sun_color * 12.0 * smoothstep(0.99985, 0.99995, s);
+    // Stars once the sun is down.
+    float night = clamp(1.0 - u_sun_color.g * 3.0, 0.0, 1.0);
+    if (night > 0.0 && d.y > 0.0) {
+        vec2 q = d.xz / (1.0 + d.y) * 260.0;
+        float star = hash(floor(q));
+        c += night * smoothstep(0.9965, 1.0, star) * smoothstep(0.45, 0.1, length(fract(q) - 0.5)) * d.y;
+    }
+    // One cloud deck at 2600 m, seen from below or above.
+    float t = (2600.0 - u_eye.y) / d.y;
+    if (t > 0.0 && u_cloud > 0.0) {
+        vec2 p = u_eye.xz + d.xz * t;
+        float n = fbm(p * 0.00022 + u_time * 0.0012);
+        float lo = 0.62 - 0.3 * u_cloud;
+        float m = smoothstep(lo, lo + 0.23, n);
+        float shade = fbm(p * 0.00022 + u_sun.xz * 0.12 + u_time * 0.0012);
+        vec3 lit = u_sun_color * (0.75 - 0.55 * smoothstep(lo, 0.95, shade)) + u_zenith * 0.35 + u_horizon * 0.35;
+        lit += u_sun_color * 0.5 * pow(max(s, 0.0), 12.0) * (1.0 - m);
+        m *= exp(-t / 26000.0);
+        c = mix(c, lit, m * 0.92);
+    }
+    frag = vec4(tonemap(c), 1.0);
+}
+"""
+
+priv const SHADOW_FS_SRC: str = """
+#version 330 core
+in float v_w;
+uniform float u_alpha;
+uniform float u_nearer;
+out vec4 frag;
+void main() {
+    gl_FragDepth = log2(max(v_w * u_nearer, 1e-6)) / 17.0;
+    frag = vec4(0.0, 0.0, 0.0, u_alpha);
+}
+"""
+
+priv const UI_VS_SRC: str = """
+#version 330 core
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_color;
+uniform vec2 u_screen;
+out vec2 v_uv;
+out vec4 v_color;
+void main() {
+    v_uv = a_uv;
+    v_color = a_color;
+    gl_Position = vec4(a_pos.x / u_screen.x * 2.0 - 1.0, 1.0 - a_pos.y / u_screen.y * 2.0, 0.0, 1.0);
+}
+"""
+
+/// `u_image` 0 reads glyph coverage from the texture's alpha; 1 draws the texture's colour.
+priv const UI_FS_SRC: str = """
+#version 330 core
+in vec2 v_uv;
+in vec4 v_color;
+uniform sampler2D u_tex;
+uniform int u_image;
+out vec4 frag;
+void main() {
+    vec4 c = v_color;
+    if (v_uv.x >= 0.0) {
+        vec4 t = texture(u_tex, v_uv);
+        c = u_image == 1 ? vec4(t.rgb * c.rgb, c.a) : vec4(c.rgb, c.a * t.a);
+    }
+    frag = c;
+}
+"""
+
+priv fn with_common(body: str) -> str { "$COMMON_FS$body" }

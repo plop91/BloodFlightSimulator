@@ -1,0 +1,41 @@
+/// GDI glyph drawing and raw memory moves behind the font atlas and the sound buffers.
+namespace flight.platform
+
+/// Copies between Blood buffers and memory the OS owns.
+@target(os: "windows")
+pub extern service Memory {
+    priv fn read_bytes(@ptr mut to: [u8], from: u64, n: u64) = "RtlMoveMemory"
+    priv fn write_samples(to: u64, @ptr from: [i16], n: u64) = "RtlMoveMemory"
+    priv fn read_header(mut to: WaveHeader, from: u64, n: u64) = "RtlMoveMemory"
+    priv fn write_header(to: u64, from: WaveHeader, n: u64) = "RtlMoveMemory"
+}
+
+/// Pixel size of one character of the monospaced font selected into `dc`.
+pub fn text_cell(dc: u64) -> (u64, u64) needs { Win } {
+    let size = Point {}
+    let _ = Win.text_extent(dc, b"M", 1, mut size)
+    (std.num.max(size.x, 1).to_u64(), std.num.max(size.y, 1).to_u64())
+}
+
+/// Draws characters 32..126 in white on black into a `w` by `h` image, each at `place(index)`,
+/// and returns its BGRX bytes, top row first.
+pub fn draw_glyphs(dc: u64, w: u64, h: u64, place: u64 -> (u64, u64)) -> Vec<u8> needs { Win, Memory } {
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0)
+    let info = BitmapInfo { width: w.to_i32(), height: -h.to_i32() }
+    let bits: u64 = 0
+    let bitmap = Win.create_dib(dc, mut info, 0, mut bits, 0, 0)
+    if bitmap == 0 { return out }
+    let old = Win.select(dc, bitmap)
+    let _ = Win.text_color(dc, 0xFFFFFF)
+    let _ = Win.bk_mode(dc, 1)
+    for i in 0..95u64 {
+        let (x, y) = place(i)
+        let c: [u8; 1] = [(i + 32).to_u8()]
+        let _ = Win.text_out(dc, x.to_i32(), y.to_i32(), c, 1)
+    }
+    let _ = Win.gdi_flush()
+    Memory.read_bytes(mut out, bits, w * h * 4)
+    let _ = Win.select(dc, old)
+    let _ = Win.delete_object(bitmap)
+    out
+}

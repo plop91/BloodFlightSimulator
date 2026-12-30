@@ -1,0 +1,53 @@
+/// Flies one episode without a window and prints a log. Copy this to train or evaluate an agent:
+/// write a `layer MyAgent: flight.ai.Pilot` and provide it below instead of the autopilot.
+///
+/// Usage: blood run flight.train.main -- [aircraft 0-4] [airport] [seed]
+namespace flight.train
+
+priv fn arg(args: Vec<str>, i: u64) -> u64 {
+    if args.get_view(i) is .Some(text) { std.num.parse_u64(text) ?? 0 } else { 0 }
+}
+
+/// Runs an episode to its end with whichever `Pilot` is provided; returns the total reward.
+pub fn episode(mut env: flight.ai.Env, start: flight.ai.Start) -> f32 needs { flight.ai.Pilot, std.sys.Stdio } fails { std.sys.IoError } {
+    let obs = env.reset(start)
+    let total: f32 = 0.0
+    let steps: u64 = 0
+    std.sys.Stdio.write_out("  time  gate  dist  speed   alt   agl  reward\n")?
+    while true {
+        let r = env.step(flight.ai.Pilot.act(obs))
+        obs = r.observation
+        total += r.reward
+        steps += 1
+        if steps % (10 * flight.ai.CONTROL_HZ.to_u64()) == 0 || r.done {
+            let row = [env.state.time, env.course.passed.to_f32(), obs.goal_distance, obs.airspeed, obs.altitude, obs.agl, total]
+            let line = ""
+            for x in row { line.push(pad("${x.round().to_i64()}")) }
+            line.push("\n")
+            std.sys.Stdio.write_out(line)?
+        }
+        if r.done {
+            std.sys.Stdio.write_out("${r.reason}, ${env.course.passed} of ${env.course.gates.len()} gates\n")?
+            break
+        }
+    }
+    total
+}
+
+priv fn pad(text: str) -> str {
+    let out = ""
+    for _i in text.len()..std.num.max(text.len(), 6) { out.push(" ") }
+    out.push(text)
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, flight.ai.Pilot.Autopilot } {
+        let args = std.os.args()
+        let kind = flight.sim.KINDS[arg(args, 0) % flight.sim.KINDS.len()]
+        let env = flight.ai.Env.new(flight.world.World.generate())
+        std.sys.Stdio.write_out("${flight.sim.name(kind)} from ${flight.world.airport_name((arg(args, 1) % env.world.airports.len()).to_u32())}\n")?
+        let _ = episode(mut env, flight.ai.Start { kind, airport: arg(args, 1), seed: arg(args, 2) })?
+    }
+    0
+}

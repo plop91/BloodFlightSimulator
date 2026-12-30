@@ -1,0 +1,85 @@
+namespace flight.render
+
+priv fn sample_specs() -> Vec<flight.AircraftSpec> { [flight.sim.spec(k) for k in flight.sim.KINDS] }
+
+test "every aircraft is well-formed and matches its spec" {
+    for spec in sample_specs() {
+        let m = model(spec)
+        let lo = v3(1000.0, 1000.0, 1000.0)
+        let hi = lo.neg()
+        let bad: u64 = 0
+        let inward: u64 = 0
+        for p in m.parts {
+            assert p.mesh.indices.len() > 0 && p.mesh.indices.len() % 3 == 0
+            assert (p.axis.length() - 1.0).abs() < 0.001
+            for v in p.mesh.vertices {
+                if !v.pos.is_finite() || !v.normal.is_finite() || !v.color.is_finite() { bad += 1 }
+                if (v.normal.length() - 1.0).abs() > 0.02 { bad += 1 }
+                if !(p.drive is .Exhaust) {
+                    lo = lo.min(v.pos)
+                    hi = hi.max(v.pos)
+                }
+            }
+            for t in 0..(p.mesh.indices.len() / 3) {
+                let ia = p.mesh.indices[t * 3].to_u64()
+                let ib = p.mesh.indices[t * 3 + 1].to_u64()
+                let ic = p.mesh.indices[t * 3 + 2].to_u64()
+                let n = p.mesh.vertices.len()
+                if ia >= n || ib >= n || ic >= n {
+                    bad += 1
+                } else {
+                    let a = p.mesh.vertices[ia]
+                    let face = p.mesh.vertices[ib].pos.sub(a.pos).cross(p.mesh.vertices[ic].pos.sub(a.pos))
+                    if face.dot(a.normal.add(p.mesh.vertices[ib].normal).add(p.mesh.vertices[ic].normal)) < 0.0 { inward += 1 }
+                }
+            }
+        }
+        assert bad == 0
+        assert inward == 0
+        assert (lo.y + spec.gear_height).abs() < 0.02
+        assert (hi.x - lo.x - spec.span).abs() < spec.span * 0.03
+        assert (hi.x + lo.x).abs() < 0.05
+        assert (hi.z - lo.z - spec.length).abs() < spec.length * 0.05
+        assert m.eye.is_finite() && m.radius > spec.length * 0.4 && m.radius < spec.length + spec.span
+    }
+}
+
+test "control surfaces move the right way" {
+    let m = model(sample_specs()[0])
+    let s = flight.AircraftState { elevator: 1.0, aileron: 1.0, rudder: 1.0, flaps: 1.0 }
+    for p in m.parts {
+        let turn = part_transform(p, s)
+        // Follow the trailing edge, one metre behind the hinge.
+        let from = p.pivot.add(Z_AXIS)
+        let moved = turn.transform_point3(from).sub(from)
+        match p.drive {
+            .Elevator | .AileronRight => { assert moved.y > 0.1 }
+            .AileronLeft | .Flaps => { assert moved.y < -0.1 }
+            .Rudder => { assert moved.x > 0.1 }
+            _ => {}
+        }
+    }
+}
+
+test "retracted gear is hidden" {
+    let m = model(sample_specs()[3])
+    let legs: u64 = 0
+    for p in m.parts {
+        if p.drive is .Gear {
+            legs += 1
+            assert part_visible(p, flight.AircraftState { gear: 1.0 })
+            assert !part_visible(p, flight.AircraftState { gear: 0.0 })
+        }
+    }
+    assert legs == 3
+}
+
+test "propellers clear the ground" {
+    for spec in sample_specs() {
+        for p in model(spec).parts {
+            if p.drive is .PropDisc {
+                for v in p.mesh.vertices { assert v.pos.y > 0.12 - spec.gear_height }
+            }
+        }
+    }
+}

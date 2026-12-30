@@ -1,0 +1,113 @@
+/// Synthesises every sound in the game: engines, wind, stall horn, touchdowns and crashes.
+/// Pure arithmetic; `Audio` plays the result.
+namespace flight.platform
+
+/// What the aircraft sounds like right now.
+@derive(Copy)
+pub struct Sound {
+    pub engine: flight.EngineKind = .Prop
+    /// Engine output, 0 idle .. 1 full; negative for a stopped engine.
+    pub level: f32 = 0.0
+    /// Metres per second, for wind noise.
+    pub airspeed: f32 = 0.0
+    pub stall: bool = false
+    /// Overall loudness, 0..1.
+    pub volume: f32 = 0.6
+}
+
+pub const RATE: f32 = 44100.0
+priv const TAU: f32 = 6.2831855
+
+pub struct Synth {
+    priv phase: f32 = 0.0
+    priv whine: f32 = 0.0
+    priv horn: f32 = 0.0
+    priv thud: f32 = 0.0
+    priv seed: u32 = 1
+    /// Smoothed copies of `Sound`, so changes never click.
+    priv level: f32 = 0.0
+    priv running: f32 = 0.0
+    priv wind: f32 = 0.0
+    priv stall: f32 = 0.0
+    priv volume: f32 = 0.0
+    priv low: f32 = 0.0
+    priv low2: f32 = 0.0
+    priv rumble: f32 = 0.0
+    priv thump: f32 = 0.0
+    priv crash: f32 = 0.0
+}
+
+/// Wheels meeting the runway; `strength` 0..1.
+pub fn Synth.touchdown(mut s: Synth, strength: f32) { s.thump = std.f32.max(s.thump, flight.clamp01(strength)) }
+
+pub fn Synth.crash(mut s: Synth) { s.crash = 1.0 }
+
+@overflow(wrap)
+priv fn Synth.noise(mut s: Synth) -> f32 {
+    s.seed = s.seed * 1664525 + 1013904223
+    s.seed.to_i32().to_f32() / 2147483648.0
+}
+
+priv fn turn(mut phase: f32, hz: f32) {
+    phase += hz / RATE
+    if phase >= 1.0 { phase -= phase.floor() }
+}
+
+/// Appends `frames` stereo samples to `out`.
+pub fn Synth.render(mut s: Synth, p: Sound, frames: u64, mut out: Vec<i16>) {
+    let want_wind = flight.clamp01(p.airspeed / 220.0)
+    let want_run: f32 = if p.level < 0.0 { 0.0 } else { 1.0 }
+    let want_stall: f32 = if p.stall { 1.0 } else { 0.0 }
+    let want_level = flight.clamp01(p.level)
+    let want_volume = flight.clamp01(p.volume)
+    for i in 0..frames {
+        s.level += (want_level - s.level) * 0.0004
+        s.running += (want_run - s.running) * 0.0002
+        s.wind += (want_wind - s.wind) * 0.0003
+        s.stall += (want_stall - s.stall) * 0.004
+        s.volume += (want_volume - s.volume) * 0.002
+        let n = s.noise()
+
+        let engine: f32 = match p.engine {
+            .Prop => {
+                turn(mut s.phase, 32.0 + 58.0 * s.level)
+                let a = s.phase * TAU
+                let pulse = a.sin() + 0.6 * (2.0 * a).sin() + 0.45 * (3.0 * a + 0.7).sin() + 0.3 * (4.0 * a).sin() + 0.2 * (6.0 * a).sin()
+                (pulse * (0.35 + 0.45 * s.level) + n * 0.05).tanh() * (0.22 + 0.3 * s.level)
+            }
+            .Turboprop => {
+                turn(mut s.phase, 62.0 + 34.0 * s.level)
+                turn(mut s.whine, 900.0 + 900.0 * s.level)
+                let a = s.phase * TAU
+                s.low += (n - s.low) * 0.12
+                (a.sin() + 0.5 * (2.0 * a).sin() + 0.25 * (3.0 * a).sin()) * (0.12 + 0.2 * s.level)
+                    + (s.whine * TAU).sin() * 0.025 + s.low * 0.2 * s.level
+            }
+            .Jet => {
+                turn(mut s.whine, 700.0 + 2100.0 * s.level)
+                s.low += (n - s.low) * (0.04 + 0.12 * s.level)
+                s.low2 += (s.low - s.low2) * 0.2
+                let a = s.whine * TAU
+                s.low2 * (0.6 + 1.5 * s.level) + (a.sin() + 0.4 * (2.0 * a).sin()) * (0.03 - 0.018 * s.level)
+            }
+        }
+
+        s.rumble += (n - s.rumble) * (0.02 + 0.16 * s.wind)
+        let wind = s.rumble * s.wind * 1.1
+
+        turn(mut s.horn, 460.0)
+        let h = s.horn * TAU
+        let horn = (h.sin() + 0.5 * (2.0 * h).sin() + 0.35 * (3.0 * h).sin()) * 0.13 * s.stall
+
+        turn(mut s.thud, 48.0 + 30.0 * s.thump)
+        let thump = ((s.thud * TAU).sin() * 0.8 + s.rumble) * s.thump
+        s.thump *= 0.99982
+        let boom = (s.rumble * 2.5 + n * 0.25 * s.crash) * s.crash
+        s.crash *= 0.99994
+
+        let mix = (engine * s.running + wind + horn + thump + boom).tanh() * s.volume
+        let v = (mix * 32000.0).to_i16()
+        out.push(v)
+        out.push(v)
+    }
+}

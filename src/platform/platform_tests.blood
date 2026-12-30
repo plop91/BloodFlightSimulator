@@ -1,0 +1,28 @@
+namespace flight.platform
+
+test "sticks ignore the dead zone and reach full travel" {
+    assert stick(3000, -2000, 0.16) == (0.0, 0.0)
+    let (x, y) = stick(32767, 0, 0.16)
+    assert x > 0.999 && y == 0.0
+    assert trigger(255) > 0.999 && trigger(10) == 0.0
+}
+
+test "synth is audible, fades out when muted and never overflows" {
+    let s = Synth {}
+    let out: Vec<i16> = []
+    for kind in [flight.EngineKind.Prop, flight.EngineKind.Turboprop, flight.EngineKind.Jet] {
+        s.crash()
+        s.touchdown(1.0)
+        out.clear()
+        s.render(Sound { engine: kind, level: 1.0, airspeed: 300.0, stall: true, volume: 1.0 }, 4096, mut out)
+        assert out.len() == 8192
+        assert out.any({ v => v > 3000 })
+    }
+    s.render(Sound { volume: 0.0 }, 22050, mut out)
+    assert out[out.len() - 1].to_i32().abs() < 50
+}
+
+test "bmp has a header and bottom-up is avoided" {
+    let b = flight.gpu.bmp(1, 2, [1, 2, 3, 4, 5, 6, 7, 8])
+    assert b.len() == 62 && b[0] == 'B' && b[54] == 3 && b[25] == 255
+}

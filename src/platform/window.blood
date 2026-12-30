@@ -1,0 +1,370 @@
+/// One OpenGL window with keyboard, mouse and gamepad input.
+namespace flight.platform
+
+@derive(Copy)
+pub struct WindowOptions {
+    /// Client size in 96-dpi units; scaled up on high-dpi displays.
+    pub width: i32 = 1280
+    pub height: i32 = 720
+    pub samples: i32 = 4
+    pub vsync: bool = true
+}
+
+@derive(Copy, Show)
+pub enum WindowError { NoWindow, NoPixelFormat, NoContext }
+
+/// Pointer capture asked for by the game, and whether it is in force right now.
+@derive(Copy, Eq)
+priv enum Pointer { Free, Waiting, Held }
+
+pub struct Window {
+    priv hwnd: u64
+    priv dc: u64
+    priv rc: u64
+    /// Client size in pixels, refreshed by `poll`. Zero while minimised.
+    pub width: i32 = 0
+    pub height: i32 = 0
+    pub fullscreen: bool = false
+    priv closing: bool = false
+    priv placement: Placement = Placement {}
+    priv style: i64 = 0
+    priv down: [bool; 256] = [false; 256]
+    priv pointer: Pointer = .Free
+    priv last: Point = Point {}
+    priv have_last: bool = false
+    priv pad_index: u32 = 0
+    priv pad_on: bool = false
+    priv pad_wait: u32 = 0
+    priv pad_buttons: u32 = 0
+}
+
+priv const CLASS_STYLE: u32 = 0x00CF_0000
+
+/// An ANSI title or class name as a C string; text with a NUL inside becomes empty.
+priv fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena } { std.ffi.CStr.from_str(s) catch { std.Malformed { .. } => c"" } }
+
+/// Runs a throwaway window and context only to look up the WGL extension entry points.
+priv fn wgl_procs(inst: u64) -> (u64, u64, u64) needs { Win } {
+    let h = Win.create_window(0, c"BloodFlight", c"", CLASS_STYLE, 0, 0, 16, 16, 0, 0, inst, 0)
+    if h == 0 { return (0, 0, 0) }
+    let dc = Win.get_dc(h)
+    let pfd = PixelFormat {}
+    let _ = Win.set_format(dc, Win.choose_format(dc, mut pfd), mut pfd)
+    let rc = Win.wgl_create(dc)
+    let out: (u64, u64, u64) = (0, 0, 0)
+    if rc != 0 && Win.wgl_current(dc, rc) != 0 {
+        out = (
+            Win.gl_proc(c"wglChoosePixelFormatARB"),
+            Win.gl_proc(c"wglCreateContextAttribsARB"),
+            Win.gl_proc(c"wglSwapIntervalEXT"),
+        )
+    }
+    let _ = Win.wgl_current(0, 0)
+    if rc != 0 { let _ = Win.wgl_delete(rc) }
+    let _ = Win.release_dc(h, dc)
+    let _ = Win.destroy_window(h)
+    out
+}
+
+/// Picks a pixel format with as many samples as the driver allows, down to none.
+priv fn pick_format(choose: u64, dc: u64, samples: i32) -> i32 needs { WglExt } {
+    loop (s: i32 = samples) {
+        // DRAW_TO_WINDOW, SUPPORT_OPENGL, DOUBLE_BUFFER, full acceleration, RGBA, 32/24/8 bits.
+        let attrs: [i32; 21] = [
+            0x2001, 1, 0x2010, 1, 0x2011, 1, 0x2003, 0x2027, 0x2013, 0x202B,
+            0x2014, 32, 0x2022, 24, 0x2023, 8, 0x2041, if s > 0 { 1 } else { 0 }, 0x2042, s, 0,
+        ]
+        let format: i32 = 0
+        let count: u32 = 0
+        if WglExt.choose_format(choose, dc, attrs, 0, 1, mut format, mut count) != 0 && count > 0 { break format }
+        if s <= 0 { break 0 }
+        continue(s / 2)
+    }
+}
+
+/// Opens a centred window with an OpenGL 3.3 core context current on this thread.
+pub fn Window.open(title: str, o: WindowOptions) -> Window needs { Win, WglExt } fails { WindowError } {
+    let _ = Win.dpi_awareness(-4)
+    let inst = Win.module(.None)
+    // The default window procedure is enough: input is read from the message queue in `poll`.
+    let wc = WndClass {
+        wndproc: Win.proc(Win.module(.Some(c"user32.dll")), c"DefWindowProcA")
+        instance: inst
+        icon: Win.load_icon(0, 32512)
+        cursor: Win.load_cursor(0, 32512)
+        class_name: c"BloodFlight".as_ptr()
+    }
+    let _ = Win.register_class(mut wc)
+    let (choose, create, interval) = wgl_procs(inst)
+
+    let dpi = Win.system_dpi()
+    let scale = dpi.to_f32() / 96.0
+    let r = Rect { right: (o.width.to_f32() * scale).to_i32(), bottom: (o.height.to_f32() * scale).to_i32() }
+    let _ = Win.adjust_rect(mut r, CLASS_STYLE, 0, 0, dpi)
+    let screen_w = Win.system_metric(0)
+    let screen_h = Win.system_metric(1)
+    let w = std.num.min(r.right - r.left, screen_w)
+    let h = std.num.min(r.bottom - r.top, screen_h)
+    let hwnd = provide { std.mem.Arena } {
+        Win.create_window(0, c"BloodFlight", c_text(title), CLASS_STYLE, (screen_w - w) / 2, (screen_h - h) / 2, w, h, 0, 0, inst, 0)
+    }
+    if hwnd == 0 { fail .NoWindow }
+    errdefer drop_window(hwnd)
+    let dc = Win.get_dc(hwnd)
+
+    let format = if choose != 0 { pick_format(choose, dc, o.samples) } else { 0 }
+    let pfd = PixelFormat {}
+    if format == 0 { format = Win.choose_format(dc, mut pfd) }
+    let _ = Win.describe_format(dc, format, 40, mut pfd)
+    if format == 0 || Win.set_format(dc, format, mut pfd) == 0 { fail .NoPixelFormat }
+
+    // Version 3.3, core profile.
+    let attrs: [i32; 7] = [0x2091, 3, 0x2092, 3, 0x9126, 1, 0]
+    let rc = if create != 0 { WglExt.create_context(create, dc, 0, attrs) } else { Win.wgl_create(dc) }
+    if rc == 0 { fail .NoContext }
+    if Win.wgl_current(dc, rc) == 0 {
+        let _ = Win.wgl_delete(rc)
+        fail .NoContext
+    }
+    if interval != 0 { let _ = WglExt.swap_interval(interval, if o.vsync { 1 } else { 0 }) }
+    let _ = Win.show_window(hwnd, 5)
+    let out = Window { hwnd, dc, rc }
+    out.measure()
+    out
+}
+
+priv fn drop_window(h: u64) needs { Win } { let _ = Win.destroy_window(h) }
+
+priv fn Window.measure(mut w: Window) needs { Win } {
+    let r = Rect {}
+    if Win.client_rect(w.hwnd, mut r) != 0 {
+        w.width = r.right
+        w.height = r.bottom
+    }
+}
+
+/// Whether the player closed the window (or `request_close` ran).
+pub fn Window.should_close(w: Window) -> bool { w.closing }
+
+pub fn Window.request_close(mut w: Window) { w.closing = true }
+
+/// Width over height, 1 while minimised.
+pub fn Window.aspect(w: Window) -> f32 {
+    if w.width > 0 && w.height > 0 { w.width.to_f32() / w.height.to_f32() } else { 1.0 }
+}
+
+pub fn Window.swap(w: Window) needs { Win } { let _ = Win.swap_buffers(w.dc) }
+
+pub fn Window.set_title(w: Window, title: str) needs { Win } {
+    provide { std.mem.Arena } { let _ = Win.set_title(w.hwnd, c_text(title)) }
+}
+
+/// Asks for relative mouse motion with the cursor hidden. It takes hold once the window has focus
+/// and the cursor is over it, lets go when focus is lost, and resumes when focus returns.
+pub fn Window.capture_mouse(mut w: Window, on: bool) needs { Win } {
+    if !on {
+        w.release_pointer()
+        w.pointer = .Free
+    } else if w.pointer is .Free {
+        w.pointer = .Waiting
+    }
+}
+
+pub fn Window.mouse_captured(w: Window) -> bool { w.pointer is .Held }
+
+/// Cursor position in client pixels, for menus.
+pub fn Window.cursor(w: Window) -> (f32, f32) needs { Win } {
+    let p = Point {}
+    let o = Point {}
+    let _ = Win.cursor_pos(mut p)
+    let _ = Win.client_to_screen(w.hwnd, mut o)
+    ((p.x - o.x).to_f32(), (p.y - o.y).to_f32())
+}
+
+priv fn Window.release_pointer(mut w: Window) needs { Win } {
+    if w.pointer is .Held {
+        // A rectangle covering every monitor lifts the clip.
+        let left = Win.system_metric(76)
+        let top = Win.system_metric(77)
+        let all = Rect { left, top, right: left + Win.system_metric(78), bottom: top + Win.system_metric(79) }
+        let _ = Win.clip_cursor(mut all)
+        let _ = Win.show_cursor(1)
+        w.pointer = .Waiting
+        w.have_last = false
+    }
+}
+
+/// Switches between the framed window and a borderless one covering its monitor.
+pub fn Window.toggle_fullscreen(mut w: Window) needs { Win } {
+    let resume = !(w.pointer is .Free)
+    w.release_pointer()
+    if w.fullscreen {
+        let _ = Win.set_long(w.hwnd, -16, w.style)
+        let _ = Win.set_placement(w.hwnd, mut w.placement)
+        let _ = Win.set_pos(w.hwnd, 0, 0, 0, 0, 0, 0x237)
+        w.fullscreen = false
+    } else {
+        let info = MonitorInfo {}
+        w.placement = Placement {}
+        if Win.get_placement(w.hwnd, mut w.placement) == 0 || Win.monitor_info(Win.monitor_of(w.hwnd, 2), mut info) == 0 { return }
+        w.style = Win.get_long(w.hwnd, -16)
+        let _ = Win.set_long(w.hwnd, -16, w.style & -13565953)
+        let m = info.monitor
+        let _ = Win.set_pos(w.hwnd, 0, m.left, m.top, m.right - m.left, m.bottom - m.top, 0x220)
+        w.fullscreen = true
+    }
+    w.pointer = if resume { .Waiting } else { .Free }
+    w.measure()
+}
+
+/// Handles pending window messages and returns this frame's input.
+///
+/// Dragging or resizing the window blocks inside here until the mouse is released, so clamp the
+/// next frame's time step.
+pub fn Window.poll(mut w: Window) -> flight.Input needs { Win } {
+    let input = flight.Input {}
+    let m = Msg {}
+    while Win.peek(mut m, 0, 0, 0, 1) != 0 {
+        let vk = m.wparam & 255
+        let first = (m.lparam & 0x4000_0000) == 0
+        match m.message {
+            // Key down, system key down.
+            0x100 | 0x104 => {
+                if first {
+                    input.pressed[vk] = true
+                    w.down[vk] = true
+                }
+            }
+            0x101 | 0x105 => w.down[vk] = false
+            0x201 | 0x203 => w.button(mut input, 1)
+            0x204 | 0x206 => w.button(mut input, 2)
+            0x207 | 0x209 => w.button(mut input, 4)
+            0x202 => w.button_up(1)
+            0x205 => w.button_up(2)
+            0x208 => w.button_up(4)
+            0x20A => input.wheel += (m.wparam >> 16).to_i16().to_f32() / 120.0
+            0x12 => w.closing = true
+            _ => {}
+        }
+        // Alt and F10 alone would open the system menu and freeze the game; Alt+F4 still works.
+        let menu_key = (m.message == 0x104 || m.message == 0x105) && (vk == 0x12 || vk == 0x79)
+        if !menu_key { let _ = Win.dispatch(mut m) }
+    }
+    if Win.is_window(w.hwnd) == 0 {
+        w.release_pointer()
+        w.closing = true
+        return flight.Input {}
+    }
+    w.measure()
+    input.focused = Win.foreground() == w.hwnd
+    if input.focused {
+        for i in 0..256u64 {
+            // A key released during a window drag never reaches the queue; ask the keyboard too.
+            if w.down[i] && i > 6 && Win.key_state(i.to_i32()) >= 0 { w.down[i] = false }
+            input.down[i] = w.down[i] || input.pressed[i]
+        }
+    } else {
+        w.down = [false; 256]
+        input.pressed = [false; 256]
+        input.wheel = 0.0
+        w.release_pointer()
+        w.have_last = false
+    }
+    w.mouse(mut input)
+    input.pad = w.gamepad(input.focused)
+    input
+}
+
+priv fn Window.button(mut w: Window, mut input: flight.Input, vk: u64) needs { Win } {
+    input.pressed[vk] = true
+    w.down[vk] = true
+    let _ = Win.set_capture(w.hwnd)
+}
+
+priv fn Window.button_up(mut w: Window, vk: u64) needs { Win } {
+    w.down[vk] = false
+    if !w.down[1] && !w.down[2] && !w.down[4] { let _ = Win.release_capture() }
+}
+
+priv fn Window.mouse(mut w: Window, mut input: flight.Input) needs { Win } {
+    if !input.focused || w.width <= 0 || w.height <= 0 { return }
+    let p = Point {}
+    if Win.cursor_pos(mut p) == 0 { return }
+    let o = Point {}
+    let _ = Win.client_to_screen(w.hwnd, mut o)
+    let centre = Point { x: o.x + w.width / 2, y: o.y + w.height / 2 }
+    match w.pointer {
+        .Held => {
+            input.mouse_dx = (p.x - centre.x).to_f32()
+            input.mouse_dy = (p.y - centre.y).to_f32()
+            if p.x != centre.x || p.y != centre.y { let _ = Win.set_cursor_pos(centre.x, centre.y) }
+        }
+        .Waiting => {
+            let inside = p.x >= o.x && p.y >= o.y && p.x < o.x + w.width && p.y < o.y + w.height
+            if inside {
+                let _ = Win.show_cursor(0)
+                let r = Rect { left: o.x, top: o.y, right: o.x + w.width, bottom: o.y + w.height }
+                let _ = Win.clip_cursor(mut r)
+                let _ = Win.set_cursor_pos(centre.x, centre.y)
+                w.pointer = .Held
+            }
+        }
+        .Free => {
+            if w.have_last {
+                input.mouse_dx = (p.x - w.last.x).to_f32()
+                input.mouse_dy = (p.y - w.last.y).to_f32()
+            }
+            w.last = p
+            w.have_last = true
+        }
+    }
+}
+
+/// Removes the dead zone from a stick and rescales the rest to -1..1.
+priv fn stick(x: i16, y: i16, dead: f32) -> (f32, f32) {
+    let fx = std.f32.max(x.to_f32() / 32767.0, -1.0)
+    let fy = std.f32.max(y.to_f32() / 32767.0, -1.0)
+    let len = std.f32.sqrt(fx * fx + fy * fy)
+    if len <= dead { return (0.0, 0.0) }
+    let k = std.f32.min((len - dead) / (1.0 - dead), 1.0) / len
+    (fx * k, fy * k)
+}
+
+priv fn Window.gamepad(mut w: Window, focused: bool) -> flight.Gamepad needs { Win } {
+    // Asking about an empty slot is slow, so look for a new pad only now and then.
+    if !w.pad_on {
+        if w.pad_wait > 0 {
+            w.pad_wait -= 1
+            return flight.Gamepad {}
+        }
+        w.pad_wait = 30
+        w.pad_index = (w.pad_index + 1) % 4
+    }
+    let s = XPad {}
+    if Win.pad_state(w.pad_index, mut s) != 0 {
+        w.pad_on = false
+        w.pad_buttons = 0
+        return flight.Gamepad {}
+    }
+    w.pad_on = true
+    let buttons = s.buttons.to_u32()
+    let pressed = buttons & ~w.pad_buttons
+    w.pad_buttons = buttons
+    if !focused { return flight.Gamepad { connected: true } }
+    let (lx, ly) = stick(s.lx, s.ly, 0.16)
+    let (rx, ry) = stick(s.rx, s.ry, 0.2)
+    flight.Gamepad { connected: true, lx, ly, rx, ry, lt: trigger(s.lt), rt: trigger(s.rt), buttons, pressed }
+}
+
+priv fn trigger(v: u8) -> f32 { std.f32.max((v.to_f32() - 30.0) / 225.0, 0.0) }
+
+/// Frees the context and the window. Close the `flight.gpu.Device` first.
+pub fn Window.close(move w: Window) needs { Win } {
+    w.release_pointer()
+    let _ = Win.wgl_current(0, 0)
+    let _ = Win.wgl_delete(w.rc)
+    if Win.is_window(w.hwnd) != 0 {
+        let _ = Win.release_dc(w.hwnd, w.dc)
+        let _ = Win.destroy_window(w.hwnd)
+    }
+}

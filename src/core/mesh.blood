@@ -1,0 +1,30 @@
+/// CPU-side geometry shared by the world, the aircraft models and the renderer.
+namespace flight
+
+/// 36 bytes, tightly packed; uploaded to the GPU as is.
+@repr(C) @derive(Copy)
+pub struct Vertex {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Linear RGB.
+    pub color: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+/// Indexed triangles, counter-clockwise front faces.
+pub struct Mesh {
+    pub vertices: Vec<Vertex> = []
+    pub indices: Vec<u32> = []
+}
+
+/// One corner of a 2D overlay triangle. Pixels from the top-left corner; `u < 0` means untextured.
+@repr(C) @derive(Copy)
+pub struct Vertex2 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub u: f32 = -1.0
+    pub v: f32 = -1.0
+    pub r: f32 = 1.0
+    pub g: f32 = 1.0
+    pub b: f32 = 1.0
+    pub a: f32 = 1.0
+}

@@ -1,0 +1,3 @@
+Using the programming language blood (https://github.com/anomalyco/blood) create a semi realistic flight simulator game that is playable with mouse and keyboard, controller or can be controlled by an AI (to be worked on in the future). 
+The flight simulator should include the ability to fly an airplane around a basic map with support for multiple aircraft.
+you can use your best judgement for everything and just start creating the game.
