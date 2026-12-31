@@ -72,6 +72,15 @@ test "every screen draws finite triangles at any size" {
         help(mut c)
         aim_marks(mut c, math.Mat4.IDENTITY, v3(0.2, 0.3, 0.0), .Some(v3(0.1, 0.0, 0.0)))
         aim_marks(mut c, math.Mat4.IDENTITY, v3(4.0, 0.3, 0.0), .None)
+        for clock in [-3.2f32, -1.0, 0.5, 70.0] {
+            let v = RaceView {
+                title: "Coast Ring", place: 2, field: 2, clock, last_lap: 71.0, record_lap: 70.0, penalty: 4.0, tow: true
+                rows: [RaceRow { place: 1, name: "Vega", time: "" }, RaceRow { place: 2, name: "You", time: "+2.10", you: true }]
+                tags: [RaceTag { name: "Vega", pos: v3(0.2, 0.3, 0.0) }]
+            }
+            race_hud(mut c, v, math.Mat4.IDENTITY, v3(0.0, 0.0, 0.0))
+            race_results(mut c, v, "New record lap!")
+        }
         title(mut c, sample_list())
         list(mut c, sample_list())
         crashed(mut c, .Water)
@@ -133,6 +142,8 @@ test "warnings pick the most urgent problem" {
 }
 
 test "numbers read naturally" {
+    assert race_time(65.324) == "1:05.32" && race_time(59.999) == "1:00.00" && race_gap(2.1) == "+2.10" && race_gap(-0.5) == "-0.50"
+    assert ordinal(1) == "1st" && ordinal(4) == "4th"
     assert tenths(-0.04) == "0.0" && tenths(-1.26) == "-1.3" && whole(1234.6) == "1235"
     assert mach_text(0.8) == "0.80" && pad3(7) == "007"
 }

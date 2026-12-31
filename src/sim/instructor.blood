@@ -45,6 +45,10 @@ pub fn instruct(s: flight.AircraftSpec, st: flight.AircraftState, d: flight.Flig
         let level = math.Vec3 { x: up.y, y: -up.x, z: 0.0 }.normalize_or_zero().scale(0.8 * round)
         t = t.add(level)
     }
+    // The shortest way round to something far aside leads further down with the nose low, and over the top
+    // with it high. Bring the nose level on the way instead, unless it is a dive or a loop already.
+    let level_out = std.f32.smoothstep(0.7, 1.4, off) * (1.0 - std.f32.smoothstep(0.6, 0.85, up.z.abs()))
+    t = t.add(up.scale(std.f32.max(up.z * (1.0 - std.f32.cos(off)), -0.4) * level_out))
     let across = std.f32.max(std.f32.hypot(t.x, t.y), 0.0001)
     let ex = t.x / across
     let ey = t.y / across
@@ -59,6 +63,12 @@ pub fn instruct(s: flight.AircraftSpec, st: flight.AircraftState, d: flight.Flig
     // the rudder's job; rolling for those would make the wings rock.
     let lean = std.f32.smoothstep(0.015, 0.10, off)
     let speed_up = std.f32.min(brisk * off * v, most * GRAVITY) * lean
+    // The wing has to carry the weight as well: turn only as hard as leaves enough for that, or a long
+    // turn at the limit sinks into the ground.
+    let along = (ex * up.x + ey * up.y) * GRAVITY
+    let held = (up.x * up.x + up.y * up.y) * GRAVITY * GRAVITY
+    let spare = std.f32.sqrt(std.f32.max(along * along + most * most * GRAVITY * GRAVITY - held, 0.0)) - along
+    speed_up = std.f32.min(speed_up, std.f32.max(spare, 0.4 * most * GRAVITY))
     let need = math.Vec3 {
         x: ex * speed_up + up.x * GRAVITY - std.f32.clamp(d.beta * v, -0.4 * GRAVITY, 0.4 * GRAVITY)
         y: ey * speed_up + up.y * GRAVITY

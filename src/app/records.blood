@@ -1,0 +1,74 @@
+/// Best race times, and the file that keeps them.
+namespace flight
+
+/// Seconds; negative when there is none yet.
+@derive(Copy)
+pub struct Best {
+    pub track: u64 = 0
+    /// Index into `flight.sim.KINDS`.
+    pub aircraft: u64 = 0
+    pub lap: f32 = -1.0
+    pub race: f32 = -1.0
+}
+
+pub struct Records {
+    pub list: Vec<Best> = []
+    /// Counts changes, so that the file is written only when there is something new.
+    pub changes: u64 = 0
+}
+
+pub fn Records.find(r: Records, track: u64, aircraft: u64) -> Best {
+    for b in r.list {
+        if b.track == track && b.aircraft == aircraft { return b }
+    }
+    Best { track, aircraft }
+}
+
+/// Enters a finished race. Returns whether the lap and the race time are records.
+pub fn Records.enter(mut r: Records, track: u64, aircraft: u64, lap: f32, race: f32) -> (bool, bool) {
+    let old = r.find(track, aircraft)
+    let better_lap = lap > 0.0 && (old.lap < 0.0 || lap < old.lap)
+    let better_race = race > 0.0 && (old.race < 0.0 || race < old.race)
+    if !better_lap && !better_race { return (false, false) }
+    r.list.retain { b => b.track != track || b.aircraft != aircraft }
+    r.list.push(Best { track, aircraft, lap: if better_lap { lap } else { old.lap }, race: if better_race { race } else { old.race } })
+    r.changes += 1
+    (better_lap, better_race)
+}
+
+/// One line each: circuit, aircraft, best lap and best race.
+pub fn Records.to_text(r: Records) -> str {
+    let text = ""
+    for b in r.list { text = "$text${b.track} ${b.aircraft} ${b.lap} ${b.race}\n" }
+    text
+}
+
+/// Reads what `to_text` wrote, skipping damaged lines.
+pub fn Records.from_text(text: str) -> Records {
+    let r = Records {}
+    for line in text.lines() {
+        let parts = line.trim().split(" ")
+        if parts.len() != 4 { continue }
+        let track = std.num.parse_u64(parts[0]) catch { _ => continue }
+        let aircraft = std.num.parse_u64(parts[1]) catch { _ => continue }
+        let lap = std.num.parse_f64(parts[2]) catch { _ => continue }
+        let race = std.num.parse_f64(parts[3]) catch { _ => continue }
+        if !(lap > 1.0 && race > 1.0 && race < 100000.0 && lap <= race) { continue }
+        let _ = r.enter(track, aircraft, lap.to_f32(), race.to_f32())
+    }
+    r.changes = 0
+    r
+}
+
+pub fn Records.load(folder: str) -> Records needs { std.sys.Fs } {
+    Records.from_text(std.sys.Fs.read_text("$folder/records.txt") catch { _ => "" })
+}
+
+/// Saves for next time; returns whether it worked.
+pub fn Records.save(r: Records, folder: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("$folder/records.txt", r.to_text())?
+        true
+    } catch { _ => false }
+}

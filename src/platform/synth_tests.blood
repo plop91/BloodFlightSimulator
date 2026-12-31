@@ -22,6 +22,8 @@ test "every weapon and warning is heard, and stops" {
     assert peak(mut s, quiet) > 6000
     s.hit()
     assert peak(mut s, quiet) > 6000
+    s.chime(880.0)
+    assert peak(mut s, quiet) > 4000
     for _ in 0..5u64 { let _ = peak(mut s, quiet) }
     assert peak(mut s, quiet) < 200
 }

@@ -426,7 +426,8 @@ priv fn stick_box(mut c: Canvas, roll: f32, pitch: f32) {
 }
 
 pub struct MapView {
-    /// Width of the square map, centred on the world origin, in metres.
+    /// Middle and width of the square map, in metres.
+    pub center: math.Vec3 = math.Vec3 {}
     pub world_size: f32 = 41000.0
     pub pos: math.Vec3 = math.Vec3 {}
     pub heading: f32 = 0.0
@@ -434,6 +435,9 @@ pub struct MapView {
     pub gate: Option<math.Vec3> = .None
     /// Aircraft to mark during a fight.
     pub contacts: Vec<Contact> = []
+    /// A circuit to draw, and others flying it.
+    pub track: Vec<math.Vec3> = []
+    pub others: Vec<math.Vec3> = []
 }
 
 /// Where to draw the map texture, before the canvas so that markers land on top.
@@ -446,9 +450,14 @@ pub fn minimap_rect(c: Canvas) -> Rect {
 pub fn minimap(mut c: Canvas, m: MapView) {
     let r = minimap_rect(c)
     c.clip_to(r)
-    let here = map_point(r, m.world_size, m.pos)
+    let here = map_point(r, m.world_size, m.pos.sub(m.center))
+    for i in 0..m.track.len() {
+        let a = map_point(r, m.world_size, m.track[i].sub(m.center))
+        let b = map_point(r, m.world_size, m.track[(i + 1) % m.track.len()].sub(m.center))
+        c.line(a.0, a.1, b.0, b.1, c.px(3.0), WHITE.alpha(0.55))
+    }
     for a in m.airports {
-        let p = map_point(r, m.world_size, a.pos)
+        let p = map_point(r, m.world_size, a.pos.sub(m.center))
         let d = flight.heading_dir(a.heading)
         let k = c.px(9.0)
         c.line(p.0 - d.x * k, p.1 - d.z * k, p.0 + d.x * k, p.1 + d.z * k, c.px(6.0), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 })
@@ -457,11 +466,15 @@ pub fn minimap(mut c: Canvas, m: MapView) {
         c.label(p.0, p.1 + above, c.px(16.0), .Center, WHITE, "${a.index + 1}")
     }
     if m.gate is .Some(g) {
-        let p = map_point(r, m.world_size, g)
+        let p = map_point(r, m.world_size, g.sub(m.center))
         c.line(here.0, here.1, p.0, p.1, c.px(1.5), AMBER.alpha(0.6))
         c.circle(p.0, p.1, c.px(6.0), c.px(2.5), AMBER)
     }
-    map_contacts(mut c, r, m.world_size, m.contacts)
+    map_contacts(mut c, r, m, m.contacts)
+    for p in m.others {
+        let q = map_point(r, m.world_size, p.sub(m.center))
+        c.disc(q.0, q.1, c.px(5.0), RED)
+    }
     let tip = dial(here.0, here.1, c.px(12.0), m.heading)
     let left = dial(here.0, here.1, c.px(9.0), m.heading + 2.5)
     let right = dial(here.0, here.1, c.px(9.0), m.heading - 2.5)

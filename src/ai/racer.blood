@@ -1,0 +1,73 @@
+/// The racing pilot: aims through the next ring towards the one after, and lets the simulator's own
+/// instructor fly the nose there.
+namespace flight.ai
+
+/// How a racer drives.
+@derive(Copy)
+pub struct Pace {
+    /// Throttle on the straights, 0..1, and whether the afterburner is allowed.
+    pub power: f32 = 1.0
+    pub burner: bool = true
+    /// Share of the tightest turn used before easing the throttle.
+    pub nerve: f32 = 0.8
+    /// Where in the ring to pass, right and up, in ring radii, so that a field does not fly one line.
+    pub aside: f32 = 0.0
+    pub above: f32 = 0.0
+}
+
+/// Controls that take the aircraft through `gate` and on towards `after`.
+pub fn race_pilot(s: flight.AircraftSpec, st: flight.AircraftState, d: flight.FlightData, w: flight.world.World, gate: flight.world.Gate, after: math.Vec3, radius: f32, pace: Pace) -> flight.Controls {
+    let up = math.Vec3.new(0.0, 1.0, 0.0)
+    let ahead = flight.heading_dir(gate.heading)
+    let across = math.Vec3.new(-ahead.z, 0.0, ahead.x)
+    // Clip the inside of the ring.
+    let on = after.sub(gate.pos).normalize_or_zero().dot(across)
+    let target = gate.pos
+        .add(across.scale(radius * std.f32.clamp(0.5 * on + pace.aside, -0.65, 0.65)))
+        .add(up.scale(radius * pace.above))
+    let to = target.sub(st.pos)
+    let distance = std.f32.max(to.length(), 1.0)
+    let v = std.f32.max(st.vel.length(), 15.0)
+    let path = st.vel.scale(1.0 / v)
+    let want = to.scale(1.0 / distance)
+
+    // The turn needed to reach it, against the best the wing and the airframe can do.
+    let off = std.f32.acos(std.f32.clamp(path.dot(want), -1.0, 1.0))
+    let q = 0.5 * flight.sim.air_density(st.pos.y) * v * v
+    let lift = q * s.wing_area * (s.cl0 + 0.8 * s.cl_alpha * s.alpha_stall) / (s.mass * G)
+    let best = std.f32.max(std.f32.min(0.85 * s.g_limit, lift), 1.05)
+    // Rolling into the turn uses up some of the way.
+    let heavy = s.kind is .Commuter || s.kind is .Airliner
+    let rolling = v * (if heavy { 1.4f32 } else { 0.4 })
+    let needed = if off > 1.57 { 99.0 } else { 2.0 * v * v * std.f32.sin(off) / (std.f32.max(distance - rolling, 0.3 * distance) * G) }
+    // The bend after the ring, and whether there is still time to be slow enough for it.
+    let onward = after.sub(gate.pos)
+    let leg = std.f32.max(onward.length(), 1.0)
+    let bend = std.f32.acos(std.f32.clamp(want.dot(onward.scale(1.0 / leg)), -1.0, 1.0))
+    let room = std.f32.max(leg - rolling, 0.3 * leg) / (2.0 * std.f32.sin(std.f32.clamp(bend, 0.05, 1.57)))
+    let entry = std.f32.sqrt(pace.nerve * best * G * room)
+    let braking = v * v - 2.0 * (if heavy { 1.2f32 } else { 3.0 }) * distance > entry * entry
+
+    // Keep clear of the ground on the way.
+    for t in [1.0f32, 2.5, 4.5] {
+        let p = st.pos.add(st.vel.scale(t))
+        let short = std.f32.max(w.ground(p.x, p.z), 0.0) + 0.35 * radius + 15.0 - p.y
+        if short > 0.0 { want.y = std.f32.max(want.y, path.y) + 1.5 * short / (v * t) }
+    }
+    // Climbing costs speed: when it runs low, climb gently and give everything.
+    let spare = flight.clamp01((v / s.v_approach - 1.1) / 0.4)
+    if spare < 1.0 { want.y = std.f32.min(want.y, 0.03 + 0.4 * spare) }
+    let nose = st.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    // The flight path trails the nose by the angle of attack; aim that much further round, and lead
+    // the turn so that the path arrives too.
+    let aim = want.add(nose.sub(path)).add(want.sub(path).scale(0.4)).try_normalize() ?? nose
+
+    let fast = v > 0.92 * s.v_never
+    let tight = (needed > pace.nerve * best || braking) && v > 1.35 * s.v_approach
+    let c = flight.Controls {
+        throttle: if fast || tight { 0.0 } else if spare < 0.6 { 1.0 } else { pace.power }
+        burner: pace.burner && !fast && !tight && needed < 0.6 * best
+        gear_down: false
+    }
+    flight.sim.instruct(s, st, d, aim, c, false)
+}

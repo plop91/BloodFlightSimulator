@@ -11,6 +11,8 @@ pub enum MissionKind {
     Dogfight
     /// Three defended target areas, on land and at sea, with fighters about.
     Strike
+    /// Laps through rings against the clock and other pilots. `Race` runs it; it is never a `Mission`.
+    Race
 }
 
 @derive(Copy, Eq)

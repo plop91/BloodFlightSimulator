@@ -1,0 +1,139 @@
+/// The race display: lap, place, the running order, name tags and the result.
+namespace flight.render
+
+pub struct RaceRow {
+    pub place: u64
+    pub name: str
+    /// Such as "1:23.45" or "+2.10".
+    pub time: str
+    pub best_lap: str = ""
+    pub you: bool = false
+}
+
+pub struct RaceTag {
+    pub name: str
+    pub pos: math.Vec3
+}
+
+pub struct RaceView {
+    pub title: str = ""
+    pub place: u64 = 1
+    pub field: u64 = 1
+    pub lap: u64 = 1
+    pub laps: u64 = 1
+    /// Seconds since the start, negative during the countdown; and since the lap began.
+    pub clock: f32 = 0.0
+    pub lap_time: f32 = 0.0
+    /// Negative when there is none.
+    pub last_lap: f32 = -1.0
+    pub record_lap: f32 = -1.0
+    /// Seconds of penalty so far.
+    pub penalty: f32 = 0.0
+    pub tow: bool = false
+    pub wrecked: bool = false
+    pub finished: bool = false
+    pub rows: Vec<RaceRow> = []
+    pub tags: Vec<RaceTag> = []
+}
+
+/// Two digits.
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Such as "1:05.32".
+pub fn race_time(seconds: f32) -> str {
+    let h = std.f32.round(std.f32.max(seconds, 0.0) * 100.0).to_u64()
+    "${h / 6000}:${two(h / 100 % 60)}.${two(h % 100)}"
+}
+
+/// A gap, such as "+2.10".
+pub fn race_gap(seconds: f32) -> str {
+    let h = std.f32.round(seconds.abs() * 100.0).to_u64()
+    "${if seconds < 0.0 && h > 0 { "-" } else { "+" }}${h / 100}.${two(h % 100)}"
+}
+
+pub fn ordinal(n: u64) -> str {
+    match n {
+        1 => "1st"
+        2 => "2nd"
+        3 => "3rd"
+        _ => "${n}th"
+    }
+}
+
+pub fn race_hud(mut c: Canvas, v: RaceView, view_proj: math.Mat4, from: math.Vec3) {
+    for t in v.tags {
+        let s = spot(c, view_proj, t.pos)
+        if !s.seen { continue }
+        c.label(s.x, s.y - c.px(34.0), c.px(18.0), .Center, WHITE.alpha(0.9), "${t.name}  ${range_text(t.pos.distance(from))}")
+        c.triangle(s.x - c.px(6.0), s.y - c.px(22.0), s.x + c.px(6.0), s.y - c.px(22.0), s.x, s.y - c.px(14.0), WHITE.alpha(0.9))
+    }
+    let right = c.width - c.px(36.0)
+    let w = c.px(330.0)
+    let h = c.px(176.0 + (if v.field > 1 { 14.0 + 30.0 * v.rows.len().to_f32() } else { 0.0 }))
+    c.panel(Rect { x: right - w, y: c.px(30.0), w, h }, c.px(10.0), GLASS_PANEL)
+    let left = right - w + c.px(18.0)
+    let edge = right - c.px(18.0)
+    c.text(left, c.px(58.0), c.px(20.0), .Left, ACCENT, v.title)
+    if v.field > 1 {
+        c.text(edge, c.px(62.0), c.px(32.0), .Right, WHITE, "${ordinal(v.place)}")
+    }
+    c.text(left, c.px(94.0), c.px(28.0), .Left, WHITE, race_time(std.f32.max(v.clock, 0.0)))
+    c.text(edge, c.px(96.0), c.px(20.0), .Right, WHITE, "LAP ${v.lap}/${v.laps}")
+    c.text(left, c.px(128.0), c.px(18.0), .Left, DIM, "Lap ${race_time(v.lap_time)}")
+    if v.last_lap >= 0.0 { c.text(edge, c.px(128.0), c.px(18.0), .Right, DIM, "Last ${race_time(v.last_lap)}") }
+    c.text(left, c.px(154.0), c.px(18.0), .Left, AMBER, if v.record_lap >= 0.0 { "Record ${race_time(v.record_lap)}" } else { "No record yet" })
+    if v.penalty > 0.0 { c.text(edge, c.px(154.0), c.px(18.0), .Right, RED, "Penalty +${whole(v.penalty)} s") }
+    if v.field > 1 {
+        let y = c.px(200.0)
+        for r in v.rows {
+            let col = if r.you { ACCENT } else { WHITE }
+            c.text(left, y, c.px(19.0), .Left, col, "${r.place}  ${r.name}")
+            c.text(edge, y, c.px(19.0), .Right, col, r.time)
+            y += c.px(30.0)
+        }
+    }
+    let cx = c.width * 0.5
+    if v.clock < 0.0 {
+        let n = std.f32.ceil(-v.clock).to_u64()
+        c.label(cx, c.height * 0.3, c.px(if n > 3 { 54.0 } else { 120.0 }), .Center, if n > 3 { WHITE } else { AMBER }, if n > 3 { "Get ready" } else { "$n" })
+    } else if v.clock < 1.2 {
+        c.label(cx, c.height * 0.3, c.px(120.0), .Center, GOOD, "GO")
+    } else if v.finished {
+        c.label(cx, c.height * 0.3, c.px(72.0), .Center, GOOD, if v.field > 1 { "Finished ${ordinal(v.place)}" } else { "Finished" })
+    } else if v.wrecked {
+        c.label(cx, c.height * 0.3, c.px(44.0), .Center, RED, "Back at the last ring in a moment")
+    } else if v.tow {
+        c.label(cx, c.height * 0.5 + c.px(150.0), c.px(21.0), .Center, GOOD, "SLIPSTREAM")
+    }
+}
+
+/// The final table. `note` tells of new records; `hint` lists the keys.
+pub fn race_results(mut c: Canvas, v: RaceView, note: str) {
+    dim_screen(mut c, 0.5)
+    let w = c.px(820.0)
+    let h = c.px(280.0 + 44.0 * v.rows.len().to_f32())
+    let x = (c.width - w) * 0.5
+    let y = (c.height - h) * 0.5
+    let tone = if v.place == 1 { GOOD } else { ACCENT }
+    c.panel(Rect { x, y, w, h }, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.94 })
+    let left = x + c.px(48.0)
+    let right = x + w - c.px(48.0)
+    c.text(left, y + c.px(62.0), c.px(42.0), .Left, tone, if v.field == 1 { "Time trial" } else if v.place == 1 { "You won" } else { "You finished ${ordinal(v.place)}" })
+    c.rect(left, y + c.px(96.0), c.px(56.0), c.px(4.0), tone)
+    c.text(right, y + c.px(62.0), c.px(22.0), .Right, DIM, v.title)
+    let at = y + c.px(140.0)
+    c.text(right - c.px(190.0), at, c.px(17.0), .Right, DIM, "Time")
+    c.text(right, at, c.px(17.0), .Right, DIM, "Best lap")
+    at += c.px(38.0)
+    for r in v.rows {
+        let col = if r.you { ACCENT } else { WHITE }
+        if r.you { c.panel(Rect { x: left - c.px(16.0), y: at - c.px(19.0), w: right - left + c.px(32.0), h: c.px(38.0) }, c.px(6.0), ACCENT.alpha(0.14)) }
+        c.text(left, at, c.px(24.0), .Left, col, "${r.place}  ${r.name}")
+        c.text(right - c.px(190.0), at, c.px(24.0), .Right, col, r.time)
+        c.text(right, at, c.px(24.0), .Right, col, r.best_lap)
+        at += c.px(44.0)
+    }
+    let extra = if v.penalty > 0.0 { "Time includes ${whole(v.penalty)} s for missed rings." } else { "" }
+    c.text(left, at + c.px(6.0), c.px(20.0), .Left, AMBER, if note.is_empty() { extra } else { note })
+    c.text(left, y + h - c.px(36.0), c.px(18.0), .Left, DIM, "R: race again    Esc: menu")
+}

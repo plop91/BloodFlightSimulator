@@ -1,0 +1,344 @@
+/// Air racing: a field of the same aircraft, laps through rings, and whoever is first.
+namespace flight
+
+/// How far round a racer was at some moment.
+@derive(Copy)
+struct Mark { at: f32, way: f32 }
+
+/// One aircraft in the race. Index 0 is the player.
+pub struct Racer {
+    pub name: str = ""
+    pub state: AircraftState = AircraftState {}
+    pub data: FlightData = FlightData {}
+    pub controls: Controls = Controls {}
+    /// Gates behind it, and the race clock at each.
+    pub passed: u64 = 0
+    pub times: Vec<f32> = []
+    /// Rings flown past instead of through.
+    pub missed: u64 = 0
+    /// Finishing time with penalties; negative while still racing.
+    pub finish: f32 = -1.0
+    pub best_lap: f32 = -1.0
+    pub last_lap: f32 = -1.0
+    /// How much of a slipstream it sits in, 0..1.
+    pub tow: f32 = 0.0
+    /// Seconds until a wrecked aircraft is back; 0 while flying.
+    pub down: f32 = 0.0
+    priv pace: flight.ai.Pace = flight.ai.Pace {}
+    /// Its way round so far, a few times a second.
+    priv trace: Vec<Mark> = []
+    /// Seconds since the last gate.
+    priv lost: f32 = 0.0
+}
+
+/// What happened to the player during the last step.
+@derive(Copy, Eq)
+pub enum RaceCue { Nothing, Beep, Go, Gate, Missed, Lap, BestLap, Crash, Back, Finish }
+
+pub struct Race {
+    pub track: flight.world.Track = flight.world.Track {}
+    pub spec: AircraftSpec = AircraftSpec {}
+    pub skill: flight.combat.Skill = .Rookie
+    /// Empty outside a race.
+    pub racers: Vec<Racer> = []
+    /// Seconds since the start; negative during the countdown.
+    pub clock: f32 = 0.0
+    pub cue: RaceCue = .Nothing
+    /// Seconds since the player finished.
+    pub done: f32 = 0.0
+}
+
+pub const MAX_RIVALS: u64 = 5
+/// Seconds added for flying past a ring instead of through it.
+pub const MISS_PENALTY: f32 = 4.0
+priv const COUNTDOWN: f32 = 4.0
+priv const WRECK_TIME: f32 = 2.5
+/// Passing within this many ring radii counts as a miss; further out the ring still has to be flown.
+priv const MISS_REACH: f32 = 5.0
+/// See `Race.progress`.
+priv const CLEAR: f32 = 0.15
+/// A rival that cannot find its gate for this long is put back on the course.
+priv const LOST_TIME: f32 = 45.0
+priv const NAMES: [str; 5] = ["Vega", "Orion", "Lyra", "Draco", "Nova"]
+
+pub fn Race.on(r: Race) -> bool { r.racers.len() > 0 }
+
+pub fn Race.waiting(r: Race) -> bool { r.clock < 0.0 }
+
+pub fn Race.over(r: Race) -> bool { r.done > 3.0 }
+
+/// Gates a racer passes in all: the start line, then every lap back round to it.
+pub fn Race.total(r: Race) -> u64 { r.track.gates.len() * r.track.laps + 1 }
+
+/// Lines up the player and `rivals` others for a rolling start.
+pub fn Race.new(w: flight.world.World, which: u64, kind: AircraftKind, rivals: u64, skill: flight.combat.Skill) -> Race {
+    let track = flight.world.track(w, which, kind)
+    let spec = flight.sim.spec(kind)
+    let r = Race { track, spec, skill, clock: -COUNTDOWN }
+    let line = r.track.gates[0]
+    let way = r.track.gates[1].pos.sub(line.pos)
+    let heading = std.f32.atan2(way.x, -way.z)
+    let ahead = heading_dir(heading)
+    let across = math.Vec3.new(-ahead.z, 0.0, ahead.x)
+    let speed = 0.85 * spec.v_cruise
+    let gap = std.f32.max(2.2 * spec.span, 0.45 * r.track.radius)
+    for i in 0..=std.num.min(rivals, MAX_RIVALS) {
+        // The player starts at the back, in the middle; rivals in pairs ahead.
+        let row = if i == 0 { (rivals + 1) / 2 + 1 } else { (i + 1) / 2 }
+        let side: f32 = if i == 0 { 0.0 } else if i % 2 == 0 { 0.7 } else { -0.7 }
+        let back = (COUNTDOWN + 2.5) * speed + row.to_f32() * 2.5 * spec.length
+        let pos = line.pos.sub(ahead.scale(back)).add(across.scale(side * gap))
+        // Level with the line, or higher where the run up to it needs that.
+        for k in 0..12u32 {
+            let p = pos.lerp(line.pos, k.to_f32() / 12.0)
+            pos.y = std.f32.max(pos.y, std.f32.max(w.ground(p.x, p.z), 0.0) + 0.6 * r.track.radius + 15.0)
+        }
+        let state = flight.sim.spawn_air(spec, pos, heading, speed)
+        r.racers.push(Racer {
+            name: if i == 0 { "You" } else { NAMES[i - 1].clone() }, state, pace: pace(skill, i)
+            data: FlightData { heading, airspeed: speed, altitude: pos.y, agl: 100.0 }
+        })
+    }
+    r
+}
+
+/// How rival `i` drives. The AI pilot flying for the player gives everything.
+priv fn pace(skill: flight.combat.Skill, i: u64) -> flight.ai.Pace {
+    let (aside, above) = [(0.0f32, 0.0f32), (0.15, 0.1), (-0.15, -0.1), (0.1, -0.2), (-0.1, 0.2), (0.0, 0.25)][i % 6]
+    if i == 0 { return flight.ai.Pace { nerve: 0.7 } }
+    // The field is spread out, best first.
+    let behind = (i - 1).to_f32() * 0.035
+    match skill {
+        .Rookie => flight.ai.Pace { power: 0.62 - behind, burner: false, nerve: 0.5, aside, above }
+        .Veteran => flight.ai.Pace { power: 0.85 - behind, burner: false, nerve: 0.7, aside, above }
+        .Ace => flight.ai.Pace { power: 1.0 - behind, burner: i < 3, nerve: 0.85, aside, above }
+    }
+}
+
+/// The gate racer `i` has to fly through now.
+pub fn Race.gate(r: Race, i: u64) -> flight.world.Gate { r.track.gates[r.racers[i].passed % r.track.gates.len()] }
+
+/// Lap racer `i` is on, from 1.
+pub fn Race.lap(r: Race, i: u64) -> u64 {
+    let p = r.racers[i].passed
+    if p == 0 { 1 } else { std.num.min((p - 1) / r.track.gates.len() + 1, r.track.laps) }
+}
+
+/// Seconds since racer `i` started its lap.
+pub fn Race.lap_time(r: Race, i: u64) -> f32 {
+    let p = r.racers[i].passed
+    if p == 0 || r.racers[i].finish >= 0.0 { return 0.0 }
+    r.clock - r.racers[i].times[(p - 1) / r.track.gates.len() * r.track.gates.len()]
+}
+
+/// Gates passed, with the way to the next as a fraction, falling again beyond the next. Until a racer
+/// is `CLEAR` along the leg it may still be swinging wide, and whoever went through first is ahead.
+priv fn Race.progress(r: Race, i: u64) -> f32 {
+    let me = r.racers[i]
+    let n = r.track.gates.len()
+    let from = r.track.gates[(me.passed + n - 1) % n].pos
+    let leg = r.gate(i).pos.sub(from)
+    let along = me.state.pos.sub(from).dot(leg) / std.f32.max(leg.dot(leg), 1.0)
+    if along > 1.0 { along = 2.0 - along }
+    if along < CLEAR && me.passed > 0 {
+        let since = r.clock - me.times[me.passed - 1]
+        return me.passed.to_f32() + 0.4 * since / (since + 15.0)
+    }
+    me.passed.to_f32() + std.f32.clamp(0.4 + 0.6 * (along - CLEAR) / (1.0 - CLEAR), 0.0, 0.999)
+}
+
+/// Notes how far racer `i` has come. Turning back does not count.
+priv fn Race.mark(mut r: Race, i: u64, way: f32) {
+    let n = r.racers[i].trace.len()
+    if n == 0 || way > r.racers[i].trace[n - 1].way { r.racers[i].trace.push(Mark { at: r.clock, way }) }
+}
+
+/// Whether racer `a` is in front of `b`.
+priv fn Race.leads(r: Race, a: u64, b: u64) -> bool {
+    let (fa, fb) = (r.racers[a].finish, r.racers[b].finish)
+    if fa >= 0.0 && fb >= 0.0 { return fa < fb }
+    if fa >= 0.0 || fb >= 0.0 { return fa >= 0.0 }
+    let (pa, pb) = (r.progress(a), r.progress(b))
+    pa > pb || (pa == pb && a < b)
+}
+
+/// Racers from first to last.
+pub fn Race.order(r: Race) -> Vec<u64> {
+    let list: Vec<u64> = []
+    for i in 0..r.racers.len() {
+        let at = list.len()
+        for k in 0..list.len() {
+            if r.leads(i, list[k]) {
+                at = k
+                break
+            }
+        }
+        list.push(i)
+        let k = list.len() - 1
+        while k > at {
+            list[k] = list[k - 1]
+            k -= 1
+        }
+        list[at] = i
+    }
+    list
+}
+
+/// Racer `i`'s place, from 1.
+pub fn Race.place(r: Race, i: u64) -> u64 {
+    let place: u64 = 1
+    for k in 0..r.racers.len() {
+        if k != i && r.leads(k, i) { place += 1 }
+    }
+    place
+}
+
+/// Seconds since `other`, who is in front, was where racer `i` is now.
+pub fn Race.gap(r: Race, i: u64, other: u64) -> f32 {
+    let (fa, fb) = (r.racers[i].finish, r.racers[other].finish)
+    if fa >= 0.0 && fb >= 0.0 { return fa - fb }
+    if r.racers[i].passed == 0 { return 0.0 }
+    let way = r.progress(i)
+    let seen = r.racers[other].trace
+    let k = seen.len()
+    while k > 0 && seen[k - 1].way > way { k -= 1 }
+    // Not there yet, as far as anyone noted.
+    if k == 0 || k == seen.len() { return 0.0 }
+    let (a, b) = (seen[k - 1], seen[k])
+    std.f32.max(r.clock - a.at - (b.at - a.at) * (way - a.way) / (b.way - a.way), 0.0)
+}
+
+/// What the built-in pilot would do in racer `i`'s seat.
+pub fn Race.pilot(r: Race, i: u64, w: flight.world.World) -> Controls {
+    let me = r.racers[i]
+    let n = r.track.gates.len()
+    let pace = me.pace
+    // Rivals far in front wait a little, except the aces, so that a race stays a race.
+    if i > 0 && !(r.skill is .Ace) && me.passed > r.racers[0].passed + 2 { pace.power *= 0.88 }
+    flight.ai.race_pilot(r.spec, me.state, me.data, w, r.gate(i), r.track.gates[(me.passed + 1) % n].pos, r.track.radius, pace)
+}
+
+/// Holds formation until the start.
+priv fn Race.form_up(r: Race, i: u64) -> Controls {
+    let me = r.racers[i]
+    let way = r.track.gates[1].pos.sub(r.track.gates[0].pos)
+    let ahead = heading_dir(std.f32.atan2(way.x, -way.z))
+    let nose = me.state.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    let v = std.f32.max(me.state.vel.length(), 1.0)
+    let aim = ahead.add(nose.sub(me.state.vel.scale(1.0 / v))).try_normalize() ?? ahead
+    let throttle = clamp01(0.6 + 0.1 * (0.85 * r.spec.v_cruise - me.data.airspeed))
+    flight.sim.instruct(r.spec, me.state, me.data, aim, Controls { throttle, gear_down: false }, false)
+}
+
+/// How well racer `i` is tucked in behind another, 0..1.
+fn Race.shelter(r: Race, i: u64) -> f32 {
+    let me = r.racers[i].state
+    let v = me.vel.length()
+    if v < 10.0 { return 0.0 }
+    let ahead = me.vel.scale(1.0 / v)
+    let reach = 2.0 * v
+    let best: f32 = 0.0
+    for k in 0..r.racers.len() {
+        if k == i || r.racers[k].down > 0.0 { continue }
+        let to = r.racers[k].state.pos.sub(me.pos)
+        let along = to.dot(ahead)
+        if along < 0.6 * r.spec.length || along > reach { continue }
+        let aside = to.sub(ahead.scale(along)).length()
+        let room = 1.2 * r.spec.span + 0.05 * along
+        best = std.f32.max(best, clamp01(2.0 - 2.0 * aside / room) * (1.0 - 0.6 * along / reach))
+    }
+    best
+}
+
+/// Puts a wrecked or lost racer back at its last gate, in flight.
+priv fn Race.restore(mut r: Race, i: u64) {
+    let n = r.track.gates.len()
+    let from = r.track.gates[(r.racers[i].passed + n - 1) % n].pos
+    let way = r.gate(i).pos.sub(from)
+    let heading = std.f32.atan2(way.x, -way.z)
+    r.racers[i].state = flight.sim.spawn_air(r.spec, from, heading, 0.8 * r.spec.v_cruise)
+    r.racers[i].data = FlightData { heading: std.f32.rem_euclid(heading, 2.0 * std.f32.PI), airspeed: 0.8 * r.spec.v_cruise, altitude: from.y, agl: 100.0 }
+    r.racers[i].down = 0.0
+    r.racers[i].lost = 0.0
+    r.racers[i].tow = 0.0
+}
+
+/// Counts a gate for racer `i`; `clean` when it went through the ring.
+priv fn Race.tick_off(mut r: Race, i: u64, clean: bool) {
+    let n = r.track.gates.len()
+    if !clean { r.racers[i].missed += 1 }
+    r.racers[i].times.push(r.clock)
+    r.racers[i].passed += 1
+    r.mark(i, r.racers[i].passed.to_f32())
+    r.racers[i].lost = 0.0
+    let p = r.racers[i].passed
+    let cue: RaceCue = if clean { .Gate } else { .Missed }
+    if p > 1 && (p - 1) % n == 0 {
+        let lap = r.clock - r.racers[i].times[p - 1 - n]
+        r.racers[i].last_lap = lap
+        let first = r.racers[i].best_lap < 0.0
+        if first || lap < r.racers[i].best_lap {
+            r.racers[i].best_lap = lap
+            if clean { cue = if first { .Lap } else { .BestLap } }
+        } else if clean {
+            cue = .Lap
+        }
+    }
+    if p >= r.total() {
+        r.racers[i].finish = r.clock + r.racers[i].missed.to_f32() * MISS_PENALTY
+        cue = .Finish
+    }
+    if i == 0 { r.cue = cue }
+}
+
+/// Advances the race. `player` flies racer 0, except before the start and after the finish.
+pub fn Race.step(mut r: Race, w: flight.world.World, wind: Wind, player: Controls, dt: f32) {
+    r.cue = .Nothing
+    if !r.on() || dt <= 0.0 { return }
+    let was = r.clock
+    r.clock += dt
+    if was < 0.0 {
+        if r.clock >= 0.0 { r.cue = .Go } else if r.clock > -3.0 && was.floor() != r.clock.floor() { r.cue = .Beep }
+    }
+    if r.racers[0].finish >= 0.0 { r.done += dt }
+    for i in 0..r.racers.len() {
+        if r.racers[i].down > 0.0 {
+            r.racers[i].down -= dt
+            if r.racers[i].down <= 0.0 {
+                r.restore(i)
+                if i == 0 { r.cue = .Back }
+            }
+            continue
+        }
+        let c = if r.waiting() { r.form_up(i) } else if i == 0 && r.racers[0].finish < 0.0 { player } else { r.pilot(i, w) }
+        r.racers[i].tow += (r.shelter(i) - r.racers[i].tow) * (1.0 - std.f32.exp(-3.0 * dt))
+        // Tucked in behind another aircraft there is less air to push aside.
+        let s = r.spec
+        s.cd0 *= 1.0 - 0.45 * r.racers[i].tow
+        let st = r.racers[i].state
+        let before = st.pos
+        r.racers[i].data = flight.sim.step(s, w, wind, c, mut st, dt)
+        r.racers[i].state = st
+        r.racers[i].controls = c
+        if !(st.crash is .None) {
+            r.racers[i].down = WRECK_TIME
+            if i == 0 { r.cue = .Crash }
+            continue
+        }
+        if r.waiting() || r.racers[i].finish >= 0.0 { continue }
+        r.racers[i].lost += dt
+        if (r.clock * 4.0).floor() != (was * 4.0).floor() {
+            let way = r.progress(i)
+            r.mark(i, way)
+        }
+        let g = r.gate(i)
+        let through = heading_dir(g.heading)
+        let a = before.sub(g.pos).dot(through)
+        let b = st.pos.sub(g.pos).dot(through)
+        if (a < 0.0) != (b < 0.0) {
+            let off = before.lerp(st.pos, a / (a - b)).distance(g.pos)
+            if off < r.track.radius { r.tick_off(i, true) } else if b >= 0.0 && off < MISS_REACH * r.track.radius { r.tick_off(i, false) }
+        }
+        if i > 0 && r.racers[i].lost > LOST_TIME { r.restore(i) }
+    }
+}

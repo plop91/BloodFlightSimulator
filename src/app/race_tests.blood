@@ -1,0 +1,226 @@
+/// Races: the circuits, the rules, the rivals, and a whole race through simulated input devices.
+namespace flight
+
+priv const NOTCH: f32 = 1.0 / 60.0
+priv const BREEZE: Wind = Wind { steady: math.Vec3 { x: 3.0, y: 0.0, z: 1.0 }, turbulence: 0.5 }
+
+test "every circuit clears the ground, bends gently and stays on the map" {
+    let w = flight.world.World.generate()
+    for which in 0..flight.world.TRACKS {
+        for kind in flight.sim.KINDS {
+            let t = flight.world.track(w, which, kind)
+            let n = t.gates.len()
+            assert n >= 8 && t.laps >= 1
+            for k in 0..n {
+                let a = t.gates[k]
+                let b = t.gates[(k + 1) % n]
+                assert std.f32.max(a.pos.x.abs(), a.pos.z.abs()) < flight.world.HALF * 0.92
+                let way = b.pos.sub(a.pos)
+                let slope = way.y / std.f32.hypot(way.x, way.z)
+                assert slope < 0.09 && slope > -0.16
+                assert wrap_angle(std.f32.atan2(way.x, -way.z) - a.heading).abs() < 1.2
+                for j in 0..41u32 {
+                    let p = a.pos.lerp(b.pos, j.to_f32() / 40.0)
+                    assert p.y - std.f32.max(w.ground(p.x, p.z), 0.0) > 0.7 * t.radius
+                }
+            }
+        }
+    }
+}
+
+/// Runs a race with the built-in pilot in the player's seat until everyone is home.
+priv fn run_off(w: flight.world.World, which: u64, kind: AircraftKind, skill: flight.combat.Skill) -> Race {
+    let r = Race.new(w, which, kind, 3, skill)
+    while r.clock < 700.0 {
+        let c = r.pilot(0, w)
+        r.step(w, BREEZE, c, NOTCH)
+        let home = true
+        for x in r.racers { home = home && x.finish >= 0.0 }
+        if home { break }
+    }
+    r
+}
+
+test "rivals finish every circuit in every aircraft" {
+    let w = flight.world.World.generate()
+    for which in 0..flight.world.TRACKS {
+        for kind in flight.sim.KINDS {
+            let r = run_off(w, which, kind, .Veteran)
+            for x in r.racers {
+                assert x.finish > 100.0 && x.passed == r.total() && x.times.len() == x.passed
+                assert x.missed <= 5 && x.best_lap > 60.0 && x.best_lap <= x.finish
+            }
+            // Places run from first to last without gaps.
+            let order = r.order()
+            for k in 0..order.len() { assert r.place(order[k]) == k + 1 }
+        }
+    }
+}
+
+test "better rivals are faster" {
+    let w = flight.world.World.generate()
+    for kind in [AircraftKind.Aerobat, .Fighter] {
+        let last: f32 = 100000.0
+        for skill in [flight.combat.Skill.Rookie, .Veteran, .Ace] {
+            let time = run_off(w, 0, kind, skill).racers[1].finish
+            assert time < last
+            last = time
+        }
+    }
+}
+
+/// Flies racer 0 in a straight line past the first ring, `aside` metres off its middle.
+priv fn pass(w: flight.world.World, aside: f32) -> Race {
+    let r = Race.new(w, 0, .Fighter, 0, .Rookie)
+    r.clock = 0.0
+    let g = r.track.gates[0]
+    let ahead = heading_dir(g.heading)
+    let from = g.pos.sub(ahead.scale(300.0)).add(math.Vec3.new(-ahead.z, 0.0, ahead.x).scale(aside))
+    r.racers[0].state = flight.sim.spawn_air(r.spec, from, g.heading, 200.0)
+    for _ in 0..150u64 { r.step(w, Wind {}, Controls { throttle: 0.6, gear_down: false }, NOTCH) }
+    r
+}
+
+test "a ring counts, a near miss costs time, and a wide one has to be flown again" {
+    let w = flight.world.World.generate()
+    let clean = pass(w, 20.0)
+    assert clean.racers[0].passed == 1 && clean.racers[0].missed == 0
+    let near = pass(w, 200.0)
+    assert near.racers[0].passed == 1 && near.racers[0].missed == 1
+    assert pass(w, 900.0).racers[0].passed == 0
+}
+
+test "a slipstream only works close behind" {
+    let w = flight.world.World.generate()
+    let r = Race.new(w, 0, .Fighter, 1, .Rookie)
+    let lead = r.racers[1].state
+    for (back, aside, sheltered) in [(60.0f32, 0.0f32, true), (60.0, 60.0, false), (1500.0, 0.0, false), (-60.0, 0.0, false)] {
+        let ahead = lead.vel.normalize_or_zero()
+        r.racers[0].state = AircraftState { pos: lead.pos.sub(ahead.scale(back)).add(math.Vec3.new(-ahead.z, 0.0, ahead.x).scale(aside)), ..lead }
+        assert (r.shelter(0) > 0.5) == sheltered
+    }
+}
+
+test "a wreck goes back to its last ring and the race goes on" {
+    let w = flight.world.World.generate()
+    let r = Race.new(w, 0, .Fighter, 0, .Rookie)
+    while r.racers[0].passed < 2 {
+        let c = r.pilot(0, w)
+        r.step(w, Wind {}, c, NOTCH)
+    }
+    let ring = r.track.gates[1].pos
+    let crashed = false
+    let back = false
+    for _ in 0..1800u64 {
+        r.step(w, Wind {}, Controls { pitch: -1.0, throttle: 1.0, gear_down: false }, NOTCH)
+        if r.cue is .Crash { crashed = true }
+        if r.cue is .Back {
+            back = true
+            break
+        }
+    }
+    assert crashed && back
+    assert r.racers[0].state.pos.distance(ring) < 1.0 && r.racers[0].state.crash is .None && r.racers[0].passed == 2
+}
+
+priv fn nudge_key(mut g: Game, key: u64) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let i = Input { focused: true }
+    i.down[key] = true
+    i.pressed[key] = true
+    g.update(i, NOTCH)
+}
+
+test "a player can race by mouse aim from the menu to the results" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        // Even an unarmed aircraft may race.
+        g.setup = Setup { aircraft: 3, mission: 4, track: 2, rivals: 2, weather: 0 }
+        assert g.chosen() is .Race
+        g.open_menu()
+        nudge_key(mut g, KEY_ENTER)
+        assert g.screen is .Flying && g.racing() && g.race.waiting() && !g.in_combat()
+        let started = false
+        for _ in 0..40000u64 {
+            if !(g.screen is .Flying) { break }
+            started = started || g.race.cue is .Go
+            let i = Input { focused: true }
+            // Point the circle at the ring, as a player would.
+            let to = g.race.gate(0).pos.sub(g.state.pos).normalize_or_zero()
+            let seen = g.hands.aim.conjugate().mul_vec3(to)
+            // Full power down the straights, and off it for the bends.
+            let ahead = g.state.rot.conjugate().mul_vec3(to)
+            i.down[if ahead.z > -0.93 && g.data.airspeed > 1.4 * g.spec.v_approach { KEY_CTRL } else { KEY_SHIFT }] = true
+            i.mouse_dx = std.f32.clamp(std.f32.atan2(seen.x, -seen.z) * 300.0, -40.0, 40.0)
+            i.mouse_dy = std.f32.clamp(-std.f32.asin(std.f32.clamp(seen.y, -1.0, 1.0)) * 300.0, -40.0, 40.0)
+            g.update(i, NOTCH)
+            // The standings read in order, gaps included.
+            let order = g.race.order()
+            let last: f32 = 0.0
+            for k in order {
+                if g.race.racers[k].finish >= 0.0 { break }
+                let gap = g.race.gap(k, order[0])
+                assert g.race.racers[k].passed == 0 || gap > last - 0.02
+                last = gap
+            }
+        }
+        assert started && g.screen is .Results
+        assert g.race.racers[0].finish > 100.0 && g.race_view().rows.len() == 3
+        assert g.records.changes == 1 && g.records.find(2, 3).race == g.race.racers[0].finish
+        nudge_key(mut g, 'R')
+        assert g.screen is .Flying && g.race.waiting() && g.race.racers[0].passed == 0
+        nudge_key(mut g, KEY_ESC)
+        assert g.screen is .Paused
+        g.open_menu()
+        assert !g.racing()
+    }
+}
+
+test "the AI pilot can race for the player, but sets no records" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 4, rivals: 0, ai: true }
+        g.begin()
+        for _ in 0..40000u64 {
+            if !(g.screen is .Flying) { break }
+            g.update(Input { focused: true }, NOTCH)
+        }
+        assert g.screen is .Results && g.records.changes == 0 && g.race.place(0) == 1
+    }
+}
+
+test "records keep the best and survive a restart" {
+    let r = Records {}
+    assert r.enter(0, 4, 80.0, 250.0) == (true, true)
+    assert r.enter(0, 4, 81.0, 240.0) == (false, true)
+    assert r.enter(0, 4, 82.0, 260.0) == (false, false)
+    assert r.enter(1, 4, 90.0, 300.0) == (true, true)
+    assert r.changes == 3
+    provide { std.sys.MemFs } {
+        assert Records.load("home/BloodFlight").list.len() == 0
+        assert r.save("home/BloodFlight")
+        let again = Records.load("home/BloodFlight")
+        assert again.list.len() == 2 && again.changes == 0
+        assert again.find(0, 4).lap == 80.0 && again.find(0, 4).race == 240.0
+        assert again.find(2, 0).lap < 0.0
+    }
+    assert Records.from_text("junk\n1 2 x 4\n0 0 -5 -5\n0 0 nan 3\n").list.len() == 0
+}
+
+test "heavy and weak aircraft keep their speed through the hills" {
+    let w = flight.world.World.generate()
+    for kind in [AircraftKind.Trainer, .Commuter, .Airliner] {
+        let r = Race.new(w, 1, kind, 1, .Rookie)
+        while r.racers[1].finish < 0.0 {
+            assert r.clock < 700.0
+            let c = r.pilot(0, w)
+            r.step(w, Wind {}, c, NOTCH)
+            // Just through a ring, the gap is the difference in time there, however wide they swing.
+            let (a, b) = (r.order()[0], r.order()[1])
+            let k = r.racers[b].passed
+            if k > 0 && k < r.total() && r.racers[a].passed == k && r.clock - r.racers[b].times[k - 1] < 1.0 {
+                assert (r.gap(b, a) - (r.racers[b].times[k - 1] - r.racers[a].times[k - 1])).abs() < 0.3
+            }
+            for q in r.racers { assert q.down == 0.0 && q.data.airspeed > 0.95 * r.spec.v_approach }
+        }
+    }
+}

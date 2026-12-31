@@ -9,6 +9,7 @@ no C code and no game engine. Blood calls Win32, OpenGL 3.3, XInput and waveOut 
 - Guns, heat-seeking and radar-guided missiles, flares, damage, and opponents that fight back
 - Bombs, rockets, and convoys, depots and ships that defend themselves
 - Four missions: free flight, target practice, a three-wave dogfight and a strike on three target areas
+- Air races on three circuits, against up to five rivals or the clock
 - Keyboard and mouse, or an Xbox-style controller
 - An AI pilot you can hand over to at any time, behind an interface made to be replaced
 - Four cameras, five times of day, four kinds of weather, and a ten-gate course to fly
@@ -124,6 +125,23 @@ and how well they shoot.
   also works during a dogfight.
 
 Rookies and veterans carry fewer missiles and weaker ammunition than you. Aces hit at full strength.
+
+## Race
+
+Pick `Air race` as the mission. Any aircraft can race, against others of its own kind, and each circuit is
+sized to suit it: the Kestrel turns tight laps low over the fields where the airliner needs half the coast.
+
+- **Coast Ring** is fast, with a chicane. **Highland Slalom** weaves over the southern hills. **Twin Loops**
+  crosses over itself.
+- The start is rolling: everyone holds formation for the countdown, and you get the stick on GO.
+- Fly through the yellow ring; the next two show paler behind it. Flying past one adds 4 seconds. Miss it by
+  a long way and you have to go back.
+- Sit close behind another aircraft for its slipstream. Racers pass through each other, so there is no
+  ramming.
+- After a crash you are back at your last ring in a few seconds.
+- Slow down for the bends. Skill sets how hard the rivals push: aces fly nearly perfect laps.
+- Set the rivals to `Time trial` to race the clock. Best laps and race times are kept for each circuit and
+  aircraft in `%APPDATA%\BloodFlight\records.txt`. Laps the AI pilot helped with do not count.
 
 ### The cobra
 

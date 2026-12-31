@@ -22,6 +22,7 @@ flight.world  World.generate() -> World            World.flat() -> World
               map_pixels(w, size: u64) -> Vec<u8>  // RGBA, north up, whole map
               airport_name(i: u32) -> str
               course(w) -> Vec<math.Vec3>          // gates to fly through, in order
+              track(w, i, kind) -> Track           // a race circuit sized to the aircraft
 flight.sim    KINDS: [AircraftKind; 5]   spec(kind) -> AircraftSpec
               name(kind) -> str          blurb(kind) -> str
               spawn_runway(spec, airport) -> AircraftState
@@ -34,6 +35,7 @@ flight.render model(spec) -> Model       // meshes for body, propeller, gear, co
 flight.gpu    Device, Program, GpuMesh, Texture
 flight.platform  Window, Audio
 flight.ai     Observation, Action, Env (reset/step), service Pilot
+              race_pilot(spec, state, data, w, gate, after, radius, pace) -> Controls
 ```
 
 `sim`, `world` and `ai` are pure and deterministic: the same inputs give the same flight.

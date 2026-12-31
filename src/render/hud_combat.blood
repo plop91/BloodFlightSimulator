@@ -616,10 +616,10 @@ priv fn radar_scope(mut c: Canvas, v: CombatView) {
 }
 
 /// Contact dots for `minimap`, whose clip rectangle is still set.
-priv fn map_contacts(mut c: Canvas, r: Rect, size: f32, contacts: Vec<Contact>) {
+priv fn map_contacts(mut c: Canvas, r: Rect, m: MapView, contacts: Vec<Contact>) {
     for k in contacts {
         if k.status is .Flying {
-            let p = map_point(r, size, k.pos)
+            let p = map_point(r, m.world_size, k.pos.sub(m.center))
             arrow_head(mut c, p.0, p.1, std.f32.sin(k.heading), -std.f32.cos(k.heading), c.px(7.0), team_color(k.team))
             if k.is_target { c.circle(p.0, p.1, c.px(12.0), c.px(2.0), WHITE) }
         }

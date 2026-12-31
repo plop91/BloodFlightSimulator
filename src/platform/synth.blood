@@ -72,6 +72,9 @@ pub struct Synth {
     priv thunk_phase: f32 = 0.0
     priv fizz: f32 = 0.0
     priv fizz_air: f32 = 0.0
+    priv bell: f32 = 0.0
+    priv bell_hz: f32 = 880.0
+    priv bell_phase: f32 = 0.0
     priv blasts: [Blast; 8] = [Blast {}; 8]
     priv next_blast: u64 = 0
 }
@@ -115,6 +118,12 @@ pub fn Synth.blast(mut s: Synth, distance: f32) {
 pub fn Synth.flak(mut s: Synth, distance: f32) {
     let d = std.f32.clamp(distance, 0.0, 20000.0)
     s.set_off(d, Blast { strength: 0.9 / (1.0 + d / 150.0), bright: 0.03 + 0.2 / (1.0 + d / 150.0), fade: 0.9997, deep: 0.35 })
+}
+
+/// A bell at `hz`, for rings, laps and the start of a race.
+pub fn Synth.chime(mut s: Synth, hz: f32) {
+    s.bell = 1.0
+    s.bell_hz = hz
 }
 
 /// A bomb leaving its rack.
@@ -260,6 +269,13 @@ priv fn Synth.weapons(mut s: Synth, n: f32, want_gun: f32, seeker: f32, want_see
         let w2 = s.whoosh * s.whoosh
         out += s.air * (1.3 * s.whoosh + 1.6 * w2 * w2 * w2 * w2)
         s.whoosh *= 0.999955
+    }
+
+    if s.bell > 0.001 {
+        turn(mut s.bell_phase, s.bell_hz)
+        let a = s.bell_phase * TAU
+        out += (a.sin() + 0.35 * (2.0 * a).sin() * s.bell) * 0.3 * s.bell
+        s.bell *= 0.99985
     }
 
     if s.clank > 0.001 {

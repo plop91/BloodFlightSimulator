@@ -344,8 +344,16 @@ pub fn Frame.view_proj(f: Frame) -> math.Mat4 {
     math.Mat4.perspective_rh_no(c.fov, f.width.to_f32() / f.height.to_f32(), 0.1, 200000.0).mul(view)
 }
 
-/// Draws the 3D view. `gates` are fly-through points; those before `next_gate` are done.
-pub fn Scene.draw(s: Scene, d: flight.gpu.Device, f: Frame, gates: [math.Vec3], next_gate: u64) needs { flight.platform.Native, flight.platform.Driver } {
+/// A ring to fly through, facing compass `heading`.
+@derive(Copy)
+pub struct GateDraw {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub heading: f32 = 0.0
+    pub radius: f32 = 150.0
+}
+
+/// Draws the 3D view. The first of `gates` is the one to fly through now.
+pub fn Scene.draw(s: Scene, d: flight.gpu.Device, f: Frame, gates: [GateDraw]) needs { flight.platform.Native, flight.platform.Driver } {
     let vp = f.view_proj()
     d.viewport(f.width, f.height)
     d.clear(f.air.horizon.x, f.air.horizon.y, f.air.horizon.z)
@@ -381,13 +389,9 @@ pub fn Scene.draw(s: Scene, d: flight.gpu.Device, f: Frame, gates: [math.Vec3], 
     d.draw(s.sea)
 
     d.use_program(s.world)
-    for i in next_gate..gates.len() {
-        let here = gates[i]
-        let back = if i == 0 { f.state.pos } else { gates[i - 1] }
-        let way = here.sub(back)
-        let face = flight.heading_rot(std.f32.atan2(way.x, -way.z))
-        d.set_mat4(s.world, "u_model", math.Mat4.from_scale_rotation_translation(math.Vec3.splat(GATE_RADIUS), face, here))
-        if i == next_gate { d.draw(s.gate_next) } else { d.draw(s.gate_later) }
+    for i in 0..gates.len() {
+        d.set_mat4(s.world, "u_model", math.Mat4.from_scale_rotation_translation(math.Vec3.splat(gates[i].radius), flight.heading_rot(gates[i].heading), gates[i].pos))
+        if i == 0 { d.draw(s.gate_next) } else { d.draw(s.gate_later) }
     }
 
     s.draw_sites(d, f, vp)

@@ -1,0 +1,111 @@
+/// A race as the player meets it: input, messages, records and the display.
+namespace flight
+
+pub fn Game.racing(g: Game) -> bool { g.race.on() }
+
+/// Hands the aircraft to the player as it flies now.
+priv fn Game.give_stick(mut g: Game) {
+    g.hands = g.hands.take(Controls { throttle: 1.0, gear_down: false }, g.data.pitch)
+    g.hands.face(g.state.rot)
+}
+
+/// Sets up the race the menu describes.
+fn Game.line_up(mut g: Game) {
+    g.race = Race.new(g.world, g.setup.track, g.kind(), g.setup.rivals, SKILLS[g.setup.skill].1)
+    g.helped = false
+    g.race_note = ""
+    g.state = g.race.racers[0].state
+    g.data = g.race.racers[0].data
+    g.give_stick()
+    g.controls = g.hands.controls
+}
+
+/// One frame of a race.
+fn Game.run_race(mut g: Game, i: Input, dt: f32) {
+    if g.ai && !g.race.waiting() && g.race.racers[0].finish < 0.0 { g.helped = true }
+    let flying = !g.ai && !g.race.waiting() && g.race.racers[0].down <= 0.0
+    if flying { g.hold_stick(i, false, dt) }
+    let c = if g.ai { g.race.pilot(0, g.world) } else { g.hands.controls }
+    g.race.step(g.world, g.wind(), c, dt)
+    g.state = g.race.racers[0].state
+    g.data = g.race.racers[0].data
+    g.controls = g.race.racers[0].controls
+    match g.race.cue {
+        .Go => g.give_stick()
+        .Missed => g.say("Missed the ring: ${MISS_PENALTY.to_u64()} seconds added")
+        .Lap | .BestLap => g.say("Lap ${flight.render.race_time(g.race.racers[0].last_lap)}${if g.race.cue is .BestLap { ", your best so far" } else { "" }}")
+        .Crash => g.bang = true
+        .Back => {
+            g.give_stick()
+            g.eye.jump()
+        }
+        .Finish => g.note_records()
+        _ => {}
+    }
+    if g.race.over() { g.screen = .Results }
+}
+
+priv fn Game.note_records(mut g: Game) {
+    if g.helped {
+        g.race_note = "The AI pilot helped, so this does not count as a record."
+        return
+    }
+    let (lap, race) = g.records.enter(g.setup.track, g.setup.aircraft, g.race.racers[0].best_lap, g.race.racers[0].finish)
+    g.race_note = if lap && race { "New record lap and race time!" } else if race { "New record race time!" } else if lap { "New record lap!" } else { "" }
+}
+
+pub fn Game.race_view(g: Game) -> flight.render.RaceView {
+    let r = g.race
+    let finish = r.racers[0].finish
+    let v = flight.render.RaceView {
+        title: r.track.name.clone(), place: r.place(0), field: r.racers.len(), lap: r.lap(0), laps: r.track.laps
+        clock: if finish >= 0.0 { finish } else { r.clock }
+        lap_time: r.lap_time(0), last_lap: r.racers[0].last_lap
+        record_lap: g.records.find(g.setup.track, g.setup.aircraft).lap
+        penalty: r.racers[0].missed.to_f32() * MISS_PENALTY
+        tow: r.racers[0].tow > 0.3, wrecked: r.racers[0].down > 0.0, finished: finish >= 0.0
+    }
+    let order = r.order()
+    let place: u64 = 1
+    for k in order {
+        let time = if r.racers[k].finish >= 0.0 { flight.render.race_time(r.racers[k].finish) } else if g.screen is .Results { "Still flying" } else if k == order[0] || r.racers[k].passed == 0 { "" } else { flight.render.race_gap(r.gap(k, order[0])) }
+        v.rows.push(flight.render.RaceRow {
+            place, name: r.racers[k].name.clone(), time, you: k == 0
+            best_lap: if r.racers[k].best_lap >= 0.0 { flight.render.race_time(r.racers[k].best_lap) } else { "-" }
+        })
+        place += 1
+        if k > 0 && r.racers[k].down <= 0.0 { v.tags.push(flight.render.RaceTag { name: r.racers[k].name.clone(), pos: r.racers[k].state.pos }) }
+    }
+    v
+}
+
+/// The rings to show: the next one first, then the two after it.
+pub fn Game.rings(g: Game) -> Vec<flight.render.GateDraw> {
+    let list: Vec<flight.render.GateDraw> = []
+    let r = g.race
+    let n = r.track.gates.len()
+    let passed = r.racers[0].passed
+    for k in passed..std.num.min(passed + 3, r.total()) {
+        let gate = r.track.gates[k % n]
+        list.push(flight.render.GateDraw { pos: gate.pos, heading: gate.heading, radius: r.track.radius })
+    }
+    list
+}
+
+/// Middle and width of a map that just holds the circuit.
+pub fn Race.map(r: Race) -> (math.Vec3, f32) {
+    let low = r.track.gates[0].pos
+    let high = low
+    for g in r.track.gates {
+        low = low.min(g.pos)
+        high = high.max(g.pos)
+    }
+    let mid = low.lerp(high, 0.5)
+    (math.Vec3.new(mid.x, 0.0, mid.z), 1.35 * std.f32.max(high.x - low.x, high.z - low.z))
+}
+
+pub fn Race.label(r: Race) -> str {
+    let n = r.track.gates.len()
+    let p = r.racers[0].passed
+    if p == 0 { "START" } else if p + 1 == r.total() { "FINISH" } else if p % n == 0 { "LAP" } else { "RING ${p % n + 1}" }
+}
