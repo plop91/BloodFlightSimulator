@@ -29,6 +29,8 @@ pub enum Zone {
     /// An aircraft in the list, and the button that starts the flight.
     Aircraft(u64)
     Go
+    /// A key of the controls page, four to a row.
+    Slot(u64)
 }
 
 /// Keys are Windows virtual-key codes (letters and digits are their ASCII capitals).
@@ -44,5 +46,7 @@ pub struct Input {
     /// What a free pointer is over, and how far along it, 0..1 from the left.
     pub over: Option<Zone> = .None
     pub over_at: f32 = 0.0
+    /// Where a free pointer is, in window heights from the middle, +x right and +y down.
+    pub pointer: Option<(f32, f32)> = .None
     pub pad: Gamepad = Gamepad {}
 }

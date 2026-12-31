@@ -1,4 +1,4 @@
-/// Full-screen overlays: aircraft menu, help, crash and mission results.
+/// Full-screen overlays: aircraft menu, crash and mission results.
 namespace flight.render
 
 pub struct MenuAircraft {
@@ -134,105 +134,7 @@ priv fn paragraph(mut c: Canvas, x: f32, y: f32, width: f32, size: f32, col: Col
     at + size * 1.4
 }
 
-priv const KEYBOARD: [(str, str); 18] = [
-    ("W / S", "Nose down / up"),
-    ("A / D", "Roll left / right"),
-    ("Q / E", "Rudder and nose wheel"),
-    ("Shift / Ctrl", "Throttle; hold Shift: burner"),
-    ("Mouse", "Aim (M changes steering)"),
-    ("Right button", "Hold to look around"),
-    ("Wheel", "Zoom"),
-    ("F / V", "Flaps down / up"),
-    ("Alt", "Hold: fly-by-wire off (cobra)"),
-    ("G", "Landing gear"),
-    ("Space / B", "Wheel brakes"),
-    ("PgUp / PgDn", "Trim nose down / up"),
-    ("C", "Change camera"),
-    ("T", "Hand over to the AI pilot"),
-    ("L", "Flight assist on or off"),
-    ("Esc / P", "Pause menu and settings"),
-    ("R", "Start again"),
-    ("N / F11", "Sound / full screen"),
-]
-
-priv const GAMEPAD: [(str, str); 13] = [
-    ("Left stick", "Pitch and roll"),
-    ("Right stick", "Look around"),
-    ("LB / RB", "Rudder"),
-    ("LB + RB", "Fly-by-wire off (cobra)"),
-    ("RT / LT", "Throttle; hold RT: burner"),
-    ("D-pad up/down", "Flaps up / down"),
-    ("D-pad left/right", "Trim"),
-    ("A", "Wheel brakes"),
-    ("B", "Landing gear"),
-    ("X", "AI pilot"),
-    ("Y", "Change camera"),
-    ("Start", "Pause menu"),
-    ("Back", "Start again"),
-]
-
 priv fn dim_screen(mut c: Canvas, a: f32) { c.rect(0.0, 0.0, c.width, c.height, Color { r: 0.0, g: 0.01, b: 0.03, a }) }
-
-/// What, keyboard and mouse, controller. The controller column holds during combat missions only;
-/// elsewhere `GAMEPAD` applies unchanged.
-priv const COMBAT: [(str, str, str); 10] = [
-    ("Fire gun", "Left mouse / X", "A"),
-    ("Launch or drop", "Space / Enter", "B"),
-    ("Choose weapon", "1 to 5", "D-pad right"),
-    ("Next target", "Tab", "D-pad left"),
-    ("Drop flares", "Z", "X"),
-    ("Look at target", "Hold Y", "Hold Y"),
-    ("Change camera", "C", "Click left stick"),
-    ("Landing gear", "G", "Click right stick"),
-    ("Wheel brakes", "B", "A on the ground"),
-    ("AI pilot", "T", "-"),
-]
-
-priv const TIPS: [(str, str); 7] = [
-    ("Gun", "Put the cross on the ringed dot, fire at SHOOT"),
-    ("Heat", "Keep the target in the circle until LAUNCH"),
-    ("Radar", "Works from far away; keep the lock for it"),
-    ("MISSILE", "Drop flares and turn hard across its path"),
-    ("Bombs", "4: dive, put the ring on the target, then DROP"),
-    ("Rockets", "5: same ring, closer in; two fly per press"),
-    ("SAM", "Fly low behind hills; destroy the radar first"),
-]
-
-/// The controls reference.
-pub fn help(mut c: Canvas) {
-    dim_screen(mut c, 0.55)
-    let w = c.px(1780.0)
-    let h = c.px(812.0)
-    let x = (c.width - w) * 0.5
-    let y = (c.height - h) * 0.5
-    c.panel(Rect { x, y, w, h }, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.94 })
-    c.text(x + c.px(48.0), y + c.px(52.0), c.px(32.0), .Left, WHITE, "Controls")
-    c.text(x + w - c.px(48.0), y + c.px(52.0), c.px(18.0), .Right, DIM, "H closes this")
-    let top = y + c.px(116.0)
-    let left = x + c.px(48.0)
-    c.text(left, top, c.px(18.0), .Left, ACCENT, "Keyboard and mouse")
-    for i in 0..KEYBOARD.len() { binding(mut c, left, top + c.px(36.0 + i.to_f32() * 32.0), 175.0, KEYBOARD[i]) }
-    let middle = x + c.px(590.0)
-    c.text(middle, top, c.px(18.0), .Left, ACCENT, "Controller")
-    for i in 0..GAMEPAD.len() { binding(mut c, middle, top + c.px(36.0 + i.to_f32() * 32.0), 215.0, GAMEPAD[i]) }
-    let right = x + c.px(1090.0)
-    c.text(right, top, c.px(18.0), .Left, RED, "Combat missions")
-    c.text(right + c.px(400.0), top, c.px(18.0), .Left, ACCENT, "Controller in combat")
-    for i in 0..COMBAT.len() {
-        let row = top + c.px(36.0 + i.to_f32() * 32.0)
-        c.text(right, row, c.px(20.0), .Left, WHITE, COMBAT[i].0)
-        c.text(right + c.px(200.0), row, c.px(20.0), .Left, DIM, COMBAT[i].1)
-        c.text(right + c.px(400.0), row, c.px(20.0), .Left, DIM, COMBAT[i].2)
-    }
-    let low = top + c.px(404.0)
-    c.text(right, low, c.px(18.0), .Left, ACCENT, "In a fight")
-    for i in 0..TIPS.len() { binding(mut c, right, low + c.px(36.0 + i.to_f32() * 32.0), 110.0, TIPS[i]) }
-}
-
-priv fn binding(mut c: Canvas, x: f32, y: f32, gap: f32, b: (str, str)) {
-    c.text(x, y, c.px(20.0), .Left, WHITE, b.0)
-    c.text(x + c.px(gap), y, c.px(20.0), .Left, DIM, b.1)
-}
 
 priv fn notice_box(mut c: Canvas, title: str, tone: Color, detail: str, hint: str) {
     let w = c.px(720.0)
@@ -245,8 +147,8 @@ priv fn notice_box(mut c: Canvas, title: str, tone: Color, detail: str, hint: st
     c.text(r.x + c.px(48.0), r.y + c.px(182.0), c.px(18.0), .Left, DIM, hint)
 }
 
-/// Explains how the flight ended. Draws nothing while the aircraft is intact.
-pub fn crashed(mut c: Canvas, crash: flight.Crash) {
+/// Explains how the flight ended; `again` names the key that restarts. Draws nothing while the aircraft is intact.
+pub fn crashed(mut c: Canvas, crash: flight.Crash, again: str) {
     let detail = match crash {
         .None => return
         .HardLanding => "You touched down too hard. Aim for under 600 ft/min."
@@ -255,17 +157,19 @@ pub fn crashed(mut c: Canvas, crash: flight.Crash) {
         .Overstress => "The airframe broke up. Ease off at high speed."
     }
     dim_screen(mut c, 0.4)
-    notice_box(mut c, "Crashed", RED, detail, "R: start again    Esc: menu")
+    notice_box(mut c, "Crashed", RED, detail, "$again: start again    Esc: menu")
 }
 
 /// Shown instead of `crashed` when an enemy ended the flight. `by` names the enemy, or is empty.
-pub fn shot_down(mut c: Canvas, by: str) {
+pub fn shot_down(mut c: Canvas, by: str, again: str) {
     dim_screen(mut c, 0.4)
     let detail = if by.is_empty() { "Enemy fire destroyed your aircraft." } else { "$by got you." }
-    notice_box(mut c, "You were shot down", RED, detail, "R: start again    Esc: menu")
+    notice_box(mut c, "You were shot down", RED, detail, "$again: start again    Esc: menu")
 }
 
 pub struct ResultsView {
+    /// The key that restarts.
+    pub again: str = "R"
     pub victory: bool = false
     pub kills: u32 = 0
     /// Surface targets destroyed; shown when there are any.
@@ -314,5 +218,5 @@ pub fn results(mut c: Canvas, v: ResultsView) {
         at += c.px(172.0)
     }
     if !v.hint.is_empty() { paragraph(mut c, left, y + c.px(286.0), w - c.px(96.0), c.px(20.0), WHITE, v.hint) }
-    c.text(left, y + h - c.px(44.0), c.px(18.0), .Left, DIM, "R: fly again    Esc: menu")
+    c.text(left, y + h - c.px(44.0), c.px(18.0), .Left, DIM, "${v.again}: fly again    Esc: menu")
 }

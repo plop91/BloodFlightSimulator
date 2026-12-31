@@ -441,6 +441,8 @@ pub struct MapView {
     pub track: Vec<math.Vec3> = []
     pub others: Vec<math.Vec3> = []
     pub ghost: Option<math.Vec3> = .None
+    /// The place marked on the full-screen map.
+    pub waypoint: Option<math.Vec3> = .None
 }
 
 /// Where to draw the map texture, before the canvas so that markers land on top.
@@ -473,6 +475,11 @@ pub fn minimap(mut c: Canvas, m: MapView) {
         c.line(here.0, here.1, p.0, p.1, c.px(1.5), AMBER.alpha(0.6))
         c.circle(p.0, p.1, c.px(6.0), c.px(2.5), AMBER)
     }
+    if m.waypoint is .Some(w) {
+        let p = map_point(r, m.world_size, w.sub(m.center))
+        c.line(here.0, here.1, p.0, p.1, c.px(1.5), WAY.alpha(0.7))
+        diamond(mut c, p.0, p.1, c.px(7.0), c.px(2.0), WAY)
+    }
     map_contacts(mut c, r, m, m.contacts)
     for p in m.others {
         let q = map_point(r, m.world_size, p.sub(m.center))
@@ -499,7 +506,12 @@ priv fn map_point(r: Rect, size: f32, p: math.Vec3) -> (f32, f32) {
 
 /// Marks the next gate on screen, or points towards it from the edge of a circle when it is out of
 /// view. `view_proj` is the camera's OpenGL-style matrix and `distance` is in metres.
-pub fn gate_marker(mut c: Canvas, view_proj: math.Mat4, gate: math.Vec3, distance: f32, label: str) {
+pub fn gate_marker(mut c: Canvas, view_proj: math.Mat4, gate: math.Vec3, distance: f32, label: str) { place_marker(mut c, view_proj, gate, distance, label, AMBER) }
+
+/// Marks the waypoint set on the map in the same way.
+pub fn way_marker(mut c: Canvas, view_proj: math.Mat4, p: math.Vec3, distance: f32) { place_marker(mut c, view_proj, p, distance, "WAYPOINT", WAY) }
+
+priv fn place_marker(mut c: Canvas, view_proj: math.Mat4, gate: math.Vec3, distance: f32, label: str, col: Color) {
     let q = view_proj.mul_vec4(gate.extend(1.0))
     let front = q.w > 0.01
     let w = if q.w.abs() < 0.01 { 0.01 } else { q.w }
@@ -512,11 +524,11 @@ pub fn gate_marker(mut c: Canvas, view_proj: math.Mat4, gate: math.Vec3, distanc
         let x = cx + nx * cx
         let y = cy - ny * cy
         let r = c.px(17.0)
-        c.line(x, y - r, x + r, y, c.px(2.5), AMBER)
-        c.line(x + r, y, x, y + r, c.px(2.5), AMBER)
-        c.line(x, y + r, x - r, y, c.px(2.5), AMBER)
-        c.line(x - r, y, x, y - r, c.px(2.5), AMBER)
-        c.label(x, y - r - c.px(14.0), c.px(18.0), .Center, AMBER, label)
+        c.line(x, y - r, x + r, y, c.px(2.5), col)
+        c.line(x + r, y, x, y + r, c.px(2.5), col)
+        c.line(x, y + r, x - r, y, c.px(2.5), col)
+        c.line(x - r, y, x, y - r, c.px(2.5), col)
+        c.label(x, y - r - c.px(14.0), c.px(18.0), .Center, col, label)
         c.label(x, y + r + c.px(14.0), c.px(17.0), .Center, WHITE, far)
         return
     }
@@ -531,6 +543,6 @@ pub fn gate_marker(mut c: Canvas, view_proj: math.Mat4, gate: math.Vec3, distanc
     let x = cx + ux * r
     let y = cy + uy * r
     let k = c.px(15.0)
-    c.triangle(x + ux * k, y + uy * k, x - uy * k * 0.7, y + ux * k * 0.7, x + uy * k * 0.7, y - ux * k * 0.7, AMBER)
-    c.label(cx + ux * (r - c.px(36.0)), cy + uy * (r - c.px(28.0)), c.px(17.0), .Center, AMBER, far)
+    c.triangle(x + ux * k, y + uy * k, x - uy * k * 0.7, y + ux * k * 0.7, x + uy * k * 0.7, y - ux * k * 0.7, col)
+    c.label(cx + ux * (r - c.px(36.0)), cy + uy * (r - c.px(28.0)), c.px(17.0), .Center, col, far)
 }

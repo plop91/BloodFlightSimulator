@@ -14,7 +14,8 @@ no C code and no game engine. Blood calls Win32, OpenGL 3.3, XInput and waveOut 
 - A landing challenge with approach guidance and marks for every touchdown
 - Air races on three circuits, against up to five rivals, the clock and your own ghost, for bronze, silver and gold
 - A logbook that keeps your flights, bests, medals and rank
-- Keyboard and mouse, or an Xbox-style controller
+- Keyboard and mouse, or an Xbox-style controller, with every key and button yours to change
+- A full-screen map to plan on, with a waypoint to fly to
 - An AI pilot you can hand over to at any time, behind an interface made to be replaced
 - Four cameras, five times of day, four kinds of weather, and a ten-gate course to fly
 
@@ -48,16 +49,17 @@ little above the horizon. The aircraft lifts off and follows it.
 | Trim down / up | `PgUp` / `PgDn` | D-pad left / right |
 | Camera, look, zoom | `C`, right button, wheel | Y, right stick |
 | AI pilot on or off | `T` | X |
-| Change steering, flight assist | `M`, `L` | |
+| Map | `M` | pause menu |
+| Change steering, flight assist | middle button, `L` | |
 | Pause menu, restart | `Esc` or `P`, `R` | Start, Back |
-| Help, sound, full screen | `H`, `N`, `F11` | |
+| Controls page, sound, full screen | `H`, `N`, `F11` | |
 
 In a combat mission some controller buttons change, and these are added:
 
 | Action | Keyboard and mouse | Controller |
 |---|---|---|
 | Fire the gun | Left button or `X` | A |
-| Launch a missile, drop a bomb, fire rockets | `Space`, `Enter` or middle button | B |
+| Launch a missile, drop a bomb, fire rockets | `Space` or `Enter` | B |
 | Choose gun, heat, radar, bombs, rockets | `1` to `5` | D-pad right steps through them |
 | Next target, in the air or on the ground to suit the weapon | `Tab` | D-pad left |
 | Flares | `Z` | X |
@@ -68,9 +70,33 @@ In a combat mission some controller buttons change, and these are added:
 Outside mouse aim, the flight assist holds the pitch and heading you leave the aircraft in. Turn it off with
 `L` for the raw aeroplane.
 
+### Change the controls
+
+These are the keys the game comes with. `Controls` in the main and pause menus, or `H` at any time, lists every
+one of them. Click a slot, or pick it with the arrows and press `Enter`, then press the new key, mouse button or
+controller button. `Del` clears a slot. Each action has room for two keys and two controller buttons.
+
+- A key you give to something new is taken from what had it, and the page tells you.
+- A flying action and a weapon may share a key. In combat missions the weapon gets it, as with `Space` for
+  brakes and missiles.
+- `Esc` and Start always pause, and the menus always work with the arrows and `Enter`.
+
+Your choice is kept in `%APPDATA%\BloodFlight\controls.txt`.
+
+### Map
+
+`M` opens a map of the island and pauses the flight. It shows the airports, your route or circuit, and in a
+mission the target area, enemies and wingmen. The line ahead of your aircraft is where the next minute takes you.
+
+- Click to set a **waypoint**; near an airport it lands on the airport. A purple marker then leads you there,
+  with the distance, until you arrive. The map also shows the bearing and the flying time.
+- Right click removes the waypoint, dragging moves the map, the wheel zooms and `C` finds your aircraft.
+- With a controller, open it from the pause menu or give it a button. The left stick moves, the triggers zoom,
+  A sets the waypoint and X removes it.
+
 ### Steering
 
-`M` or the settings choose what the mouse does:
+The middle mouse button or the settings choose what the mouse does:
 
 - **Mouse aim** (the default) works as in War Thunder. The mouse moves a circle and the camera looks along
   it. An instructor flies the nose, shown by a cross, onto the circle: it rolls into the turn, pulls as hard

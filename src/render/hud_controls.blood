@@ -1,0 +1,107 @@
+/// The controls page: every command with its keys and buttons, and advice for a fight.
+namespace flight.render
+
+pub struct BoardRow {
+    pub label: str = ""
+    /// Two keys, then two controller buttons; empty when there is none.
+    pub cells: Vec<str> = []
+}
+
+pub struct BoardColumn {
+    pub title: str = ""
+    /// Number of the first row, counted through all columns.
+    pub first: u64 = 0
+    pub rows: Vec<BoardRow> = []
+}
+
+pub struct BoardView {
+    pub columns: Vec<BoardColumn> = []
+    pub cursor: u64 = 0
+    pub slot: u64 = 0
+    /// Waiting for a key for the slot picked.
+    pub catching: bool = false
+    pub note: str = ""
+    pub hint: str = ""
+}
+
+priv const FIXED: [(str, str); 7] = [
+    ("Mouse", "Steer, or look around"),
+    ("Wheel", "Zoom"),
+    ("Esc", "Pause menu and settings"),
+    ("L stick", "Pitch and roll"),
+    ("R stick", "Look around"),
+    ("RT / LT", "Throttle; hold RT: burner"),
+    ("Start", "Pause menu"),
+]
+
+priv const TIPS: [(str, str); 7] = [
+    ("Gun", "Put the cross on the ringed dot, fire at SHOOT"),
+    ("Heat", "Keep the target in the circle until LAUNCH"),
+    ("Radar", "Works from far away; keep the lock for it"),
+    ("MISSILE", "Drop flares and turn hard across its path"),
+    ("Bombs", "Dive, put the ring on the target, then DROP"),
+    ("Rockets", "Same ring, closer in; two fly per press"),
+    ("SAM", "Fly low behind hills; destroy the radar first"),
+]
+
+priv const LINE: f32 = 36.0
+
+pub fn controls(mut c: Canvas, v: BoardView) {
+    dim_screen(mut c, 0.55)
+    let w = c.px(1850.0)
+    let h = c.px(930.0)
+    let x = (c.width - w) * 0.5
+    let y = (c.height - h) * 0.5
+    c.panel(Rect { x, y, w, h }, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.94 })
+    c.text(x + c.px(40.0), y + c.px(50.0), c.px(36.0), .Left, ACCENT, "Controls")
+    c.text(x + w - c.px(40.0), y + c.px(50.0), c.px(18.0), .Right, if v.catching { AMBER } else { DIM }, v.hint)
+    let top = y + c.px(112.0)
+    let total: u64 = 0
+    for n in 0..v.columns.len() {
+        let left = x + c.px(40.0 + n.to_f32() * 600.0)
+        let cells = left + c.px(212.0)
+        c.text(left, top, c.px(20.0), .Left, if n == 2 { RED } else { ACCENT }, v.columns[n].title)
+        c.text(cells + c.px(88.0), top, c.px(16.0), .Center, DIM, "Keyboard, mouse")
+        c.text(cells + c.px(268.0), top, c.px(16.0), .Center, DIM, "Controller")
+        for i in 0..v.columns[n].rows.len() {
+            let at = v.columns[n].first + i
+            total = std.num.max(total, at + 1)
+            let row = top + c.px(22.0 + i.to_f32() * LINE)
+            let mid = row + c.px(0.5 * LINE)
+            let on = at == v.cursor
+            c.text(left, mid, c.px(18.0), .Left, if on { WHITE } else { WHITE.alpha(0.8) }, v.columns[n].rows[i].label)
+            for s in 0..v.columns[n].rows[i].cells.len() {
+                let r = Rect { x: cells + c.px(s.to_f32() * 89.0 + (if s >= 2 { 6.0 } else { 0.0 })), y: row + c.px(2.0), w: c.px(85.0), h: c.px(LINE - 4.0) }
+                let picked = on && s == v.slot
+                c.panel(r, c.px(5.0), if picked { ACCENT.alpha(0.25) } else { WHITE.alpha(0.06) })
+                if picked { c.outline(r, c.px(5.0), c.px(1.8), if v.catching { AMBER } else { ACCENT }) }
+                c.zone(r, .Slot(at * 4 + s))
+                let text = if picked && v.catching { "?" } else { v.columns[n].rows[i].cells[s].clone() }
+                c.text(r.x + r.w * 0.5, mid, c.px(17.0), .Center, if picked && v.catching { AMBER } else { WHITE }, text)
+            }
+        }
+    }
+    let low = top + c.px(466.0)
+    let middle = x + c.px(640.0)
+    c.text(middle, low, c.px(18.0), .Left, ACCENT, "Always the same")
+    for i in 0..FIXED.len() { binding(mut c, middle, low + c.px(32.0 + i.to_f32() * 28.0), 110.0, FIXED[i]) }
+    let right = x + c.px(1240.0)
+    c.text(right, low, c.px(18.0), .Left, ACCENT, "In a fight")
+    for i in 0..TIPS.len() { binding(mut c, right, low + c.px(32.0 + i.to_f32() * 28.0), 95.0, TIPS[i]) }
+    let foot = y + h - c.px(70.0)
+    let names: [str; 2] = ["Reset to defaults", "Back"]
+    for k in 0..2u64 {
+        let r = Rect { x: x + c.px(40.0 + k.to_f32() * 260.0), y: foot, w: c.px(240.0), h: c.px(44.0) }
+        let on = v.cursor == total + k
+        c.panel(r, c.px(7.0), if on { ACCENT.alpha(0.25) } else { WHITE.alpha(0.08) })
+        if on { c.outline(r, c.px(7.0), c.px(1.8), ACCENT) }
+        c.zone(r, .Slot((total + k) * 4))
+        c.text(r.x + r.w * 0.5, foot + r.h * 0.5, c.px(20.0), .Center, WHITE, names[k])
+    }
+    c.text(x + c.px(580.0), foot + c.px(22.0), c.px(20.0), .Left, AMBER, v.note)
+}
+
+priv fn binding(mut c: Canvas, x: f32, y: f32, gap: f32, b: (str, str)) {
+    c.text(x, y, c.px(17.0), .Left, WHITE, b.0)
+    c.text(x + c.px(gap), y, c.px(17.0), .Left, DIM, b.1)
+}

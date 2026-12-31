@@ -48,7 +48,7 @@ test "combat displays stay finite at any size and in any state" {
                 combat_hud(mut c, v)
                 minimap(mut c, MapView { contacts: v.contacts.clone() })
                 results(mut c, ResultsView { victory: true, best: "New best", hint: "Save missiles." })
-                shot_down(mut c, "Viper 2-1")
+                shot_down(mut c, "Viper 2-1", "R")
                 assert c.verts.len() > 1000 && c.verts.len() % 3 == 0
                 assert finite(c)
             }
@@ -188,7 +188,6 @@ test "strike displays stay finite, wherever the targets are" {
                 c.begin(size.0, size.1)
                 combat_hud(mut c, v)
                 results(mut c, ResultsView { razed: 9 })
-                help(mut c)
                 assert finite(c)
             }
         }

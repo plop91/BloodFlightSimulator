@@ -1,0 +1,149 @@
+/// The full-screen map: moving around it, and the waypoint the player sets there.
+namespace flight
+
+/// How much of the world a window's height shows at zoom 1: a little more than all of it.
+priv const WHOLE: f32 = 2.0 * flight.world.HALF * 1.06
+priv const MAX_ZOOM: f32 = 10.0
+/// A press that moves less than this, in window heights, is a click.
+priv const CLICK: f32 = 0.008
+/// Metres from the waypoint that count as there.
+const ARRIVED: f32 = 1000.0
+
+@derive(Copy)
+pub struct Chart {
+    pub open: bool = false
+    /// The world point in the middle of the window.
+    pub at: math.Vec3 = math.Vec3 {}
+    pub zoom: f32 = 1.0
+    /// Where the pointer last dragged the map, and how far it has come.
+    priv grip: Option<(f32, f32)> = .None
+    priv moved: f32 = 0.0
+}
+
+/// Metres a window's height shows.
+pub fn Chart.span(c: Chart) -> f32 { WHOLE / c.zoom }
+
+/// The world point under a pointer, given in window heights from the middle.
+pub fn Chart.under(c: Chart, p: (f32, f32)) -> math.Vec3 { c.at.add(math.Vec3.new(p.0, 0.0, p.1).scale(c.span())) }
+
+/// Zooms by `by`, keeping the point under `p` where it is.
+priv fn magnify(c: Chart, by: f32, p: (f32, f32)) -> Chart {
+    let out = c
+    let fixed = c.under(p)
+    out.zoom = std.f32.clamp(c.zoom * by, 1.0, MAX_ZOOM)
+    out.at = fixed.sub(math.Vec3.new(p.0, 0.0, p.1).scale(out.span()))
+    out
+}
+
+pub fn Game.open_chart(mut g: Game) {
+    let race = g.racing()
+    g.chart = Chart { open: true, zoom: g.chart.zoom }
+    if race {
+        let (mid, size) = g.race.map()
+        g.chart.at = mid
+        g.chart.zoom = std.f32.clamp(WHOLE / (size * 1.06), 1.0, MAX_ZOOM)
+    } else if g.chart.zoom > 1.0 { g.chart.at = g.state.pos }
+    g.chart.at.y = 0.0
+}
+
+/// Sets the waypoint at `p`, or on the airport beside it.
+priv fn Game.set_waypoint(mut g: Game, p: math.Vec3) {
+    let edge = flight.world.HALF
+    let spot = math.Vec3.new(std.f32.clamp(p.x, -edge, edge), 0.0, std.f32.clamp(p.z, -edge, edge))
+    for a in g.world.airports {
+        if math.Vec3.new(a.pos.x - spot.x, 0.0, a.pos.z - spot.z).length() < 0.02 * g.chart.span() { spot = a.pos }
+    }
+    spot.y = g.surface(spot)
+    g.waypoint = .Some(spot)
+}
+
+fn Game.chart_input(mut g: Game, i: Input, dt: f32) {
+    if i.hit(KEY_ESC) || i.pad.hit(PAD_B) || i.pad.hit(PAD_START) || g.keys.hit(i, .Map, false) {
+        g.chart.open = false
+        return
+    }
+    let c = g.chart
+    let middle: (f32, f32) = (0.0, 0.0)
+    if i.wheel != 0.0 { c = magnify(c, std.f32.exp(0.22 * i.wheel), i.pointer ?? middle) }
+    let closer = i.down[KEY_PLUS] || i.down[KEY_NUM_PLUS] || i.down[KEY_PGUP]
+    let wider = i.down[KEY_MINUS] || i.down[KEY_NUM_MINUS] || i.down[KEY_PGDN]
+    let rate = axis(wider, closer) + i.pad.rt - i.pad.lt
+    if rate != 0.0 { c = magnify(c, std.f32.exp(1.5 * rate * dt), middle) }
+    let right = axis(i.down['A'] || i.down[KEY_LEFT] || i.pad.held(PAD_LEFT), i.down['D'] || i.down[KEY_RIGHT] || i.pad.held(PAD_RIGHT)) + i.pad.lx
+    let down = axis(i.down['W'] || i.down[KEY_UP] || i.pad.held(PAD_UP), i.down['S'] || i.down[KEY_DOWN] || i.pad.held(PAD_DOWN)) - i.pad.ly
+    c.at = c.at.add(math.Vec3.new(right, 0.0, down).scale(0.7 * c.span() * dt))
+
+    if i.pointer is .Some(p) {
+        if i.hit(KEY_LMB) {
+            c.grip = .Some(p)
+            c.moved = 0.0
+        }
+        if c.grip is .Some(from) {
+            let (dx, dy) = (p.0 - from.0, p.1 - from.1)
+            c.moved += dx.abs() + dy.abs()
+            // Small slips of the hand do not count until they add up to a drag.
+            if c.moved > CLICK { c.at = c.at.sub(math.Vec3.new(dx, 0.0, dy).scale(c.span())) }
+            c.grip = .Some(p)
+            if !i.down[KEY_LMB] {
+                c.grip = .None
+                if c.moved <= CLICK { g.set_waypoint(c.under(p)) }
+            }
+        }
+    } else {
+        c.grip = .None
+    }
+    if i.hit(KEY_ENTER) || i.hit(KEY_SPACE) || i.pad.hit(PAD_A) { g.set_waypoint(c.at) }
+    if i.hit(KEY_RMB) || i.hit(KEY_DELETE) || i.hit(KEY_BACKSPACE) || i.pad.hit(PAD_X) { g.waypoint = .None }
+    if i.hit('C') || i.pad.hit(PAD_Y) { c.at = g.state.pos }
+    let edge = flight.world.HALF
+    c.at = math.Vec3.new(std.f32.clamp(c.at.x, -edge, edge), 0.0, std.f32.clamp(c.at.z, -edge, edge))
+    g.chart = c
+}
+
+/// Drops the waypoint once the aircraft is there.
+fn Game.check_waypoint(mut g: Game) {
+    if g.waypoint is .Some(p) {
+        if math.Vec3.new(p.x - g.state.pos.x, 0.0, p.z - g.state.pos.z).length() < ARRIVED {
+            g.waypoint = .None
+            g.say("Waypoint reached")
+        }
+    }
+}
+
+pub fn Game.chart_view(g: Game, pointer: Option<(f32, f32)>, gamepad: bool) -> flight.render.ChartView {
+    let spot = g.chart.under(pointer ?? (0.0, 0.0))
+    let edge = flight.world.HALF
+    let v = flight.render.ChartView {
+        at: g.chart.at, span: g.chart.span(), half: edge
+        pos: g.state.pos, heading: g.data.heading, speed: g.data.ground_speed
+        waypoint: g.waypoint, pointer
+        spot, ground: if spot.x.abs() < edge && spot.z.abs() < edge { .Some(g.surface(spot)) } else { .None }
+        wet: g.world.is_water(spot.x, spot.z)
+        hint: if gamepad { "A: set waypoint    X: remove it    L stick: move    RT LT: zoom    Y: find me    B: close" }
+            else { "Click: set waypoint    Right click: remove it    Drag: move    Wheel: zoom    C: find me    ${g.keys.label(.Map)}: close" }
+    }
+    for a in g.world.airports { v.airports.push((a, flight.world.airport_name(a.index))) }
+    if g.racing() {
+        for gate in g.race.track.gates { v.route.push(gate.pos) }
+        v.next = .Some(g.race.gate(0).pos)
+        for i in 1..g.race.racers.len() { v.marks.push(flight.render.ChartMark { pos: g.race.racers[i].state.pos, heading: g.race.racers[i].data.heading, foe: true }) }
+    } else if g.in_combat() {
+        if g.mission.battle.sites.len() > 0 { v.area = .Some((g.mission.center, g.mission.area.clone())) }
+        for s in 0..g.mission.battle.sites.len() {
+            let site = g.mission.battle.sites[s]
+            if site.health <= 0.0 { continue }
+            v.marks.push(flight.render.ChartMark { pos: site.pos, foe: site.team is .Red, ground: true, main: site.objective, name: site_name(site.kind), picked: s.to_u32() == g.mark })
+        }
+        let me = g.mission.player()
+        for f in g.mission.battle.fighters {
+            if f.id == 0 || !(f.status is .Flying) { continue }
+            v.marks.push(flight.render.ChartMark { pos: f.state.pos, heading: f.data.heading, foe: f.team is .Red, name: g.mission.name_of(f.id), picked: f.id == me.lock.target })
+        }
+    } else if !g.landing.on {
+        for gate in g.course.gates { v.route.push(gate) }
+        v.next = .Some(g.course.target())
+    } else {
+        v.next = .Some(g.landing.path(0.0))
+    }
+    v
+}

@@ -1,0 +1,186 @@
+/// The full-screen map, drawn over the map texture.
+namespace flight.render
+
+pub struct ChartMark {
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub heading: f32 = 0.0
+    pub foe: bool = false
+    /// Something on the surface, and whether it is an objective.
+    pub ground: bool = false
+    pub main: bool = false
+    /// The player's target.
+    pub picked: bool = false
+    pub name: str = ""
+}
+
+pub struct ChartView {
+    /// The world point in the middle of the window, and the metres its height shows.
+    pub at: math.Vec3 = math.Vec3 {}
+    pub span: f32 = 43000.0
+    /// Half the width of the world.
+    pub half: f32 = 20500.0
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub heading: f32 = 0.0
+    pub speed: f32 = 0.0
+    pub airports: Vec<(flight.Airport, str)> = []
+    /// Rings flown in a loop, and the next place to go.
+    pub route: Vec<math.Vec3> = []
+    pub next: Option<math.Vec3> = .None
+    pub marks: Vec<ChartMark> = []
+    /// The target area.
+    pub area: Option<(math.Vec3, str)> = .None
+    pub waypoint: Option<math.Vec3> = .None
+    /// The pointer in window heights from the middle; without one a cross marks the middle.
+    pub pointer: Option<(f32, f32)> = .None
+    /// The world point there, and the height of its surface when it is on the map.
+    pub spot: math.Vec3 = math.Vec3 {}
+    pub ground: Option<f32> = .None
+    pub wet: bool = false
+    pub hint: str = ""
+}
+
+const WAY: Color = Color { r: 0.95, g: 0.45, b: 1.0, a: 1.0 }
+priv const NM: f32 = 1852.0
+
+/// Where a world point falls in the window.
+priv fn chart_point(c: Canvas, v: ChartView, p: math.Vec3) -> (f32, f32) {
+    let k = c.height / v.span
+    (c.width * 0.5 + (p.x - v.at.x) * k, c.height * 0.5 + (p.z - v.at.z) * k)
+}
+
+/// The deep sea around the map; drawn before the picture.
+pub fn chart_sea(mut c: Canvas) { c.rect(0.0, 0.0, c.width, c.height, Color { r: 0.13, g: 0.29, b: 0.42, a: 1.0 }) }
+
+/// Where the map texture goes.
+pub fn chart_rect(c: Canvas, v: ChartView) -> Rect {
+    let (x, y) = chart_point(c, v, math.Vec3.new(-v.half, 0.0, -v.half))
+    let size = 2.0 * v.half * c.height / v.span
+    Rect { x, y, w: size, h: size }
+}
+
+/// Compass bearing from `a` to `b`, such as "043".
+priv fn bearing_text(a: math.Vec3, b: math.Vec3) -> str {
+    let turn = std.f32.atan2(b.x - a.x, a.z - b.z) * 57.29578
+    pad3(std.f32.round(if turn < 0.0 { turn + 360.0 } else { turn }).to_u64() % 360)
+}
+
+priv fn flat_distance(a: math.Vec3, b: math.Vec3) -> f32 { std.f32.hypot(b.x - a.x, b.z - a.z) }
+
+/// Bearing, distance and, when moving, flying time to `p`.
+priv fn way_text(v: ChartView, p: math.Vec3) -> str {
+    let d = flat_distance(v.pos, p)
+    let text = "${bearing_text(v.pos, p)}   ${tenths(d / NM)} NM"
+    if v.speed > 20.0 { "$text   ${clock_text(d / v.speed)}" } else { text }
+}
+
+pub fn chart(mut c: Canvas, v: ChartView) {
+    let area = chart_rect(c, v)
+    let k = c.height / v.span
+    // A grid of whole nautical miles, finer when close.
+    let step = NM * (if v.span > 25000.0 { 5.0 } else if v.span > 10000.0 { 2.0 } else { 1.0 })
+    let n = (v.half / step).to_i64()
+    for i in (-n)..=n {
+        let (x, y) = chart_point(c, v, math.Vec3.new(i.to_f32() * step, 0.0, i.to_f32() * step))
+        c.line(x, area.y, x, area.y + area.h, c.px(1.0), WHITE.alpha(0.13))
+        c.line(area.x, y, area.x + area.w, y, c.px(1.0), WHITE.alpha(0.13))
+    }
+    for i in 0..v.route.len() {
+        let a = chart_point(c, v, v.route[i])
+        let b = chart_point(c, v, v.route[(i + 1) % v.route.len()])
+        c.line(a.0, a.1, b.0, b.1, c.px(3.0), WHITE.alpha(0.5))
+        c.circle(a.0, a.1, c.px(5.0), c.px(2.0), WHITE.alpha(0.8))
+    }
+    if v.area is .Some((mid, name)) {
+        let p = chart_point(c, v, mid)
+        c.circle(p.0, p.1, 2500.0 * k, c.px(2.0), RED.alpha(0.8))
+        c.label(p.0, p.1 - 2500.0 * k - c.px(14.0), c.px(19.0), .Center, RED, name)
+    }
+    for (a, name) in v.airports {
+        let p = chart_point(c, v, a.pos)
+        let d = flight.heading_dir(a.heading)
+        let long = std.f32.max(0.5 * a.length * k, c.px(14.0))
+        let wide = std.f32.max(a.width * k, c.px(5.0))
+        c.line(p.0 - d.x * long, p.1 - d.z * long, p.0 + d.x * long, p.1 + d.z * long, wide + c.px(4.0), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 })
+        c.line(p.0 - d.x * long, p.1 - d.z * long, p.0 + d.x * long, p.1 + d.z * long, wide, WHITE)
+        c.label(p.0, p.1 - long * d.z.abs() - c.px(20.0), c.px(20.0), .Center, WHITE, name)
+    }
+    let me = chart_point(c, v, v.pos)
+    if v.next is .Some(g) {
+        let p = chart_point(c, v, g)
+        c.line(me.0, me.1, p.0, p.1, c.px(1.5), AMBER.alpha(0.6))
+        c.circle(p.0, p.1, c.px(8.0), c.px(3.0), AMBER)
+    }
+    let near = v.span < 8000.0
+    for m in v.marks {
+        let p = chart_point(c, v, m.pos)
+        let col = if m.foe { if m.ground && !m.main { AMBER } else { RED } } else { FRIEND }
+        if m.ground {
+            let r = c.px(if m.main { 6.0 } else { 4.5 })
+            c.rect(p.0 - r - c.px(1.5), p.1 - r - c.px(1.5), 2.0 * r + c.px(3.0), 2.0 * r + c.px(3.0), INK)
+            c.rect(p.0 - r, p.1 - r, 2.0 * r, 2.0 * r, col)
+        } else {
+            arrow_head(mut c, p.0, p.1, std.f32.sin(m.heading), -std.f32.cos(m.heading), c.px(11.0), col)
+        }
+        if m.picked { c.circle(p.0, p.1, c.px(18.0), c.px(2.0), WHITE) }
+        if near || m.picked { c.label(p.0, p.1 + c.px(27.0), c.px(16.0), .Center, col, m.name) }
+    }
+    if v.waypoint is .Some(w) {
+        let p = chart_point(c, v, w)
+        c.line(me.0, me.1, p.0, p.1, c.px(2.0), WAY.alpha(0.8))
+        diamond(mut c, p.0, p.1, c.px(12.0), c.px(2.5), WAY)
+        c.label(p.0, p.1 + c.px(30.0), c.px(19.0), .Center, WAY, way_text(v, w))
+    }
+    // A thin line shows where the next minute leads.
+    let ux = std.f32.sin(v.heading)
+    let uy = -std.f32.cos(v.heading)
+    let ahead = v.speed * 60.0 * k
+    c.line(me.0, me.1, me.0 + ux * ahead, me.1 + uy * ahead, c.px(1.8), ACCENT.alpha(0.8))
+    arrow_head(mut c, me.0, me.1, ux, uy, c.px(17.0), ACCENT)
+
+    if v.pointer is .None {
+        let (x, y) = (c.width * 0.5, c.height * 0.5)
+        for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            c.line(x + dx * c.px(6.0), y + dy * c.px(6.0), x + dx * c.px(20.0), y + dy * c.px(20.0), c.px(2.2), WHITE)
+        }
+    }
+    chart_frame(mut c, v)
+}
+
+/// Title, readout, scale and hints around the map.
+priv fn chart_frame(mut c: Canvas, v: ChartView) {
+    let dark = Color { r: 0.03, g: 0.05, b: 0.08, a: 0.85 }
+    let box = Rect { x: c.px(30.0), y: c.px(30.0), w: c.px(350.0), h: c.px(196.0) }
+    c.panel(box, c.px(10.0), dark)
+    let left = box.x + c.px(20.0)
+    let right = box.x + box.w - c.px(20.0)
+    c.text(left, box.y + c.px(34.0), c.px(30.0), .Left, ACCENT, "Map")
+    c.text(right, box.y + c.px(36.0), c.px(17.0), .Right, DIM, "Paused")
+    let height = if v.ground is .Some(h) { if v.wet { "Sea" } else { "${whole(h * FEET)} ft" } } else { "-" }
+    let rows: [(str, str); 4] = [
+        (if v.pointer is .None { "Cross: surface" } else { "Pointer: surface" }, height),
+        ("Bearing", bearing_text(v.pos, v.spot)),
+        ("Distance", "${tenths(flat_distance(v.pos, v.spot) / NM)} NM"),
+        ("Your heading", bearing_text(math.Vec3 {}, flight.heading_dir(v.heading))),
+    ]
+    let y = box.y + c.px(76.0)
+    for (name, value) in rows {
+        c.text(left, y, c.px(18.0), .Left, DIM, name)
+        c.text(right, y, c.px(18.0), .Right, WHITE, value)
+        y += c.px(30.0)
+    }
+    // A ruler of a round length.
+    let miles: f32 = if v.span > 25000.0 { 5.0 } else if v.span > 10000.0 { 2.0 } else { 1.0 }
+    let long = miles * NM * c.height / v.span
+    let x = c.width - c.px(50.0)
+    let base = c.height - c.px(90.0)
+    c.panel(Rect { x: x - long - c.px(20.0), y: base - c.px(44.0), w: long + c.px(40.0), h: c.px(62.0) }, c.px(8.0), dark)
+    c.line(x - long, base, x, base, c.px(3.0), WHITE)
+    c.line(x - long, base - c.px(7.0), x - long, base + c.px(7.0), c.px(3.0), WHITE)
+    c.line(x, base - c.px(7.0), x, base + c.px(7.0), c.px(3.0), WHITE)
+    c.text(x - long * 0.5, base - c.px(22.0), c.px(18.0), .Center, WHITE, "${whole(miles)} NM")
+    c.label(c.width - c.px(60.0), c.px(46.0), c.px(26.0), .Center, WHITE, "N")
+    c.triangle(c.width - c.px(60.0), c.px(62.0), c.width - c.px(70.0), c.px(88.0), c.width - c.px(50.0), c.px(88.0), WHITE)
+    let wide = c.text_width(v.hint, c.px(18.0)) + c.px(48.0)
+    c.panel(Rect { x: (c.width - wide) * 0.5, y: c.height - c.px(56.0), w: wide, h: c.px(38.0) }, c.px(8.0), dark)
+    c.text(c.width * 0.5, c.height - c.px(37.0), c.px(18.0), .Center, WHITE, v.hint)
+}

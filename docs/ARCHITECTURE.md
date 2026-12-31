@@ -40,6 +40,22 @@ flight.ai     Observation, Action, Env (reset/step), service Pilot
 
 `sim`, `world` and `ai` are pure and deterministic: the same inputs give the same flight.
 
+## Controls and the map
+
+```text
+flight         Command: everything a key can do.  Keys: which keys do it, saved as text
+               keys.held(input, command, combat) / keys.hit(...)   // weapons win shared keys in combat
+               keys.shortcut(input, command)                       // in menus, whose own keys come first
+               keys.label(command) -> str                          // for messages: never name a key yourself
+               Chart: the full-screen map; Game.waypoint: the place marked on it
+               Game.halted() -> bool                               // paused, or behind the controls or the map
+flight.render  controls(mut c, BoardView)    chart(mut c, ChartView)
+```
+
+To add a command, add it to `Command`, and at the same place to `COMMANDS`, `COMMAND_NAMES` and
+`DEFAULT_SLOTS` in `src/app/keys.blood`, then adjust `COMMAND_COUNT`, `FIRST_WEAPON` and the page's columns in
+`src/app/controls.blood`. Menus read their fixed keys straight from `Input`.
+
 ## Landing, medals and the logbook
 
 ```text

@@ -1,0 +1,129 @@
+/// The controls page: shows what every key and button does, and lets the player change it.
+namespace flight
+
+/// First command and length of each column on the page.
+priv const COLUMNS: [(u64, u64); 3] = [(0, 15), (15, 11), (26, 11)]
+priv const COLUMN_TITLES: [str; 3] = ["Flying", "General", "Combat missions"]
+/// The two buttons below the columns.
+const CONTROLS_RESET: u64 = 37
+const CONTROLS_BACK: u64 = 38
+
+@derive(Copy)
+pub struct Board {
+    /// The command picked, or one of the buttons past the last; and which of its keys.
+    pub cursor: u64 = 0
+    pub slot: u64 = 0
+    /// The next key or button pressed goes into the slot.
+    pub catching: bool = false
+}
+
+fn Game.open_controls(mut g: Game) {
+    g.help = true
+    g.board = Board {}
+    g.board_note = ""
+}
+
+/// The key or button newly pressed, if it can be used.
+priv fn caught(i: Input, pad: bool) -> Option<u32> {
+    if pad {
+        for (bit, _) in PADS {
+            if i.pad.hit(bit) { return .Some(bit) }
+        }
+        return .None
+    }
+    for code in 1..256u64 {
+        if i.pressed[code] { return .Some(code.to_u32()) }
+    }
+    .None
+}
+
+priv fn Board.sideways(mut b: Board, step: i32) {
+    if b.cursor >= CONTROLS_RESET {
+        b.cursor = if b.cursor == CONTROLS_RESET { CONTROLS_BACK } else { CONTROLS_RESET }
+        return
+    }
+    if step > 0 && b.slot + 1 < SLOTS {
+        b.slot += 1
+        return
+    }
+    if step < 0 && b.slot > 0 {
+        b.slot -= 1
+        return
+    }
+    // On to the next column, at the same height.
+    for c in 0..3u64 {
+        let (first, count) = COLUMNS[c]
+        if b.cursor < first || b.cursor >= first + count { continue }
+        let (to, room) = COLUMNS[(c + (if step > 0 { 1 } else { 2 })) % 3]
+        b.cursor = to + std.num.min(b.cursor - first, room - 1)
+        b.slot = if step > 0 { 0 } else { SLOTS - 1 }
+        return
+    }
+}
+
+fn Game.controls_input(mut g: Game, i: Input) {
+    let b = g.board
+    if b.catching {
+        if i.hit(KEY_ESC) || i.pad.hit(PAD_START) || (b.slot >= 2 && i.hit(KEY_LMB)) {
+            g.board.catching = false
+            g.board_note = "Nothing changed"
+        } else if caught(i, b.slot >= 2) is .Some(code) {
+            if key_name(b.slot >= 2, code).is_empty() {
+                g.board_note = "That key cannot be used. Press another, or Esc"
+                return
+            }
+            g.board_note = g.keys.bind(b.cursor, b.slot, code)
+            g.board.catching = false
+        }
+        return
+    }
+    if i.hit(KEY_ESC) || i.pad.hit(PAD_B) || i.pad.hit(PAD_START) || g.keys.shortcut(i, .Help) {
+        g.help = false
+        return
+    }
+    let rows = CONTROLS_BACK + 1
+    if i.hit(KEY_DOWN) || i.hit('S') || i.pad.hit(PAD_DOWN) { b.cursor = (b.cursor + 1) % rows }
+    if i.hit(KEY_UP) || i.hit('W') || i.pad.hit(PAD_UP) { b.cursor = (b.cursor + rows - 1) % rows }
+    if i.hit(KEY_LEFT) || i.hit('A') || i.pad.hit(PAD_LEFT) { b.sideways(-1) }
+    if i.hit(KEY_RIGHT) || i.hit('D') || i.pad.hit(PAD_RIGHT) { b.sideways(1) }
+    let go = i.hit(KEY_ENTER) || i.hit(KEY_SPACE) || i.pad.hit(PAD_A)
+    if i.pointing() && i.over is .Some(.Slot(n)) {
+        b.cursor = n / SLOTS
+        // The buttons fill a whole row each.
+        if b.cursor < COMMAND_COUNT { b.slot = n % SLOTS }
+        go = go || i.hit(KEY_LMB)
+    }
+    g.board = b
+    let clear = i.hit(KEY_DELETE) || i.hit(KEY_BACKSPACE) || i.pad.hit(PAD_X)
+    if clear && b.cursor < COMMAND_COUNT {
+        g.keys.clear(b.cursor, b.slot)
+        g.board_note = "Cleared"
+    }
+    if !go { return }
+    if b.cursor == CONTROLS_BACK {
+        g.help = false
+    } else if b.cursor == CONTROLS_RESET {
+        g.keys.reset()
+        g.board_note = "All controls are back to how they came"
+    } else if b.slot >= 2 && !i.pad.connected {
+        g.board_note = "Connect a controller to change its buttons"
+    } else {
+        g.board.catching = true
+        g.board_note = ""
+    }
+}
+
+pub fn Game.controls_view(g: Game, gamepad: bool) -> flight.render.BoardView {
+    let v = flight.render.BoardView {
+        cursor: g.board.cursor, slot: g.board.slot, catching: g.board.catching, note: g.board_note.clone()
+        hint: if g.board.catching { if g.board.slot >= 2 { "Press a controller button. Esc or Start: cancel" } else { "Press a key or mouse button. Esc: cancel" } }
+            else if gamepad { "D-pad: choose    A: change    X: clear    B: back" } else { "Click or Enter: change    Del: clear    Esc: back" }
+    }
+    for c in 0..3u64 {
+        let (first, count) = COLUMNS[c]
+        let col = flight.render.BoardColumn { title: COLUMN_TITLES[c].clone(), first }
+        for at in first..(first + count) { col.rows.push(flight.render.BoardRow { label: COMMAND_NAMES[at].1.clone(), cells: g.keys.cells(at) }) }
+        v.columns.push(col)
+    }
+    v
+}

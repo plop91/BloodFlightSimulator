@@ -2,6 +2,8 @@
 namespace flight.render
 
 pub struct LandingView {
+    /// The key that restarts.
+    pub again: str = "R"
     pub title: str = ""
     /// Metres to the touchdown point; negative past it.
     pub distance: f32 = 0.0
@@ -81,5 +83,5 @@ pub fn landing_results(mut c: Canvas, v: LandingView) {
         at += c.px(250.0)
     }
     c.text(left, y + c.px(276.0), c.px(20.0), .Left, WHITE, "Raise the nose just above the runway to touch down gently.")
-    c.text(left, y + h - c.px(44.0), c.px(18.0), .Left, DIM, "R: fly again    Esc: menu")
+    c.text(left, y + h - c.px(44.0), c.px(18.0), .Left, DIM, "${v.again}: fly again    Esc: menu")
 }

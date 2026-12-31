@@ -41,7 +41,7 @@ priv const USAGE: str = """
       --weather 0..3     clear, fair, breezy, overcast
       --view 0..3        chase, cockpit, orbit, fly-by
       --shot FILE.bmp    save a picture after --at seconds (default 5) and quit
-      --menu NAME        open at a menu: main, aircraft, pause, settings, logbook or controls
+      --menu NAME        open at a menu: main, aircraft, pause, settings, logbook, controls or map
     """
 
 priv fn parse(args: Vec<str>) -> Options fails { std.Malformed, std.Overflow } {
@@ -130,8 +130,10 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         g.configure(Settings.load(folder))
         g.records = Records.load(folder)
         g.logbook = Logbook.load(folder)
+        g.keys = Keys.load(folder)
     }
     let saved = g.settings
+    let remapped: u64 = 0
     let recorded: u64 = 0
     let haunted: u64 = 0
     let logged: u64 = 0
@@ -152,7 +154,11 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         }
         "controls" => {
             g.open_title()
-            g.help = true
+            g.open_controls()
+        }
+        "map" => {
+            g.begin()
+            g.open_chart()
         }
         _ => g.open_title()
     }
@@ -161,6 +167,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
     let flight_time: f32 = 0.0
     let last = flight.platform.now()
     let elapsed: f32 = 0.0
+    let pointer: Option<(f32, f32)> = .None
     while !window.should_close() && !g.quit {
         let input = window.poll()
         let now = flight.platform.now()
@@ -174,18 +181,23 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         if input.focused && !window.mouse_captured() {
             // The picture on screen is last frame's, and so are its zones.
             let (x, y) = window.cursor()
+            if window.height > 0 { input.pointer = .Some(((x - 0.5 * window.width.to_f32()) / window.height.to_f32(), (y - 0.5 * window.height.to_f32()) / window.height.to_f32())) }
             if canvas.zone_at(x, y) is .Some((zone, at)) {
                 input.over = .Some(zone)
                 input.over_at = at
             }
         }
-        if input.hit(KEY_F11) { g.settings.fullscreen = !g.settings.fullscreen }
-        if input.hit('N') {
+        pointer = input.pointer
+        // While the controls page waits for a key, that key does nothing else.
+        let free = !(g.help && g.board.catching)
+        let plain = !(g.screen is .Flying) || g.halted()
+        if free && (if plain { g.keys.shortcut(input, .Fullscreen) } else { g.keys.hit(input, .Fullscreen, g.in_combat()) }) { g.settings.fullscreen = !g.settings.fullscreen }
+        if free && (if plain { g.keys.shortcut(input, .Mute) } else { g.keys.hit(input, .Mute, g.in_combat()) }) {
             g.settings.muted = !g.settings.muted
             g.say(if g.settings.muted { "Sound off" } else { "Sound on" })
         }
 
-        let flying = g.screen is .Flying && !g.help
+        let flying = g.screen is .Flying && !g.halted()
         window.capture_mouse(flying && input.focused && !photo && ((!(g.hands.steering is .Keys) && !g.ai) || g.looking(input)))
         if flying { g.eye.look(input, g.looking(input), dt) }
         g.update(input, dt)
@@ -196,6 +208,10 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         if g.logbook.changes != logged && !folder.is_empty() {
             logged = g.logbook.changes
             if !g.logbook.save(folder) { std.sys.Stdio.eprintln("Could not save the logbook in $folder") }
+        }
+        if g.keys.changes != remapped && !folder.is_empty() {
+            remapped = g.keys.changes
+            if !g.keys.save(folder) { std.sys.Stdio.eprintln("Could not save the controls in $folder") }
         }
         if g.racing() && !folder.is_empty() && !g.ghost_ready() { g.ghost = Ghost.load(folder, g.setup.track, g.setup.aircraft, g.race.shape()) }
         if g.ghost_changes != haunted && !folder.is_empty() {
@@ -215,7 +231,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         // The mission clock running backwards means a new flight.
         if g.mission.time < flight_time || g.in_showroom() { effects.clear() }
         flight_time = g.mission.time
-        if !(g.screen is .Paused) && !g.help { effects.update(g.mission.battle, dt) }
+        if !g.halted() { effects.update(g.mission.battle, dt) }
         // The battle reports its own wrecks, except for airframes that broke up in the air.
         if g.bang && g.state.crash is .Overstress { effects.explode(g.state.pos, g.state.vel.scale(0.4), 1.5) }
         if g.bang && !g.in_combat() && !(g.state.crash is .Overstress) {
@@ -229,7 +245,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         battle_sounds(mut audio.synth, g)
         if race_bell(g.race.cue) is .Some(hz) { audio.synth.chime(hz) }
         let me = if g.in_combat() { g.mission.player() } else { flight.combat.Fighter {} }
-        let live = g.screen is .Flying
+        let live = g.screen is .Flying && !g.halted()
         audio.update(flight.platform.Sound {
             engine: g.spec.engine
             level: if live { g.state.engine } else { -1.0 }
@@ -245,7 +261,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         // Nobody watches a photo being set up; the last seconds are drawn so that the camera settles.
         if photo && elapsed < o.at - 3.0 { continue }
         if window.width > 0 && window.height > 0 {
-            draw(gpu, scene, mut canvas, mut g, mut effects, font, window.width, window.height, input.pad.connected, seat, radius, dt)
+            draw(gpu, scene, mut canvas, mut g, mut effects, font, window.width, window.height, input.pad.connected, pointer, seat, radius, dt)
             if o.shot is .Some(path) && elapsed >= o.at {
                 std.sys.Fs.write(path, flight.gpu.bmp(window.width, window.height, gpu.read_pixels(window.width, window.height)))?
                 std.sys.Stdio.eprintln("t=$elapsed speed=${g.data.airspeed} alt=${g.data.altitude} gates=${g.course.passed} wave=${g.mission.wave} kills=${me.kills} health=${me.health} razed=${g.mission.razed} left=${g.mission.left()} shots=${g.mission.shots} hits=${g.mission.hits} puffs=${effects.count()} gl=${gpu.error()}")
@@ -263,9 +279,9 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
 
 /// Draws one frame: the world, then the overlay.
 priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.render.Canvas, mut g: Game, mut fx: flight.render.Effects, font: flight.gpu.Font,
-    width: i32, height: i32, pad: bool, seat: math.Vec3, radius: f32, dt: f32) needs { flight.platform.Native, flight.platform.Driver } {
+    width: i32, height: i32, pad: bool, pointer: Option<(f32, f32)>, seat: math.Vec3, radius: f32, dt: f32) needs { flight.platform.Native, flight.platform.Driver } {
     let menu = g.in_showroom()
-    let still: f32 = if g.screen is .Paused { 0.0 } else { dt }
+    let still: f32 = if g.halted() { 0.0 } else { dt }
     let camera = if menu { showroom(g, radius) } else if g.gaze_at() is .Some(target) {
         g.eye.track(g.state, g.world, seat, radius, target, still)
     } else {
@@ -289,6 +305,15 @@ priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.r
     c.begin(width.to_f32(), height.to_f32())
     if menu {
         if g.screen is .Menu { flight.render.menu(mut c, g.menu_view(pad)) } else if !g.settings_open && !g.help && !g.logbook_open { flight.render.title(mut c, g.title_view(pad)) }
+    } else if g.chart.open {
+        let v = g.chart_view(pointer, pad)
+        flight.render.chart_sea(mut c)
+        scene.draw_ui(gpu, width, height, c.verts, font.texture, false)
+        c.begin(width.to_f32(), height.to_f32())
+        c.image(flight.render.chart_rect(c, v), 0.0, 0.0, 1.0, 1.0, flight.render.Color {})
+        scene.draw_ui(gpu, width, height, c.verts, scene.map, true)
+        c.begin(width.to_f32(), height.to_f32())
+        flight.render.chart(mut c, v)
     } else {
         if !combat {
             // The map picture goes under its markers.
@@ -303,7 +328,7 @@ priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.r
     }
     if g.settings_open && !g.help { flight.render.list(mut c, g.settings_view(pad)) }
     if g.logbook_open { flight.render.logbook(mut c, g.logbook_view()) }
-    if g.help { flight.render.help(mut c) }
+    if g.help { flight.render.controls(mut c, g.controls_view(pad)) }
     scene.draw_ui(gpu, width, height, c.verts, font.texture, false)
 }
 
@@ -414,6 +439,7 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
     let target = if race { g.race.gate(0).pos } else if landing { g.landing.path(0.0) } else { g.course.target() }
     let racing = race && g.race.racers[0].finish < 0.0
     if racing || (!combat && !race && !(landing && g.data.on_ground)) { flight.render.gate_marker(mut c, frame.view_proj(), target, target.distance(g.state.pos), if race { g.race.label() } else if landing { "TOUCHDOWN" } else { "GATE ${g.course.next + 1}" }) }
+    if g.waypoint is .Some(p) { flight.render.way_marker(mut c, frame.view_proj(), p, p.distance(g.state.pos)) }
     flight.render.hud(mut c, flight.render.HudView {
         spec: g.spec, state: g.state, data: g.data, controls: g.controls
         style: if cockpit { .Conformal } else { .Compact }
@@ -436,7 +462,7 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
             center, world_size, track, others
             ghost: if g.ghost_now() is .Some((pos, _, _)) { .Some(pos) } else { .None }
             pos: g.state.pos, heading: g.data.heading
-            airports: g.world.airports.clone(), gate: .Some(target)
+            airports: g.world.airports.clone(), gate: .Some(target), waypoint: g.waypoint
         })
     }
     if race && !(g.screen is .Results) { flight.render.race_hud(mut c, g.race_view(), frame.view_proj(), g.state.pos) }
@@ -451,7 +477,7 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
             .Paused => if !g.settings_open { flight.render.list(mut c, g.pause_view(pad)) }
             .Crashed => {
                 let by = g.killer()
-                if by.is_empty() { flight.render.crashed(mut c, g.state.crash) } else { flight.render.shot_down(mut c, by) }
+                if by.is_empty() { flight.render.crashed(mut c, g.state.crash, g.keys.label(.Restart)) } else { flight.render.shot_down(mut c, by, g.keys.label(.Restart)) }
             }
             .Results => if race { flight.render.race_results(mut c, g.race_view(), g.race_note) } else if landing { flight.render.landing_results(mut c, g.landing_view()) } else { flight.render.results(mut c, g.results_view()) }
             _ => {}

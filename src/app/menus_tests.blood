@@ -67,7 +67,7 @@ test "the pause menu resumes, restarts and opens the settings" {
         let at = g.state.pos
         pad(mut g, PAD_START)
         assert g.screen is .Paused
-        click(mut g, .Item(2), 0.5)
+        click(mut g, .Item(3), 0.5)
         assert g.settings_open && g.screen is .Paused
         press(mut g, KEY_ESC)
         assert !g.settings_open && g.screen is .Paused && g.state.pos == at
@@ -82,10 +82,10 @@ test "the pause menu resumes, restarts and opens the settings" {
         for _ in 0..30u64 { g.update(held, BEAT) }
         assert g.mission.shots > 0
         press(mut g, KEY_ESC)
-        click(mut g, .Item(1), 0.5)
+        click(mut g, .Item(2), 0.5)
         assert g.screen is .Flying && g.mission.shots == 0 && g.state.pos.distance(at) > 50.0
         press(mut g, 'P')
-        click(mut g, .Item(5), 0.5)
+        click(mut g, .Item(6), 0.5)
         assert g.screen is .Title && !g.quit
     }
 }
@@ -111,7 +111,7 @@ test "settings change the flight at once and survive a restart" {
         assert g.hands.steering is .Stick && g.hands.invert_mouse && !g.hands.assist
         assert g.hands.mouse_speed == 3.0 && g.eye.wide > 1.04
         // The keys used in flight change the same settings.
-        press(mut g, 'M')
+        press(mut g, KEY_MMB)
         press(mut g, 'L')
         assert g.settings.steering is .Keys && g.settings.assist
         g.pause()
@@ -125,7 +125,7 @@ test "settings change the flight at once and survive a restart" {
 
 priv fn turn(mouse: bool, stick: bool, i: Input) -> f32 {
     let h = Hands { steering: .Stick, assist: false, invert_mouse: mouse, invert_stick: stick }
-    h.update(i, AircraftSpec {}, AircraftState {}, FlightData {}, false, false, BEAT)
+    h.update(i, Keys {}, AircraftSpec {}, AircraftState {}, FlightData {}, false, false, BEAT)
     h.controls.pitch
 }
 

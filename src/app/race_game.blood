@@ -62,6 +62,7 @@ pub fn Game.race_view(g: Game) -> flight.render.RaceView {
     let r = g.race
     let finish = r.racers[0].finish
     let v = flight.render.RaceView {
+        again: g.keys.label(.Restart)
         title: r.track.name.clone(), place: r.place(0), field: r.racers.len(), lap: r.lap(0), laps: r.track.laps
         clock: if finish >= 0.0 { finish } else { r.clock }
         lap_time: r.lap_time(0), last_lap: r.racers[0].last_lap

@@ -190,7 +190,7 @@ pub struct Scene {
     pub sites: Vec<SiteGpu> = []
 }
 
-pub const MAP_SIZE: u64 = 512
+pub const MAP_SIZE: u64 = 1536
 pub const GATE_RADIUS: f32 = 150.0
 
 pub fn Scene.new(d: flight.gpu.Device, w: flight.world.World) -> Scene needs { flight.platform.Native, flight.platform.Driver } fails { flight.gpu.GpuError } {

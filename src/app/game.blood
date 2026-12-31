@@ -49,7 +49,14 @@ pub struct Game {
     pub world: flight.world.World
     pub setup: Setup = Setup {}
     pub screen: Screen = .Title
+    /// The controls page covers everything else.
     pub help: bool = false
+    pub board: Board = Board {}
+    board_note: str = ""
+    pub keys: Keys = Keys {}
+    /// The full-screen map, and the place the player marked on it.
+    pub chart: Chart = Chart {}
+    pub waypoint: Option<math.Vec3> = .None
     /// The settings cover the main or the pause menu.
     pub settings_open: bool = false
     pub settings: Settings = Settings {}
@@ -172,6 +179,7 @@ pub fn Game.open_menu(mut g: Game) {
     g.screen = .Menu
     g.logbook_open = false
     g.help = false
+    g.chart.open = false
     g.preview()
 }
 
@@ -213,8 +221,11 @@ pub fn Game.begin(mut g: Game) {
     g.ai_clock = 0.0
     g.screen = .Flying
     g.help = false
+    g.chart.open = false
+    g.waypoint = .None
     g.eye.jump()
-    g.say(if landing { "Fly down through the rings and land. F lowers the flaps." } else if race { "Fly through the rings. Hold Shift for full power." } else if g.ai { "The AI pilot is flying. Press T to take over." } else if grounded { if g.hands.aiming() { "Hold Shift for throttle, then aim above the horizon." } else { "Hold Shift for throttle, then pull back gently." } } else if g.in_combat() { "Weapons free. Tab picks a target, 1 2 3 a weapon." } else { "You have control." })
+    let power = g.keys.label(.ThrottleUp)
+    g.say(if landing { "Fly down through the rings and land. ${g.keys.label(.FlapsDown)} lowers the flaps." } else if race { "Fly through the rings. Hold $power for full power." } else if g.ai { "The AI pilot is flying. Press ${g.keys.label(.Autopilot)} to take over." } else if grounded { if g.hands.aiming() { "Hold $power for throttle, then aim above the horizon." } else { "Hold $power for throttle, then pull back gently." } } else if g.in_combat() { "Weapons free. ${g.keys.label(.NextTarget)} picks a target, ${g.keys.label(.Gun)} ${g.keys.label(.Heat)} ${g.keys.label(.Radar)} a weapon." } else { "You have control." })
 }
 
 /// Whether the mission picked has a place for wingmen.
@@ -250,7 +261,7 @@ pub fn Game.menu_input(mut g: Game, i: Input) {
                 .Less(_) => step = -1
                 .Item(_) | .More(_) => step = 1
                 .Go => go = true
-                .Slide(_) => {}
+                .Slide(_) | .Slot(_) => {}
             }
         }
     }
@@ -315,12 +326,15 @@ pub fn Game.menu_view(g: Game, gamepad: bool) -> flight.render.MenuView {
 }
 
 /// Whether the mouse steers the camera instead of the stick.
-pub fn Game.looking(g: Game, i: Input) -> bool { i.down[KEY_RMB] || g.eye.view is .Orbit }
+pub fn Game.looking(g: Game, i: Input) -> bool { g.keys.held(i, .LookAround, g.in_combat()) || g.eye.view is .Orbit }
+
+/// Whether time stands still behind a menu, the controls page or the map.
+pub fn Game.halted(g: Game) -> bool { g.screen is .Paused || g.help || g.chart.open }
 
 /// Handles the keys that work during a flight.
 priv fn Game.flight_input(mut g: Game, i: Input) {
     let combat = g.in_combat()
-    if i.hit('C') || i.pad.hit(if combat { PAD_LS } else { PAD_Y }) {
+    if g.keys.hit(i, .Camera, combat) {
         g.eye.view = g.eye.view.next()
         g.eye.jump()
         g.eye.zoom = 1.0
@@ -331,7 +345,7 @@ priv fn Game.flight_input(mut g: Game, i: Input) {
             .Flyby => "Fly-by camera"
         })
     }
-    let swap = i.hit('T') || (!combat && i.pad.hit(PAD_X))
+    let swap = g.keys.hit(i, .Autopilot, combat)
     if swap && g.landing.on { g.say("The AI pilot cannot land") } else if swap {
         g.ai = !g.ai
         g.ai_clock = 0.0
@@ -341,7 +355,7 @@ priv fn Game.flight_input(mut g: Game, i: Input) {
         }
         g.say(if g.ai { "The AI pilot has control" } else { "You have control" })
     }
-    if i.hit('M') {
+    if g.keys.hit(i, .Steering, combat) {
         g.configure(Settings { steering: g.settings.steering.next(1), ..g.settings })
         g.say(match g.settings.steering {
             .Aim => "Mouse aim: the nose follows the circle"
@@ -349,12 +363,16 @@ priv fn Game.flight_input(mut g: Game, i: Input) {
             .Keys => "Keys only: the mouse does nothing"
         })
     }
-    if i.hit('L') {
+    if g.keys.hit(i, .Assist, combat) {
         g.configure(Settings { assist: !g.hands.assist, ..g.settings })
         g.say(if g.hands.assist { "Flight assist on" } else { "Flight assist off" })
     }
-    if i.hit(KEY_ALT) && !g.spec.fbw && !g.ai { g.say("Only the Viper J has fly-by-wire to override") }
-    if i.hit('P') || i.hit(KEY_ESC) || i.pad.hit(PAD_START) { g.pause() }
+    if g.keys.hit(i, .Override, combat) && !g.spec.fbw && !g.ai { g.say("Only the Viper J has fly-by-wire to override") }
+    if g.keys.hit(i, .Map, combat) { g.open_chart() }
+    if g.keys.hit(i, .Pause, combat) || i.hit(KEY_ESC) || i.pad.hit(PAD_START) {
+        g.chart.open = false
+        g.pause()
+    }
 }
 
 /// Advances the game by `dt` seconds. The AI pilot is whichever `flight.ai.Pilot` layer is provided;
@@ -369,20 +387,23 @@ pub fn Game.update(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
     g.notice_left -= dt
     if g.notice_left <= 0.0 { g.notice.clear() }
     if !(g.screen is .Paused) { g.time += dt }
-    if !(g.screen is .Flying) || g.help { g.holding = i.down[KEY_LMB] || i.pad.held(PAD_A) }
+    if !(g.screen is .Flying) || g.halted() { g.holding = g.keys.held(i, .Fire, true) }
 
     if g.logbook_open {
         if i.hit(KEY_ESC) || i.hit(KEY_ENTER) || i.hit(KEY_LMB) || i.pad.hit(PAD_A) || i.pad.hit(PAD_B) || i.pad.hit(PAD_START) { g.logbook_open = false }
         return
     }
-    let toggle = !g.settings_open && (i.hit('H') || i.hit(KEY_F1))
     if g.help {
-        let close = i.hit(KEY_ESC) || i.hit(KEY_ENTER) || i.hit(KEY_LMB) || i.pad.hit(PAD_START) || i.pad.hit(PAD_A) || i.pad.hit(PAD_B)
-        if toggle || close { g.help = false }
+        g.controls_input(i)
         return
     }
-    if toggle {
-        g.help = true
+    if g.chart.open {
+        g.chart_input(i, dt)
+        return
+    }
+    let asked = if g.screen is .Flying { g.keys.hit(i, .Help, g.in_combat()) } else { g.keys.shortcut(i, .Help) }
+    if asked && !g.settings_open {
+        g.open_controls()
         return
     }
     if g.settings_open {
@@ -394,15 +415,15 @@ pub fn Game.update(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
         .Menu => g.menu_input(i)
         .Paused => g.pause_input(i)
         .Crashed | .Results => {
-            if i.hit('R') || i.pad.hit(PAD_BACK) { g.begin() } else if i.hit(KEY_ESC) || i.pad.hit(PAD_START) { g.open_menu() }
+            if g.keys.shortcut(i, .Restart) { g.begin() } else if i.hit(KEY_ESC) || i.pad.hit(PAD_START) { g.open_menu() }
         }
         .Flying => {
-            if i.hit('R') || i.pad.hit(PAD_BACK) {
+            if g.keys.hit(i, .Restart, g.in_combat()) {
                 g.begin()
                 return
             }
             g.flight_input(i)
-            if g.screen is .Flying { g.fly(i, dt) }
+            if g.screen is .Flying && !g.chart.open { g.fly(i, dt) }
         }
     }
 }
@@ -410,7 +431,7 @@ pub fn Game.update(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
 fn Game.hold_stick(mut g: Game, i: Input, combat: bool, dt: f32) {
     g.hands.seated = g.eye.view is .Cockpit
     g.hands.fine = if g.hands.seated { std.f32.min(g.eye.zoom, 1.0) } else { 1.0 }
-    g.hands.update(i, g.spec, g.state, g.data, g.looking(i), combat, dt)
+    g.hands.update(i, g.keys, g.spec, g.state, g.data, g.looking(i), combat, dt)
 }
 
 /// The mouse aim, while the player flies by it.
@@ -419,6 +440,7 @@ pub fn Game.aim_frame(g: Game) -> Option<math.Quat> { if !g.ai && g.hands.aiming
 priv fn Game.fly(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flight.combat.Tactics } {
     g.flown += dt
     if g.ai { g.assisted = true }
+    g.check_waypoint()
     if g.in_combat() {
         g.fight(i, dt)
         return
@@ -529,7 +551,7 @@ priv fn Game.keep_mark(mut g: Game) {
 
 /// One frame of a combat mission.
 priv fn Game.fight(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flight.combat.Tactics } {
-    let t = i.triggers()
+    let t = i.triggers(g.keys)
     if !t.gun { g.holding = false }
     t.gun = t.gun && !g.holding
     g.gaze = t.gaze
@@ -659,6 +681,7 @@ pub fn Game.results_view(g: Game) -> flight.render.ResultsView {
     let m = g.mission
     let score = m.score()
     flight.render.ResultsView {
+        again: g.keys.label(.Restart)
         victory: m.verdict is .Won, kills: m.player().kills, razed: m.razed, waves: m.cleared().to_u32(), accuracy: m.accuracy(), time: m.time, score
         best: if score > g.best { if g.best > 0 { "New best" } else { "" } } else { "Best ${g.best}" }
         hint: if m.kind is .Survival { if m.wingmen < MAX_WINGMEN { "Wingmen help you last longer. Pick them in the menu." } else { "Between waves only part of the damage is repaired. Fly carefully." } } else if m.kind is .Strike { "Try more patrols or a higher skill for heavier defences." } else if m.kind is .Practice { "Ready for opponents that shoot back? Pick Dogfight in the menu." } else if m.skill is .Ace { "Nobody left to fight. Try more enemies." } else { "Try a higher enemy skill in the menu." }

@@ -239,6 +239,9 @@ pub fn Window.poll(mut w: Window) -> flight.Input needs { Win } {
             0x201 | 0x203 => w.button(mut input, 1)
             0x204 | 0x206 => w.button(mut input, 2)
             0x207 | 0x209 => w.button(mut input, 4)
+            // The two buttons on the side of the mouse.
+            0x20B | 0x20D => w.button(mut input, if (m.wparam >> 16) & 1 != 0 { 5 } else { 6 })
+            0x20C => w.button_up(if (m.wparam >> 16) & 1 != 0 { 5 } else { 6 })
             0x202 => w.button_up(1)
             0x205 => w.button_up(2)
             0x208 => w.button_up(4)
@@ -284,7 +287,7 @@ priv fn Window.button(mut w: Window, mut input: flight.Input, vk: u64) needs { W
 
 priv fn Window.button_up(mut w: Window, vk: u64) needs { Win } {
     w.down[vk] = false
-    if !w.down[1] && !w.down[2] && !w.down[4] { let _ = Win.release_capture() }
+    if !w.down[1] && !w.down[2] && !w.down[4] && !w.down[5] && !w.down[6] { let _ = Win.release_capture() }
 }
 
 priv fn Window.mouse(mut w: Window, mut input: flight.Input) needs { Win } {

@@ -59,6 +59,25 @@ priv fn finite(c: Canvas) -> bool {
     ok
 }
 
+priv fn sample_board() -> BoardView {
+    BoardView {
+        cursor: 1, slot: 2, catching: true, note: "Gear: G"
+        columns: [
+            BoardColumn { title: "Flying", rows: [BoardRow { label: "Gear", cells: ["G", "", "B", ""] }, BoardRow { label: "Flaps", cells: ["F", "", "", ""] }] },
+            BoardColumn { title: "General", first: 2, rows: [BoardRow { label: "Map", cells: ["M", "", "", ""] }] },
+        ]
+    }
+}
+
+priv fn sample_chart(pointer: Option<(f32, f32)>) -> ChartView {
+    ChartView {
+        pointer, span: 9000.0, speed: 100.0, ground: .Some(120.0), airports: [(flight.Airport {}, "Eastmere")]
+        route: [v3(0.0, 0.0, 0.0), v3(4000.0, 0.0, 0.0), v3(0.0, 0.0, 4000.0)], next: .Some(v3(9000.0, 0.0, 0.0))
+        marks: [ChartMark { foe: true, name: "Bandit 1", picked: true }, ChartMark { ground: true, main: true, foe: true, name: "Truck" }]
+        area: .Some((v3(900.0, 0.0, 0.0), "Depot")), waypoint: .Some(v3(-900.0, 0.0, 300.0)), hint: "M: close"
+    }
+}
+
 test "every screen draws finite triangles at any size" {
     for size in [(1920.0f32, 1080.0f32), (1280.0, 720.0), (3440.0, 1440.0), (640.0, 900.0), (0.0, 0.0)] {
         let c = Canvas.new(Font {})
@@ -69,7 +88,9 @@ test "every screen draws finite triangles at any size" {
         gate_marker(mut c, math.Mat4.IDENTITY, v3(0.2, 0.3, 0.0), 1200.0, "GATE 1")
         gate_marker(mut c, math.Mat4.IDENTITY, v3(4.0, 0.3, 0.0), 1200.0, "GATE 1")
         menu(mut c, sample_menu(1))
-        help(mut c)
+        controls(mut c, sample_board())
+        for pointer in [Option<(f32, f32)>.None, .Some((0.2, 0.1))] { chart(mut c, sample_chart(pointer)) }
+        way_marker(mut c, math.Mat4.IDENTITY, v3(4.0, 0.3, 0.0), 1200.0)
         aim_marks(mut c, math.Mat4.IDENTITY, v3(0.2, 0.3, 0.0), .Some(v3(0.1, 0.0, 0.0)))
         aim_marks(mut c, math.Mat4.IDENTITY, v3(4.0, 0.3, 0.0), .None)
         for clock in [-3.2f32, -1.0, 0.5, 70.0] {
@@ -89,7 +110,7 @@ test "every screen draws finite triangles at any size" {
         logbook(mut c, LogbookView { rank: "Cadet", next: "More", progress: 0.4, stats: [("Flights", "3")], aircraft: ["Kestrel"], medals: [MedalRow { track: "Coast Ring", cells: [3], times: ["4:00.00"] }] })
         title(mut c, sample_list())
         list(mut c, sample_list())
-        crashed(mut c, .Water)
+        crashed(mut c, .Water, "R")
         assert c.verts.len() > 1000 && c.verts.len() % 3 == 0
         assert finite(c)
     }
@@ -193,6 +214,10 @@ test "every menu row, arrow and slider can be clicked" {
         menu(mut c, sample_menu(1))
         // Five aircraft, seven rows with arrows, and the fly button.
         assert probe(c).len() == 27
+        c.begin(size.0, size.1)
+        controls(mut c, sample_board())
+        // Three rows of four, and the two buttons.
+        assert probe(c).len() == 14
         c.begin(size.0, size.1)
         assert c.zone_at(size.0 * 0.5, size.1 * 0.5) is .None
     }

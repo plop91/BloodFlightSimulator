@@ -158,6 +158,7 @@ pub fn Game.landing_view(g: Game) -> flight.render.LandingView {
     let high = g.state.pos.y - g.spec.gear_height - l.field.pos.y
     let marks = l.marks ?? 0
     flight.render.LandingView {
+        again: g.keys.label(.Restart)
         title: flight.world.airport_name(l.field.index), distance: left
         // Degrees off the ideal path; close in, metres would swing the needles wildly.
         right: std.f32.atan2(aside, std.f32.max(left, 400.0)) * 57.29578

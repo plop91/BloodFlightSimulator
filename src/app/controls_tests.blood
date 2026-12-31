@@ -1,0 +1,231 @@
+/// Changes the controls and works the map through simulated input devices.
+namespace flight
+
+priv const FRAME: f32 = 1.0 / 60.0
+
+priv fn strike_key(mut g: Game, key: u64) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let i = Input { focused: true }
+    i.down[key] = true
+    i.pressed[key] = true
+    g.update(i, FRAME)
+}
+
+priv fn strike_pad(mut g: Game, bit: u32) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    g.update(Input { focused: true, pad: Gamepad { connected: true, buttons: bit, pressed: bit } }, FRAME)
+}
+
+/// Clicks slot `s` of command `c` on the controls page.
+priv fn pick_slot(mut g: Game, c: Command, s: u64) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let i = Input { focused: true, over: .Some(.Slot(c.at() * SLOTS + s)) }
+    i.down[KEY_LMB] = true
+    i.pressed[KEY_LMB] = true
+    g.update(i, FRAME)
+}
+
+priv fn flying_game(mission: u64) -> Game {
+    let g = Game.new(flight.world.World.generate())
+    g.setup = Setup { aircraft: 4, mission, start: 4, weather: 0 }
+    g.begin()
+    g
+}
+
+test "every command is listed once, and no two of a kind share a key" {
+    let k = Keys {}
+    for a in 0..COMMAND_COUNT {
+        assert COMMANDS[a].at() == a
+        for b in 0..COMMAND_COUNT {
+            if a == b || (a >= FIRST_WEAPON) != (b >= FIRST_WEAPON) { continue }
+            for s in 0..SLOTS {
+                let code = k.slots[a][s]
+                if code == 0 { continue }
+                assert !key_name(s >= 2, code).is_empty()
+                let first = s / 2 * 2
+                assert k.slots[b][first] != code && k.slots[b][first + 1] != code
+            }
+        }
+    }
+}
+
+test "a key can be changed in flight, and is taken from what had it" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = flying_game(0)
+        let gear = g.hands.controls.gear_down
+        strike_key(mut g, 'H')
+        assert g.help
+        pick_slot(mut g, .Gear, 0)
+        assert g.board.catching && g.help
+        // Escape gives up, and a key without a name is refused.
+        strike_key(mut g, KEY_ESC)
+        assert g.help && !g.board.catching && g.keys.changes == 0
+        pick_slot(mut g, .Gear, 0)
+        strike_key(mut g, 255)
+        assert g.board.catching
+        // H would close the page at any other time.
+        strike_key(mut g, 'V')
+        assert g.help && !g.board.catching
+        assert g.keys.label(.Gear) == "V" && g.keys.label(.FlapsUp) == "D-up"
+        strike_key(mut g, 'H')
+        assert !g.help
+        strike_key(mut g, 'G')
+        assert g.hands.controls.gear_down == gear
+        strike_key(mut g, 'V')
+        assert g.hands.controls.gear_down != gear
+        // The mouse can be bound too, and everything reset.
+        strike_key(mut g, 'H')
+        pick_slot(mut g, .Camera, 1)
+        strike_key(mut g, KEY_LMB)
+        assert g.keys.cells(Command.Camera.at())[1] == "Mouse L" && !g.board.catching
+        strike_key(mut g, KEY_DELETE)
+        assert g.keys.cells(Command.Camera.at())[1].is_empty()
+        g.board.cursor = CONTROLS_RESET
+        strike_key(mut g, KEY_ENTER)
+        assert g.keys.to_text() == Keys {}.to_text() && g.help
+        g.board.cursor = CONTROLS_BACK
+        strike_key(mut g, KEY_ENTER)
+        assert !g.help
+    }
+}
+
+test "controller buttons change as well" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = flying_game(0)
+        g.open_controls()
+        pick_slot(mut g, .Map, 2)
+        assert !g.board.catching
+        g.board = Board { cursor: Command.Map.at(), slot: 2 }
+        strike_pad(mut g, PAD_A)
+        assert g.board.catching
+        strike_pad(mut g, PAD_LS)
+        assert g.keys.cells(Command.Map.at())[2] == "L stick" && g.keys.cells(Command.Camera.at())[3].is_empty()
+        strike_pad(mut g, PAD_B)
+        assert !g.help
+        strike_pad(mut g, PAD_LS)
+        assert g.chart.open
+        strike_pad(mut g, PAD_B)
+        assert !g.chart.open && g.screen is .Flying
+    }
+}
+
+test "the arrows reach every slot of the controls page" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = flying_game(0)
+        g.open_controls()
+        for _ in 0..12u64 { strike_key(mut g, KEY_RIGHT) }
+        assert g.board.cursor == 0 && g.board.slot == 0
+        for _ in 0..4u64 { strike_key(mut g, KEY_RIGHT) }
+        assert g.board.cursor == Command.Camera.at()
+        strike_key(mut g, KEY_LEFT)
+        assert g.board.cursor == 0 && g.board.slot == 3
+        strike_key(mut g, KEY_UP)
+        assert g.board.cursor == CONTROLS_BACK
+        strike_key(mut g, KEY_LEFT)
+        assert g.board.cursor == CONTROLS_RESET
+    }
+}
+
+test "in a fight, weapons win the keys they share" {
+    let k = Keys {}
+    let i = Input {}
+    i.down[KEY_SPACE] = true
+    i.pressed[KEY_SPACE] = true
+    assert k.held(i, .Brake, false) && !k.held(i, .Brake, true) && k.hit(i, .Launch, true)
+    let _ = k.bind(Command.Launch.at(), 0, 71)
+    let g = Input {}
+    g.pressed['G'] = true
+    assert k.hit(g, .Gear, false) && !k.hit(g, .Gear, true) && k.hit(g, .Launch, true)
+    // Space is free again.
+    assert k.held(i, .Brake, true)
+    // The menus keep their own keys.
+    let _ = k.bind(Command.Restart.at(), 0, 87)
+    let up = Input {}
+    up.pressed['W'] = true
+    assert k.hit(up, .Restart, false) && !k.shortcut(up, .Restart)
+}
+
+test "controls are saved, and damaged files are harmless" {
+    provide { std.sys.MemFs } {
+        assert Keys.load("home/BloodFlight").to_text() == Keys {}.to_text()
+        let k = Keys {}
+        let _ = k.bind(Command.Map.at(), 1, 113)
+        let _ = k.bind(Command.Flares.at(), 3, 0x80)
+        assert k.save("home/BloodFlight")
+        let back = Keys.load("home/BloodFlight")
+        assert back.to_text() == k.to_text() && back.cells(Command.Map.at())[1] == "F2"
+    }
+    assert Keys.from_text("gear=\nmap=1 2\nnonsense\nfire=a b c d\ngear=99999999 0 0 0\n").to_text() == Keys {}.to_text()
+    // Escape and buttons that do not exist are left out.
+    assert Keys.from_text("gear=27 71 3 0\r\n").cells(Command.Gear.at())[0].is_empty()
+    assert Keys.from_text("gear=27 71 3 0\r\n").label(.Gear) == "G"
+}
+
+test "the map opens on M, holds the flight and sets a waypoint" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = flying_game(0)
+        for _ in 0..30u64 { g.update(Input { focused: true }, FRAME) }
+        let at = g.state.pos
+        strike_key(mut g, 'M')
+        assert g.chart.open && g.halted()
+        for _ in 0..30u64 { g.update(Input { focused: true }, FRAME) }
+        assert g.state.pos == at
+        // The wheel zooms at the pointer: what is under it stays there.
+        let spot: (f32, f32) = (0.2, -0.1)
+        let before = g.chart.under(spot)
+        g.update(Input { focused: true, wheel: 5.0, pointer: .Some(spot) }, FRAME)
+        assert g.chart.zoom > 2.0 && g.chart.under(spot).distance(before) < 5.0
+        // A drag moves the map with the pointer and sets nothing.
+        let hold = Input { focused: true, pointer: .Some(spot) }
+        hold.down[KEY_LMB] = true
+        hold.pressed[KEY_LMB] = true
+        g.update(hold, FRAME)
+        hold.pressed[KEY_LMB] = false
+        hold.pointer = .Some((0.1, 0.0))
+        g.update(hold, FRAME)
+        g.update(Input { focused: true, pointer: .Some((0.1, 0.0)) }, FRAME)
+        assert g.waypoint is .None && g.chart.under((0.1, 0.0)).distance(before) < 5.0
+        // A click does.
+        hold.pressed[KEY_LMB] = true
+        g.update(hold, FRAME)
+        assert g.waypoint is .None
+        g.update(Input { focused: true, pointer: .Some((0.1, 0.0)) }, FRAME)
+        let mark = g.waypoint ?? math.Vec3 {}
+        assert math.Vec3.new(mark.x - before.x, 0.0, mark.z - before.z).length() < 1000.0
+        strike_key(mut g, KEY_RMB)
+        assert g.waypoint is .None
+        // Beside an airport it lands on the airport.
+        let field = g.world.airports[1].pos
+        g.chart.at = field.add(math.Vec3.new(50.0, 0.0, 50.0))
+        strike_key(mut g, KEY_ENTER)
+        assert (g.waypoint ?? math.Vec3 {}).distance(field) < 30.0
+        strike_key(mut g, 'M')
+        assert !g.chart.open && g.waypoint.is_some()
+        // Getting there clears it.
+        g.waypoint = .Some(g.state.pos)
+        g.update(Input { focused: true }, FRAME)
+        assert g.waypoint is .None && g.notice == "Waypoint reached"
+    }
+}
+
+test "the map stays on the island and shows every kind of mission" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        for mission in 0..MISSIONS.len() {
+            let g = flying_game(mission)
+            for _ in 0..360u64 { g.update(Input { focused: true }, FRAME) }
+            g.open_chart()
+            let push = Input { focused: true }
+            push.down['D'] = true
+            push.down['W'] = true
+            for _ in 0..600u64 { g.update(push, FRAME) }
+            assert g.chart.at.x == flight.world.HALF && g.chart.at.z == -flight.world.HALF
+            let v = g.chart_view(.None, false)
+            assert v.airports.len() == 4 && (v.next.is_some() || v.marks.len() > 0)
+        }
+        // From the pause menu it goes back there.
+        let g = flying_game(2)
+        g.pause()
+        g.cursor = 1
+        strike_key(mut g, KEY_ENTER)
+        assert g.chart.open
+        strike_key(mut g, KEY_ESC)
+        assert !g.chart.open && g.screen is .Paused
+    }
+}

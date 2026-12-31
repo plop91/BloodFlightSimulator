@@ -12,7 +12,7 @@ enum Act {
 }
 
 const TITLE: [str; 5] = ["Fly", "Logbook", "Settings", "Controls", "Quit"]
-const PAUSE: [str; 6] = ["Resume", "Restart flight", "Settings", "Controls", "Change aircraft", "Main menu"]
+const PAUSE: [str; 7] = ["Resume", "Map", "Restart flight", "Settings", "Controls", "Change aircraft", "Main menu"]
 
 /// The menu row under the pointer.
 pub fn Zone.row(z: Zone) -> Option<u64> {
@@ -90,27 +90,28 @@ fn Game.title_input(mut g: Game, i: Input) {
         .Press(0) => g.screen = .Menu
         .Press(1) => g.logbook_open = true
         .Press(2) => g.open_settings()
-        .Press(3) => g.help = true
+        .Press(3) => g.open_controls()
         .Press(_) | .Back => g.quit = true
         _ => {}
     }
 }
 
 fn Game.pause_input(mut g: Game, i: Input) {
-    if i.hit('P') || i.pad.hit(PAD_START) {
+    if g.keys.shortcut(i, .Pause) || i.pad.hit(PAD_START) {
         g.screen = .Flying
         return
     }
-    if i.hit('R') || i.pad.hit(PAD_BACK) {
+    if g.keys.shortcut(i, .Restart) {
         g.begin()
         return
     }
     match i.walk(mut g.cursor, PAUSE.len()) {
         .Press(0) | .Back => g.screen = .Flying
-        .Press(1) => g.begin()
-        .Press(2) => g.open_settings()
-        .Press(3) => g.help = true
-        .Press(4) => g.open_menu()
+        .Press(1) => g.open_chart()
+        .Press(2) => g.begin()
+        .Press(3) => g.open_settings()
+        .Press(4) => g.open_controls()
+        .Press(5) => g.open_menu()
         .Press(_) => g.open_title()
         _ => {}
     }
@@ -146,7 +147,7 @@ pub fn Game.title_view(g: Game, gamepad: bool) -> flight.render.ListView {
 pub fn Game.pause_view(g: Game, gamepad: bool) -> flight.render.ListView {
     flight.render.ListView {
         title: "Paused", items: plain(PAUSE), cursor: g.cursor
-        hint: if gamepad { "A: select    B: resume    Back: restart" } else { "Enter: select    Esc or P: resume    R: restart" }
+        hint: if gamepad { "A: select    B: resume    Back: restart" } else { "Enter: select    Esc or ${g.keys.label(.Pause)}: resume    ${g.keys.label(.Restart)}: restart" }
     }
 }
 

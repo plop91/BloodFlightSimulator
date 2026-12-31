@@ -16,6 +16,8 @@ pub struct RaceTag {
 }
 
 pub struct RaceView {
+    /// The key that restarts.
+    pub again: str = "R"
     pub title: str = ""
     pub place: u64 = 1
     pub field: u64 = 1
@@ -145,5 +147,5 @@ pub fn race_results(mut c: Canvas, v: RaceView, note: str) {
     }
     let extra = if v.penalty > 0.0 { "Time includes ${whole(v.penalty)} s for missed rings." } else { "" }
     c.text(left, at + c.px(6.0), c.px(20.0), .Left, AMBER, if note.is_empty() { extra } else { note })
-    c.text(left, y + h - c.px(36.0), c.px(18.0), .Left, DIM, "R: race again    Esc: menu")
+    c.text(left, y + h - c.px(36.0), c.px(18.0), .Left, DIM, "${v.again}: race again    Esc: menu")
 }

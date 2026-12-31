@@ -18,8 +18,12 @@ pub const KEY_LEFT: u64 = 37
 pub const KEY_UP: u64 = 38
 pub const KEY_RIGHT: u64 = 39
 pub const KEY_DOWN: u64 = 40
-pub const KEY_F1: u64 = 112
-pub const KEY_F11: u64 = 122
+pub const KEY_BACKSPACE: u64 = 8
+pub const KEY_DELETE: u64 = 46
+pub const KEY_NUM_PLUS: u64 = 107
+pub const KEY_NUM_MINUS: u64 = 109
+pub const KEY_PLUS: u64 = 187
+pub const KEY_MINUS: u64 = 189
 
 pub const PAD_UP: u32 = 0x1
 pub const PAD_DOWN: u32 = 0x2
@@ -43,9 +47,6 @@ pub fn Input.hit(i: Input, key: u64) -> bool { i.pressed[key] }
 pub fn Gamepad.hit(p: Gamepad, bit: u32) -> bool { (p.pressed & bit) != 0 }
 
 pub fn Gamepad.held(p: Gamepad, bit: u32) -> bool { (p.buttons & bit) != 0 }
-
-/// The fly-by-wire override is held: Alt, or both shoulder buttons.
-pub fn Input.overrides(i: Input) -> bool { i.down[KEY_ALT] || (i.pad.held(PAD_LB) && i.pad.held(PAD_RB)) }
 
 /// What the mouse does in flight.
 @derive(Copy, Eq)
@@ -168,12 +169,12 @@ priv fn Hands.point(mut h: Hands, i: Input, rot: math.Quat, looking: bool, dt: f
 }
 
 /// Reads one frame of input. `looking` diverts the mouse and right stick to the camera. `combat`
-/// frees the space bar and gamepad buttons that `Triggers` needs.
-pub fn Hands.update(mut h: Hands, i: Input, spec: AircraftSpec, s: AircraftState, d: FlightData, looking: bool, combat: bool, dt: f32) {
+/// frees the keys and gamepad buttons that `Triggers` needs.
+pub fn Hands.update(mut h: Hands, i: Input, keys: Keys, spec: AircraftSpec, s: AircraftState, d: FlightData, looking: bool, combat: bool, dt: f32) {
     let c = h.controls
-    h.key_pitch = ramp(h.key_pitch, axis(i.down['W'] || i.down[KEY_UP], i.down['S'] || i.down[KEY_DOWN]), dt)
-    h.key_roll = ramp(h.key_roll, axis(i.down['A'] || i.down[KEY_LEFT], i.down['D'] || i.down[KEY_RIGHT]), dt)
-    h.key_yaw = ramp(h.key_yaw, axis(i.down['Q'] || i.pad.held(PAD_LB), i.down['E'] || i.pad.held(PAD_RB)), dt)
+    h.key_pitch = ramp(h.key_pitch, axis(keys.held(i, .PitchDown, combat), keys.held(i, .PitchUp, combat)), dt)
+    h.key_roll = ramp(h.key_roll, axis(keys.held(i, .RollLeft, combat), keys.held(i, .RollRight, combat)), dt)
+    h.key_yaw = ramp(h.key_yaw, axis(keys.held(i, .YawLeft, combat), keys.held(i, .YawRight, combat)), dt)
 
     // Whichever of the mouse and the controller moved last flies.
     if i.pad.lx.abs() + i.pad.ly.abs() > 0.05 {
@@ -194,20 +195,21 @@ pub fn Hands.update(mut h: Hands, i: Input, spec: AircraftSpec, s: AircraftState
     let pitch = std.f32.clamp(h.key_pitch + curve(h.mouse_y) - curve(i.pad.ly) * flip(h.invert_stick), -1.0, 1.0)
     let roll = std.f32.clamp(h.key_roll + curve(h.mouse_x) + curve(i.pad.lx), -1.0, 1.0)
 
-    let power = axis(i.down[KEY_CTRL], i.down[KEY_SHIFT]) + i.pad.rt - i.pad.lt
+    let power = axis(keys.held(i, .ThrottleDown, combat), keys.held(i, .ThrottleUp, combat)) + i.pad.rt - i.pad.lt
     c.throttle = clamp01(c.throttle + power * 0.8 * dt)
     // Holding the lever against its stop lights the afterburner.
     c.burner = c.throttle >= 1.0 && power > 0.3
-    if i.hit('F') || i.pad.hit(PAD_DOWN) { c.flaps = std.f32.min(c.flaps + 0.25, 1.0) }
-    if i.hit('V') || i.pad.hit(PAD_UP) { c.flaps = std.f32.max(c.flaps - 0.25, 0.0) }
-    if i.hit('G') || i.pad.hit(if combat { PAD_RS } else { PAD_B }) { c.gear_down = !c.gear_down }
-    let brake = i.down['B'] || (i.down[KEY_SPACE] && !combat) || (i.pad.held(PAD_A) && (!combat || d.on_ground))
+    if keys.hit(i, .FlapsDown, combat) { c.flaps = std.f32.min(c.flaps + 0.25, 1.0) }
+    if keys.hit(i, .FlapsUp, combat) { c.flaps = std.f32.max(c.flaps - 0.25, 0.0) }
+    if keys.hit(i, .Gear, combat) { c.gear_down = !c.gear_down }
+    // On the ground a controller brakes even with a button that also fires.
+    let brake = keys.held(i, .Brake, combat) || (d.on_ground && keys.padded(i, .Brake))
     // Parking brake: the start brake lets go once there is power.
     c.brake = if brake { 1.0 } else if c.throttle > 0.08 || d.ground_speed > 2.0 { 0.0 } else { c.brake }
-    let trim = axis(i.down[KEY_PGUP] || (!combat && i.pad.held(PAD_LEFT)), i.down[KEY_PGDN] || (!combat && i.pad.held(PAD_RIGHT)))
+    let trim = axis(keys.held(i, .TrimDown, combat), keys.held(i, .TrimUp, combat))
     c.trim = std.f32.clamp(c.trim + trim * 0.25 * dt, -1.0, 1.0)
 
-    c.unlimited = i.overrides()
+    c.unlimited = keys.overrides(i, combat)
     c.pitch = pitch
     c.roll = roll
     c.yaw = h.key_yaw
@@ -249,15 +251,15 @@ pub struct Triggers {
     pub gaze: bool = false
 }
 
-pub fn Input.triggers(i: Input) -> Triggers {
+pub fn Input.triggers(i: Input, keys: Keys) -> Triggers {
     Triggers {
-        gun: i.down[KEY_LMB] || i.down['X'] || i.pad.held(PAD_A)
-        launch: i.hit(KEY_SPACE) || i.hit(KEY_ENTER) || i.hit(KEY_MMB) || i.pad.hit(PAD_B)
-        flare: i.hit('Z') || i.pad.hit(PAD_X)
-        next_target: i.hit(KEY_TAB) || i.pad.hit(PAD_LEFT)
-        pick: if i.hit('1') { .Some(.Gun) } else if i.hit('2') { .Some(.Heat) } else if i.hit('3') { .Some(.Radar) } else if i.hit('4') { .Some(.Bomb) } else if i.hit('5') { .Some(.Rocket) } else { .None }
-        cycle: i.pad.hit(PAD_RIGHT)
-        gaze: i.down['Y'] || i.pad.held(PAD_Y)
+        gun: keys.held(i, .Fire, true)
+        launch: keys.hit(i, .Launch, true)
+        flare: keys.hit(i, .Flares, true)
+        next_target: keys.hit(i, .NextTarget, true)
+        pick: if keys.hit(i, .Gun, true) { .Some(.Gun) } else if keys.hit(i, .Heat, true) { .Some(.Heat) } else if keys.hit(i, .Radar, true) { .Some(.Radar) } else if keys.hit(i, .Bombs, true) { .Some(.Bomb) } else if keys.hit(i, .Rockets, true) { .Some(.Rocket) } else { .None }
+        cycle: keys.hit(i, .CycleWeapon, true)
+        gaze: keys.held(i, .LookTarget, true)
     }
 }
 
