@@ -136,6 +136,9 @@ priv fn roll_out(s: flight.AircraftSpec, st: flight.AircraftState, d: flight.Fli
     out.yaw = std.f32.clamp(4.0 * flight.wrap_angle(heading - d.heading) + 1.5 * st.omega.y, -1.0, 1.0)
     out.roll = std.f32.clamp(-3.0 * d.bank, -0.6, 0.6)
     let climb = std.f32.min(std.f32.asin(std.f32.clamp(aim.y, -1.0, 1.0)), 0.18)
-    out.pitch = if climb > 0.02 && d.airspeed > s.v_rotate { std.f32.clamp(4.0 * (climb - d.pitch) - st.omega.x, -0.2, 0.9) } else { 0.0 }
+    out.pitch = if climb > 0.02 && d.airspeed > s.v_rotate { std.f32.clamp(4.0 * (climb - d.pitch) - st.omega.x, -0.2, 0.9) } else if d.pitch > 0.02 {
+        // After a landing, let the nose down gently.
+        std.f32.clamp(6.0 * (-0.06 - st.omega.x), -0.2, 0.9)
+    } else { 0.0 }
     out
 }

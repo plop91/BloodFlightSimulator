@@ -1,0 +1,54 @@
+/// Race medals: times to beat on each circuit in each aircraft.
+namespace flight
+
+@derive(Copy, Eq)
+pub enum Medal { Nothing, Bronze, Silver, Gold }
+
+/// Seconds the built-in pilot needs at full effort, by circuit and aircraft.
+priv const PAR: [[f32; 5]; 3] = [
+    [290.0, 222.0, 322.0, 215.0, 245.0],
+    [380.0, 309.0, 440.0, 325.0, 318.0],
+    [290.0, 239.0, 323.0, 238.0, 257.0],
+]
+
+pub fn Medal.name(m: Medal) -> str {
+    match m {
+        .Nothing => ""
+        .Bronze => "Bronze"
+        .Silver => "Silver"
+        .Gold => "Gold"
+    }
+}
+
+/// The slowest time that earns `m`.
+pub fn Medal.time(m: Medal, track: u64, aircraft: u64) -> f32 {
+    let share: f32 = match m {
+        .Nothing => 1000.0
+        .Bronze => 1.35
+        .Silver => 1.15
+        .Gold => 1.03
+    }
+    PAR[track][aircraft] * share
+}
+
+/// What a race time is worth; negative times mean no race.
+pub fn medal(track: u64, aircraft: u64, time: f32) -> Medal {
+    if time < 0.0 { return .Nothing }
+    for m in [Medal.Gold, .Silver, .Bronze] {
+        if time <= m.time(track, aircraft) { return m }
+    }
+    .Nothing
+}
+
+/// The medal held and the next one's time, such as "Silver medal. Gold needs 4:12.35". Empty for gold's next.
+pub fn medal_line(track: u64, aircraft: u64, best: f32) -> str {
+    let have = medal(track, aircraft, best)
+    let next: Medal = match have {
+        .Nothing => .Bronze
+        .Bronze => .Silver
+        _ => .Gold
+    }
+    if have is .Gold { return "Gold medal" }
+    let goal = "${next.name()} needs ${flight.render.race_time(next.time(track, aircraft))}"
+    if have is .Nothing { goal } else { "${have.name()} medal. $goal" }
+}

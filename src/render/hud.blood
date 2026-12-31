@@ -34,6 +34,8 @@ pub struct HudView {
     pub notice: str = ""
     /// Virtual stick position (roll, pitch) while flying by mouse.
     pub stick: Option<(f32, f32)> = .None
+    /// Whether warnings may flash; not once the flight is over.
+    pub alarms: bool = true
 }
 
 /// Draws the whole flight display except the minimap and gate marker.
@@ -379,7 +381,7 @@ priv fn sinking(v: HudView) -> bool {
 /// The most urgent thing the pilot should know, if any.
 pub fn warning(v: HudView) -> Option<str> {
     let d = v.data
-    if !(v.state.crash is .None) { return .None }
+    if !v.alarms || !(v.state.crash is .None) { return .None }
     if sinking(v) { return .Some("PULL UP") }
     if v.controls.unlimited && v.spec.fbw && !d.on_ground {
         // The override does nothing while it would break the aircraft.

@@ -24,6 +24,8 @@ pub struct MenuView {
     pub cursor: u64 = 0
     /// Show gamepad hints instead of keyboard ones.
     pub gamepad: bool = false
+    /// The line under the title.
+    pub note: str = ""
 }
 
 pub fn menu(mut c: Canvas, m: MenuView) {
@@ -36,7 +38,7 @@ pub fn menu(mut c: Canvas, m: MenuView) {
     let y = c.height * 0.5 - c.px(484.0)
     c.text(x, y + c.px(34.0), c.px(54.0), .Left, WHITE, "BLOOD")
     c.text(x + c.text_width("BLOOD ", c.px(54.0)), y + c.px(34.0), c.px(54.0), .Left, RED, "FLIGHT")
-    c.text(x, y + c.px(78.0), c.px(19.0), .Left, DIM, "Pick an aircraft and take off.")
+    c.text(x, y + c.px(78.0), c.px(19.0), .Left, DIM, m.note)
     y += c.px(108.0)
     let active = m.cursor == 0
     for i in 0..m.aircraft.len() {

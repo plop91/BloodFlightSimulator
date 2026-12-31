@@ -126,7 +126,8 @@ priv fn wheel(
         c.crash = .Terrain
         return
     }
-    if v.y < -HARD_LANDING {
+    // The nose may drop onto its wheel faster than the aircraft may come down.
+    if v.y < -HARD_LANDING * (if nose && st.vel.y > -HARD_LANDING { 1.8f32 } else { 1.0 }) {
         c.crash = .HardLanding
         return
     }
@@ -293,7 +294,9 @@ priv fn substep(
     let ground = Contact {}
     if agl < 0.5 * s.length + 0.5 * s.span {
         if st.gear > 0.9 {
-            let brake = flight.clamp01(c.brake)
+            // The brakes ease off when the nose digs in, before the aircraft tips over it.
+            let nose_down = -st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }).y
+            let brake = flight.clamp01(c.brake) * (1.0 - std.f32.smoothstep(0.03, 0.12, nose_down))
             wheel(s, w, st, spin, 0.0, brake, mut ground)
             wheel(s, w, st, spin, -1.0, brake, mut ground)
             wheel(s, w, st, spin, 1.0, brake, mut ground)

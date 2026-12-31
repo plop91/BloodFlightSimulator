@@ -34,6 +34,8 @@ pub struct RaceView {
     pub tow: bool = false
     pub wrecked: bool = false
     pub finished: bool = false
+    /// The medal won, or the time that earns the next one.
+    pub medal: str = ""
     pub rows: Vec<RaceRow> = []
     pub tags: Vec<RaceTag> = []
 }
@@ -127,7 +129,8 @@ pub fn race_results(mut c: Canvas, v: RaceView, note: str) {
     let right = x + w - c.px(48.0)
     c.text(left, y + c.px(62.0), c.px(42.0), .Left, tone, if v.field == 1 { "Time trial" } else if v.place == 1 { "You won" } else { "You finished ${ordinal(v.place)}" })
     c.rect(left, y + c.px(96.0), c.px(56.0), c.px(4.0), tone)
-    c.text(right, y + c.px(62.0), c.px(22.0), .Right, DIM, v.title)
+    c.text(right, y + c.px(56.0), c.px(22.0), .Right, DIM, v.title)
+    c.text(right, y + c.px(90.0), c.px(18.0), .Right, AMBER, v.medal)
     let at = y + c.px(140.0)
     c.text(right - c.px(190.0), at, c.px(17.0), .Right, DIM, "Time")
     c.text(right, at, c.px(17.0), .Right, DIM, "Best lap")

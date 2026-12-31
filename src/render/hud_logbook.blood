@@ -1,0 +1,66 @@
+/// The logbook page: rank, totals and race medals.
+namespace flight.render
+
+pub struct MedalRow {
+    pub track: str = ""
+    /// For each aircraft: 0 nothing, 1 bronze, 2 silver, 3 gold; and the best time.
+    pub cells: Vec<u32> = []
+    pub times: Vec<str> = []
+}
+
+pub struct LogbookView {
+    pub rank: str = ""
+    pub points: u64 = 0
+    pub next: str = ""
+    /// Way to the next rank, 0..1.
+    pub progress: f32 = 0.0
+    pub stats: Vec<(str, str)> = []
+    pub aircraft: Vec<str> = []
+    pub medals: Vec<MedalRow> = []
+}
+
+fn medal_color(m: u32) -> Color {
+    match m {
+        3 => Color { r: 1.0, g: 0.80, b: 0.22, a: 1.0 }
+        2 => Color { r: 0.80, g: 0.85, b: 0.90, a: 1.0 }
+        1 => Color { r: 0.85, g: 0.50, b: 0.25, a: 1.0 }
+        _ => WHITE.alpha(0.12)
+    }
+}
+
+pub fn logbook(mut c: Canvas, v: LogbookView) {
+    dim_screen(mut c, 0.55)
+    let w = c.px(1420.0)
+    let h = c.px(800.0)
+    let x = (c.width - w) * 0.5
+    let y = (c.height - h) * 0.5
+    c.panel(Rect { x, y, w, h }, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.94 })
+    let left = x + c.px(48.0)
+    let right = x + w - c.px(48.0)
+    c.text(left, y + c.px(56.0), c.px(40.0), .Left, ACCENT, "Logbook")
+    c.text(right, y + c.px(56.0), c.px(18.0), .Right, DIM, "Esc closes this")
+    c.text(left, y + c.px(128.0), c.px(34.0), .Left, WHITE, v.rank)
+    c.text(right, y + c.px(128.0), c.px(22.0), .Right, AMBER, "${v.points} points")
+    c.rect(left, y + c.px(160.0), right - left, c.px(8.0), WHITE.alpha(0.12))
+    c.rect(left, y + c.px(160.0), (right - left) * flight.clamp01(v.progress), c.px(8.0), ACCENT)
+    c.text(right, y + c.px(190.0), c.px(18.0), .Right, DIM, v.next)
+    let half = (v.stats.len() + 1) / 2
+    for i in 0..v.stats.len() {
+        let col = c.px((i / half).to_f32() * 690.0)
+        let row = y + c.px(242.0 + (i % half).to_f32() * 40.0)
+        c.text(left + col, row, c.px(21.0), .Left, DIM, v.stats[i].0)
+        c.text(left + col + c.px(610.0), row, c.px(21.0), .Right, WHITE, v.stats[i].1)
+    }
+    let top = y + c.px(500.0)
+    c.text(left, top, c.px(22.0), .Left, ACCENT, "Race medals")
+    for a in 0..v.aircraft.len() { c.text(left + c.px(400.0 + a.to_f32() * 205.0), top, c.px(18.0), .Center, DIM, v.aircraft[a]) }
+    for t in 0..v.medals.len() {
+        let row = top + c.px(62.0 + t.to_f32() * 74.0)
+        c.text(left, row, c.px(21.0), .Left, WHITE, v.medals[t].track)
+        for a in 0..v.medals[t].cells.len() {
+            let mid = left + c.px(400.0 + a.to_f32() * 205.0)
+            c.disc(mid, row - c.px(8.0), c.px(15.0), medal_color(v.medals[t].cells[a]))
+            c.text(mid, row + c.px(24.0), c.px(16.0), .Center, DIM, v.medals[t].times[a])
+        }
+    }
+}

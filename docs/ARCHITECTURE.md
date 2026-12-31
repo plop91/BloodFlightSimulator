@@ -40,6 +40,16 @@ flight.ai     Observation, Action, Env (reset/step), service Pilot
 
 `sim`, `world` and `ai` are pure and deterministic: the same inputs give the same flight.
 
+## Landing, medals and the logbook
+
+```text
+flight         Landing: watches an approach and judges it once the aircraft has slowed down
+               medal(track, aircraft, time) -> Medal     // PAR in app/medals.blood holds the times
+               Logbook: the career, saved as text; Game.book() enters a flight once, when it ends
+```
+
+After changing an aircraft's speed or a circuit, measure the `PAR` times again.
+
 ## Combat
 
 `src/combat/` (`flight.combat`) sits between `sim` and `ai`: pure, deterministic, no OS access. A
@@ -57,6 +67,7 @@ flight.combat  loadout(kind) -> Loadout
 flight.render  Effects: update(mut e, b: Battle, dt), then drawn by Scene with every fighter
                combat_hud(mut c, CombatView)
 flight         Mission: waves, scoring and the message feed; owns the Battle during a mission
+               fighters are the player, then `wingmen` friends, then the enemies
 flight.platform.Sound   gains gun fire, seeker tone, missile warning; Synth gains launch and explosion
 ```
 

@@ -11,7 +11,7 @@ enum Act {
     Slide(u64)
 }
 
-const TITLE: [str; 4] = ["Fly", "Settings", "Controls", "Quit"]
+const TITLE: [str; 5] = ["Fly", "Logbook", "Settings", "Controls", "Quit"]
 const PAUSE: [str; 6] = ["Resume", "Restart flight", "Settings", "Controls", "Change aircraft", "Main menu"]
 
 /// The menu row under the pointer.
@@ -88,8 +88,9 @@ fn Game.open_settings(mut g: Game) {
 fn Game.title_input(mut g: Game, i: Input) {
     match i.walk(mut g.cursor, TITLE.len()) {
         .Press(0) => g.screen = .Menu
-        .Press(1) => g.open_settings()
-        .Press(2) => g.help = true
+        .Press(1) => g.logbook_open = true
+        .Press(2) => g.open_settings()
+        .Press(3) => g.help = true
         .Press(_) | .Back => g.quit = true
         _ => {}
     }

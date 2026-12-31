@@ -81,6 +81,12 @@ test "every screen draws finite triangles at any size" {
             race_hud(mut c, v, math.Mat4.IDENTITY, v3(0.0, 0.0, 0.0))
             race_results(mut c, v, "New record lap!")
         }
+        for down in [false, true] {
+            let v = LandingView { title: "Eastmere", distance: 900.0, right: 4.0, above: -1.0, speed: 60.0, target_speed: 50.0, down, marks: 80, grade: "Fine landing", touch_along: -20.0 }
+            landing_hud(mut c, v)
+            landing_results(mut c, v)
+        }
+        logbook(mut c, LogbookView { rank: "Cadet", next: "More", progress: 0.4, stats: [("Flights", "3")], aircraft: ["Kestrel"], medals: [MedalRow { track: "Coast Ring", cells: [3], times: ["4:00.00"] }] })
         title(mut c, sample_list())
         list(mut c, sample_list())
         crashed(mut c, .Water)
@@ -128,6 +134,9 @@ test "warnings pick the most urgent problem" {
     v.data.vertical_speed = -40.0
     v.data.stalled = true
     assert (warning(v) ?? "") == "PULL UP"
+    v.alarms = false
+    assert warning(v) is .None
+    v.alarms = true
     v.data.agl = 2000.0
     assert (warning(v) ?? "") == "STALL"
     v.data.stalled = false

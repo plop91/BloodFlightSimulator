@@ -1,0 +1,198 @@
+/// Wingmen, the last stand, landings, medals and the logbook, through simulated input devices.
+namespace flight
+
+priv const BLINK: f32 = 1.0 / 60.0
+
+/// Points the mouse circle along `way`, as a player would.
+priv fn point(g: Game, way: math.Vec3) -> Input {
+    let i = Input { focused: true }
+    let seen = g.hands.aim.conjugate().mul_vec3(way.normalize_or_zero())
+    i.mouse_dx = std.f32.clamp(std.f32.atan2(seen.x, -seen.z) * 300.0, -40.0, 40.0)
+    i.mouse_dy = std.f32.clamp(-std.f32.asin(std.f32.clamp(seen.y, -1.0, 1.0)) * 300.0, -40.0, 40.0)
+    i
+}
+
+/// Flies the approach by mouse aim: down the path, a flare, and the brakes.
+priv fn land_it(mut g: Game) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    for step in 0..14400u64 {
+        if !(g.screen is .Flying) { return }
+        let l = g.landing
+        let (aside, along) = l.spot(g.state.pos)
+        let ahead = heading_dir(l.heading)
+        let right = math.Vec3.new(-ahead.z, 0.0, ahead.x)
+        let high = g.state.pos.y - g.spec.gear_height - l.field.pos.y
+        let left = std.f32.max(AIM_POINT - along, 0.0)
+        let reach = 4.0 * g.data.airspeed
+        // Where the path is a few seconds ahead, or almost level close to the ground.
+        let slope = if high < 0.32 * g.spec.v_approach { -0.012 } else { (std.f32.max(left - reach, 0.0) * 0.0524 - high) / reach }
+        let path = g.state.vel.scale(1.0 / std.f32.max(g.state.vel.length(), 1.0))
+        let nose = g.state.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+        let way = ahead.add(right.scale(std.f32.clamp(-aside / reach, -0.3, 0.3)))
+        way.y = slope
+        if !g.data.on_ground { way = way.normalize_or_zero().add(nose.sub(path)) } else { way.y = 0.0 }
+        let i = point(g, way)
+        let fast = g.data.airspeed > 1.12 * g.spec.v_approach || high < 0.2 * g.spec.v_approach
+        i.down[if fast { KEY_CTRL } else { KEY_SHIFT }] = true
+        if g.data.on_ground { i.down['B'] = true }
+        g.update(i, BLINK)
+    }
+}
+
+test "every aircraft can be landed by mouse aim, and gets its marks" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        let done: u64 = 0
+        for aircraft in 0..5u64 {
+            for start in 0..4u64 {
+                g.setup = Setup { aircraft, mission: 6, start, weather: 0 }
+                g.begin()
+                assert g.landing.on && !g.in_combat() && g.approach_rings().len() == 4
+                land_it(mut g)
+                let v = g.landing_view()
+                let _ = dbg("LAND $aircraft $start marks ${v.marks} sink ${v.touch_sink} aside ${v.touch_aside} along ${v.touch_along} time ${g.flown} crash ${g.screen is .Crashed}")
+                assert g.screen is .Results && v.marks > 50
+                done += 1
+                assert g.logbook.landings == done
+            }
+        }
+        assert g.logbook.best_landing >= 78
+        // The AI pilot has no business here.
+        g.begin()
+        let i = Input { focused: true }
+        i.pressed['T'] = true
+        g.update(i, BLINK)
+        assert !g.ai && !g.notice.is_empty()
+    }
+}
+
+test "landings are marked for where, how softly and how straight" {
+    let l = Landing { field: Airport {}, sink: 0.7, along: AIM_POINT }
+    assert l.judge(0.0, 900.0) == 100
+    let hard = Landing { sink: 3.0, ..l }
+    let wide = Landing { aside: 10.0, ..l }
+    let long = Landing { along: 900.0, ..l }
+    let bounced = Landing { touches: 3, ..l }
+    for x in [hard, wide, long, bounced] { assert x.judge(0.0, 900.0) < 90 && x.judge(0.0, 900.0) > 40 }
+    assert Landing { aside: 60.0, ..l }.judge(0.0, 900.0) == 0
+    // Rolling off the tarmac afterwards costs marks too.
+    assert l.judge(60.0, 900.0) == 80
+}
+
+test "wingmen join, keep formation, fight, and are replaced" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 2, enemies: 2, wingmen: 2, start: 4, weather: 0 }
+        g.begin()
+        for _ in 0..240u64 { g.update(Input {}, BLINK) }
+        assert g.mission.wave == 1 && g.mission.battle.fighters.len() == 5 && g.mission.enemies_left() == 2
+        assert g.mission.name_of(1) == "Falcon 1" && g.mission.name_of(3) == "Bandit 1"
+        g.gaze = true
+        let at = g.gaze_at() ?? math.Vec3.ZERO
+        assert at.distance(g.mission.battle.fighters[3].state.pos) < 1.0 || at.distance(g.mission.battle.fighters[4].state.pos) < 1.0
+        // With nobody left to fight they come back to the player.
+        for k in 3..5u64 { g.mission.battle.fighters[k].status = .Wreck }
+        g.mission.battle.fighters[2].status = .Wreck
+        for _ in 0..290u64 {
+            g.update(Input {}, BLINK)
+            if g.mission.wave == 1 { assert g.mission.battle.fighters[1].state.pos.distance(g.state.pos) < 900.0 }
+        }
+        for _ in 0..60u64 { g.update(Input {}, BLINK) }
+        assert g.mission.wave == 2 && g.mission.battle.fighters.len() == 5
+        for k in 1..3u64 { assert g.mission.battle.fighters[k].status is .Flying && g.mission.battle.fighters[k].id.to_u64() == k }
+        // Nobody brings friends to a race or a target practice.
+        for mission in [0u64, 1, 4, 6] {
+            g.setup.mission = mission
+            g.begin()
+            assert g.mission.wingmen == 0
+        }
+    }
+}
+
+test "wingmen win fights" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 2, enemies: 2, wingmen: 2, start: 4, weather: 0 }
+        g.begin()
+        let scored: u64 = 0
+        for _ in 0..10800u64 {
+            // The player flies straight on and does nothing.
+            g.update(Input {}, BLINK)
+            if !(g.screen is .Flying) { break }
+            for f in g.mission.battle.fighters { if f.team is .Blue && f.id > 0 { scored += f.kills.to_u64() } }
+            if g.mission.wave >= 2 { break }
+        }
+        assert scored > 0 && g.mission.wave >= 2
+    }
+}
+
+test "a last stand gets harder until it ends, and the logbook remembers" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 5, enemies: 1, start: 4, weather: 0 }
+        g.begin()
+        let top: u64 = 0
+        for _ in 0..12000u64 {
+            g.update(Input {}, BLINK)
+            if g.mission.wave > top {
+                top = g.mission.wave
+                assert g.mission.enemies_left() == std.num.min(1 + (top - 1) / 2, 6)
+                assert (g.mission.level() is .Rookie) == (top <= 3) && (g.mission.level() is .Ace) == (top > 6)
+                if top == 8 { break }
+            }
+            for k in 1..g.mission.battle.fighters.len() { g.mission.battle.fighters[k].status = .Wreck }
+            g.mission.battle.fighters[0].health = 0.5
+        }
+        assert top == 8 && g.mission.verdict is .Pending && g.mission.cleared() == 7
+        // Patched up, not made new.
+        assert g.mission.player().health > 0.85 && g.mission.player().health < 0.95
+        let score = g.mission.score()
+        assert score == 7 * 100 * 2
+        g.mission.battle.fighters[0].status = .Falling
+        for _ in 0..900u64 { g.update(Input {}, BLINK) }
+        assert g.screen is .Results && !g.results_view().victory && g.results_view().waves == 7
+        g.open_menu()
+        assert g.logbook.best_wave == 7 && g.logbook.best[5] == score && g.logbook.losses == 1 && g.logbook.flights == 1
+        g.open_title()
+        assert g.logbook.flights == 1
+        g.begin()
+        assert g.best == score
+    }
+}
+
+test "flights the AI helped with stay out of the logbook" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for (ai, counted) in [(true, 0u64), (false, 1)] {
+            g.setup = Setup { aircraft: 4, mission: 0, start: 4, weather: 0, ai }
+            g.begin()
+            for _ in 0..600u64 { g.update(Input {}, BLINK) }
+            g.open_menu()
+            assert g.logbook.flights == counted
+        }
+        assert g.logbook.seconds > 9.0
+    }
+}
+
+test "the logbook survives a restart, and ranks rise" {
+    let l = Logbook { flights: 12, seconds: 3600.0, kills: 40, razed: 9, losses: 3, wins: 2, races: 4, race_wins: 1, landings: 6, best_landing: 93, best_wave: 5 }
+    l.best[2] = 1200
+    assert Logbook {}.rank() == "Cadet" && l.points() == 645 && l.rank() == "Flight Lieutenant"
+    provide { std.sys.MemFs } {
+        assert Logbook.load("home").flights == 0
+        assert l.save("home")
+        let back = Logbook.load("home")
+        assert back.to_text() == l.to_text() && back.best[2] == 1200 && back.best_landing == 93
+    }
+    assert Logbook.from_text("kills=many\n=\nflights=-3\nbest_landing=900\nbest9=4\n").kills == 0
+}
+
+test "medals go to faster times" {
+    for t in 0..flight.world.TRACKS {
+        for a in 0..5u64 {
+            assert Medal.Gold.time(t, a) < Medal.Silver.time(t, a) && Medal.Silver.time(t, a) < Medal.Bronze.time(t, a)
+            assert medal(t, a, Medal.Gold.time(t, a)) is .Gold && medal(t, a, Medal.Bronze.time(t, a) + 0.1) is .Nothing
+        }
+    }
+    assert medal(0, 0, -1.0) is .Nothing && medal_line(0, 0, 10.0) == "Gold medal"
+    assert medal_line(0, 4, 270.0).starts_with("Silver medal. Gold needs ")
+}

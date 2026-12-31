@@ -13,6 +13,18 @@ pub enum MissionKind {
     Strike
     /// Laps through rings against the clock and other pilots. `Race` runs it; it is never a `Mission`.
     Race
+    /// Waves without end, each a little harder.
+    Survival
+    /// A final approach to judge. `Landing` runs it; it is never a `Mission`.
+    Landing
+}
+
+/// Whether the mission is a battle.
+pub fn MissionKind.fights(k: MissionKind) -> bool {
+    match k {
+        .Practice | .Dogfight | .Strike | .Survival => true
+        _ => false
+    }
 }
 
 @derive(Copy, Eq)
@@ -23,6 +35,8 @@ pub struct Mission {
     pub skill: flight.combat.Skill = .Rookie
     /// Opponents in the first wave; for a strike, fighters on patrol at each target.
     pub enemies: u64 = 1
+    /// Friends, who hold the places after the player's in `battle.fighters`.
+    pub wingmen: u64 = 0
     pub battle: flight.combat.Battle = flight.combat.Battle {}
     pub wave: u64 = 0
     pub verdict: Verdict = .Pending
@@ -53,6 +67,8 @@ pub const WAVES: u64 = 3
 priv const FEED_AGE: f32 = 6.0
 /// Longest wait for wreckage to land before the next wave, seconds.
 priv const SETTLE: f32 = 15.0
+/// Share of the damage repaired between the waves of a last stand.
+priv const PATCH: f32 = 0.4
 priv const THINK_HZ: f32 = 30.0
 /// Nobody attacks a player lower than this before the first wave, metres above the ground.
 priv const SAFE_AGL: f32 = 120.0
@@ -104,14 +120,32 @@ pub fn Mission.left(m: Mission) -> u64 {
     n
 }
 
-pub fn Mission.waves(m: Mission) -> u64 { if m.kind is .Free { 0 } else { WAVES } }
+/// Waves to clear; none for a free flight, and no last one in a last stand.
+pub fn Mission.waves(m: Mission) -> u64 {
+    match m.kind {
+        .Free => 0
+        .Survival => 1000000
+        _ => WAVES
+    }
+}
+
+/// How good this wave's opponents are: in a last stand, better every third wave.
+pub fn Mission.level(m: Mission) -> flight.combat.Skill {
+    if !(m.kind is .Survival) { return m.skill }
+    let base: u64 = match m.skill { .Rookie => 0, .Veteran => 1, .Ace => 2 }
+    match base + (std.num.max(m.wave, 1) - 1) / 3 {
+        0 => .Rookie
+        1 => .Veteran
+        _ => .Ace
+    }
+}
 
 pub fn Mission.name_of(m: Mission, id: u32) -> str {
     if flight.combat.is_site(id) {
         let i = (id - flight.combat.SITE_IDS).to_u64()
         return if i < m.battle.sites.len() { site_name(m.battle.sites[i].kind) } else { "Ground fire" }
     }
-    if id == 0 { "You" } else if m.kind is .Practice { "Drone $id" } else { "Bandit $id" }
+    if id == 0 { "You" } else if m.kind is .Practice { "Drone $id" } else if id.to_u64() <= m.wingmen { "Falcon $id" } else { "Bandit ${id.to_u64() - m.wingmen}" }
 }
 
 /// Waves finished so far.
@@ -122,7 +156,8 @@ pub fn Mission.cleared(m: Mission) -> u64 {
 /// Points: drones are worth less than bandits, and better bandits more.
 pub fn Mission.score(m: Mission) -> u32 {
     let bonus: u32 = if m.kind is .Practice { 1 } else { match m.skill { .Rookie => 2, .Veteran => 4, .Ace => 6 } }
-    (m.player().kills * 50 + m.points) * bonus
+    let stand: u32 = if m.kind is .Survival { m.cleared().to_u32() * 100 } else { 0 }
+    (m.player().kills * 50 + m.points + stand) * bonus
 }
 
 /// Such as "Wave 2 of 3, 3 left".
@@ -131,6 +166,7 @@ pub fn Mission.summary(m: Mission) -> str {
     if m.wave == 0 { return if m.player().data.agl > SAFE_AGL { "Get ready" } else { "Take off and climb" } }
     let left = m.left()
     if m.kind is .Strike { return if left == 0 { "${m.area} destroyed" } else { "Target ${m.wave} of $WAVES: ${m.area}, $left left" } }
+    if m.kind is .Survival { return if left == 0 { "Wave ${m.wave} cleared" } else { "Wave ${m.wave}, $left left" } }
     if left == 0 { "Wave ${m.wave} of $WAVES cleared" } else { "Wave ${m.wave} of $WAVES, $left left" }
 }
 
@@ -151,9 +187,29 @@ priv fn Mission.opponent(m: Mission, i: u64) -> AircraftKind {
 
 /// Brings on the next wave ahead of the player, rearming and repairing them first.
 priv fn Mission.spawn_wave(mut m: Mission, w: flight.world.World) {
-    if m.wave > 0 { m.renew() }
+    if m.wave > 0 {
+        let hurt = m.player()
+        m.renew()
+        // Rearmed, but in a last stand only patched up.
+        if m.kind is .Survival {
+            m.battle.fighters[0].health = std.f32.min(hurt.health + PATCH, 1.0)
+            m.battle.fighters[0].engine_health = std.f32.min(hurt.engine_health + PATCH, 1.0)
+            m.battle.fighters[0].control_health = std.f32.min(hurt.control_health + PATCH, 1.0)
+        }
+    }
     let me = m.player()
+    let friends: Vec<flight.combat.Fighter> = []
+    for i in 1..=m.wingmen {
+        // Survivors fly on; others are replaced, coming up beside the player.
+        let state = if i < m.battle.fighters.len() && m.battle.fighters[i].team is .Blue && m.battle.fighters[i].status is .Flying { m.battle.fighters[i].state } else {
+            let pos = m.station(i)
+            pos.y = std.f32.max(pos.y, std.f32.max(w.ground(pos.x, pos.z), 0.0) + 300.0)
+            flight.sim.spawn_air(me.spec, pos, me.data.heading, std.f32.max(me.data.airspeed, 0.8 * me.spec.v_cruise))
+        }
+        friends.push(m.outfit(flight.combat.fighter(i.to_u32(), .Blue, me.kind, state)))
+    }
     m.battle.fighters.truncate(1)
+    for f in friends { m.battle.fighters.push(f) }
     // Shots in the air name their shooter by index, and the lists are about to change.
     m.battle.missiles.clear()
     m.battle.bullets.clear()
@@ -184,7 +240,33 @@ priv fn Mission.spawn_wave(mut m: Mission, w: flight.world.World) {
         let state = flight.sim.spawn_air(spec, pos, wrap_angle(heading), spec.v_cruise * 0.9)
         m.spawn_foe(kind, state)
     }
-    m.say(if m.kind is .Practice { "Targets ahead: $count" } else { "Wave ${m.wave} of $WAVES: $count hostile" }, .Neutral)
+    m.say(if m.kind is .Practice { "Targets ahead: $count" } else if m.kind is .Survival { "Wave ${m.wave}: $count hostile" } else { "Wave ${m.wave} of $WAVES: $count hostile" }, .Neutral)
+}
+
+/// Wingman `i`'s place in formation: behind the player, right and left.
+priv fn Mission.station(m: Mission, i: u64) -> math.Vec3 {
+    let me = m.player()
+    let ahead = heading_dir(me.data.heading)
+    let side: f32 = if i % 2 == 1 { 1.0 } else { -1.0 }
+    me.state.pos.sub(ahead.scale(120.0)).add(math.Vec3.new(-ahead.z, 0.0, ahead.x).scale(90.0 * side)).add(math.Vec3.new(0.0, 25.0, 0.0))
+}
+
+/// Keeps wingman `i` in formation while there is nobody to fight.
+priv fn Mission.follow(m: Mission, i: u64, w: flight.world.World) -> flight.combat.Order {
+    let f = m.battle.fighters[i]
+    let me = m.player()
+    let to = m.station(i).sub(f.state.pos)
+    let far = to.length()
+    // Aim well ahead of the place, so as to slide into it instead of circling it.
+    let goal = to.add(heading_dir(me.data.heading).scale(400.0 + 0.3 * std.f32.min(far, 2000.0)))
+    let aim = goal.normalize_or_zero()
+    let p = f.state.pos.add(f.state.vel.scale(4.0))
+    let low = std.f32.max(w.ground(p.x, p.z), 0.0) + 150.0 - p.y
+    if low > 0.0 { aim.y = std.f32.max(aim.y, 0.1) + std.f32.min(low / 400.0, 0.5) }
+    let along = to.dot(heading_dir(me.data.heading))
+    let want = std.f32.clamp(std.f32.max(me.data.airspeed, 1.5 * f.spec.v_approach) + 0.08 * along, 1.4 * f.spec.v_approach, 0.9 * f.spec.v_never)
+    let throttle = clamp01(0.6 + 0.05 * (want - f.data.airspeed))
+    flight.combat.Order { controls: flight.sim.instruct(f.spec, f.state, f.data, aim.normalize_or_zero(), Controls { throttle, gear_down: false }, false) }
 }
 
 /// Sets out the next target area and the fighters over it.
@@ -212,7 +294,7 @@ priv fn Mission.spawn_foe(mut m: Mission, kind: AircraftKind, state: AircraftSta
     // Missiles decide most fights, and the player has to win three in a row, so opponents
     // bring few, and more in later waves. All but the aces also load weaker ammunition.
     let late: u32 = if m.wave < WAVES { 0 } else { 1 }
-    let (heat, radar, punch): (u32, u32, f32) = match m.skill {
+    let (heat, radar, punch): (u32, u32, f32) = match m.level() {
         .Rookie => (if jet { late } else { 0 }, 0, 0.5)
         .Veteran => (if jet { 1 } else { late }, late, 0.7)
         .Ace => (2, m.wave.to_u32(), 1.0)
@@ -241,7 +323,7 @@ pub fn Mission.step(mut m: Mission, w: flight.world.World, wind: Wind, player: f
     m.feed.retain { l => l.age < FEED_AGE }
 
     if !(m.kind is .Free) && m.verdict is .Pending && m.left() == 0 {
-        if m.wave >= WAVES {
+        if m.wave >= m.waves() {
             // Let the last wreck and any missile in the air settle first.
             m.pause -= dt
             if m.pause <= 0.0 { m.verdict = .Won }
@@ -275,8 +357,12 @@ pub fn Mission.step(mut m: Mission, w: flight.world.World, wind: Wind, player: f
     while m.orders.len() > n { let _ = m.orders.pop() ?? flight.combat.Order {} }
     while m.orders.len() < n { m.orders.push(flight.combat.Order {}) }
     m.orders[0] = player
+    let quiet = m.left() == 0
     for i in 1..n {
-        if thinking && m.battle.fighters[i].status is .Flying { m.orders[i] = flight.combat.Tactics.act(m.battle, i.to_u32(), w, m.skill) }
+        if !thinking || !(m.battle.fighters[i].status is .Flying) { continue }
+        m.orders[i] = if m.battle.fighters[i].team is .Blue {
+            if quiet { m.follow(i, w) } else { flight.combat.Tactics.act(m.battle, i.to_u32(), w, .Veteran) }
+        } else { flight.combat.Tactics.act(m.battle, i.to_u32(), w, m.level()) }
     }
     let before = m.player().rounds
     m.battle.step(w, wind, m.orders, dt)

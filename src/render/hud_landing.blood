@@ -1,0 +1,85 @@
+/// The landing display: approach needles, and the marks afterwards.
+namespace flight.render
+
+pub struct LandingView {
+    pub title: str = ""
+    /// Metres to the touchdown point; negative past it.
+    pub distance: f32 = 0.0
+    /// Degrees right of and above the ideal approach.
+    pub right: f32 = 0.0
+    pub above: f32 = 0.0
+    pub speed: f32 = 0.0
+    pub target_speed: f32 = 0.0
+    /// Metres per second downwards.
+    pub sink: f32 = 0.0
+    pub down: bool = false
+    pub wheels: bool = true
+    /// The result: marks, words for them, and what the touchdown was like.
+    pub marks: u32 = 0
+    pub grade: str = ""
+    pub touch_sink: f32 = 0.0
+    pub touch_aside: f32 = 0.0
+    /// Metres past the ideal spot.
+    pub touch_along: f32 = 0.0
+    pub best: u32 = 0
+}
+
+/// Degrees off the path at which a needle reaches the edge.
+priv const NEEDLE: f32 = 2.5
+
+pub fn landing_hud(mut c: Canvas, v: LandingView) {
+    let w = c.px(330.0)
+    let x = c.width - c.px(36.0) - w
+    let y = c.px(30.0)
+    c.panel(Rect { x, y, w, h: c.px(290.0) }, c.px(10.0), GLASS_PANEL)
+    c.text(x + c.px(18.0), y + c.px(28.0), c.px(20.0), .Left, ACCENT, v.title)
+    c.text(x + w - c.px(18.0), y + c.px(28.0), c.px(20.0), .Right, WHITE, if v.distance > 0.0 { range_text(v.distance) } else { "" })
+    let cx = x + w * 0.5
+    let cy = y + c.px(130.0)
+    let r = c.px(74.0)
+    c.outline(Rect { x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r }, c.px(6.0), c.px(1.5), WHITE.alpha(0.4))
+    for k in [-1.0f32, -0.5, 0.5, 1.0] {
+        c.disc(cx + k * 0.8 * r, cy, c.px(2.5), WHITE.alpha(0.5))
+        c.disc(cx, cy + k * 0.8 * r, c.px(2.5), WHITE.alpha(0.5))
+    }
+    c.circle(cx, cy, c.px(6.0), c.px(2.0), WHITE)
+    if !v.down {
+        // The needles show where the path is: fly towards them.
+        let nx = cx - std.f32.clamp(v.right / NEEDLE, -1.0, 1.0) * 0.8 * r
+        let ny = cy + std.f32.clamp(v.above / NEEDLE, -1.0, 1.0) * 0.8 * r
+        c.line(nx, cy - 0.9 * r, nx, cy + 0.9 * r, c.px(3.0), if v.right.abs() < 0.5 { GOOD } else { AMBER })
+        c.line(cx - 0.9 * r, ny, cx + 0.9 * r, ny, c.px(3.0), if v.above.abs() < 0.5 { GOOD } else { AMBER })
+    }
+    let advice = if v.down { "Brake: hold B or Space" } else if !v.wheels { "Lower the gear: G" } else if v.above > 0.6 { "Too high" } else if v.above < -0.6 { "Too low" } else if v.right > 0.6 { "Steer left" } else if v.right < -0.6 { "Steer right" } else { "On the path" }
+    c.text(cx, y + c.px(228.0), c.px(20.0), .Center, if advice == "On the path" { GOOD } else { AMBER }, advice)
+    let off = v.speed - v.target_speed
+    c.text(x + c.px(18.0), y + c.px(262.0), c.px(18.0), .Left, if v.down || off.abs() < 0.12 * v.target_speed { GOOD } else { AMBER }, "Aim for ${whole(v.target_speed * KNOTS)} kt")
+    c.text(x + w - c.px(18.0), y + c.px(262.0), c.px(18.0), .Right, if v.sink > 3.5 { RED } else { WHITE }, "Sink ${tenths(std.f32.max(v.sink, 0.0))} m/s")
+}
+
+/// Marks for a finished landing.
+pub fn landing_results(mut c: Canvas, v: LandingView) {
+    dim_screen(mut c, 0.45)
+    let w = c.px(820.0)
+    let h = c.px(380.0)
+    let x = (c.width - w) * 0.5
+    let y = (c.height - h) * 0.5
+    let tone = if v.marks >= 78 { GOOD } else if v.marks >= 60 { AMBER } else { RED }
+    c.panel(Rect { x, y, w, h }, c.px(14.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.94 })
+    let left = x + c.px(48.0)
+    let right = x + w - c.px(48.0)
+    c.text(left, y + c.px(62.0), c.px(42.0), .Left, tone, v.grade)
+    c.rect(left, y + c.px(96.0), c.px(56.0), c.px(4.0), tone)
+    c.text(right, y + c.px(56.0), c.px(38.0), .Right, WHITE, "${v.marks}")
+    c.text(right, y + c.px(90.0), c.px(18.0), .Right, AMBER, if v.best > 0 { "Best ${v.best}" } else { "of 100" })
+    let spot = if v.touch_along >= 0.0 { "${whole(v.touch_along)} m long" } else { "${whole(-v.touch_along)} m short" }
+    let cells: [(str, str); 3] = [("Sink rate", "${tenths(v.touch_sink)} m/s"), ("Off the centreline", "${tenths(v.touch_aside)} m"), ("From the ideal spot", spot)]
+    let at = left
+    for (name, value) in cells {
+        c.text(at, y + c.px(174.0), c.px(32.0), .Left, WHITE, value)
+        c.text(at, y + c.px(214.0), c.px(18.0), .Left, DIM, name)
+        at += c.px(250.0)
+    }
+    c.text(left, y + c.px(276.0), c.px(20.0), .Left, WHITE, "Raise the nose just above the runway to touch down gently.")
+    c.text(left, y + h - c.px(44.0), c.px(18.0), .Left, DIM, "R: fly again    Esc: menu")
+}

@@ -8,8 +8,12 @@ no C code and no game engine. Blood calls Win32, OpenGL 3.3, XInput and waveOut 
 - Six-degree-of-freedom physics: stalls, ground effect, flaps, wind and gusts, and landing gear that can break
 - Guns, heat-seeking and radar-guided missiles, flares, damage, and opponents that fight back
 - Bombs, rockets, and convoys, depots and ships that defend themselves
-- Four missions: free flight, target practice, a three-wave dogfight and a strike on three target areas
-- Air races on three circuits, against up to five rivals, the clock and your own ghost
+- Missions: free flight, target practice, a three-wave dogfight, a strike on three target areas, and a last
+  stand against waves that never stop
+- Up to two wingmen who fly in formation and fight beside you
+- A landing challenge with approach guidance and marks for every touchdown
+- Air races on three circuits, against up to five rivals, the clock and your own ghost, for bronze, silver and gold
+- A logbook that keeps your flights, bests, medals and rank
 - Keyboard and mouse, or an Xbox-style controller
 - An AI pilot you can hand over to at any time, behind an interface made to be replaced
 - Four cameras, five times of day, four kinds of weather, and a ten-gate course to fly
@@ -81,7 +85,7 @@ Moving a controller's stick takes over from the mouse aim until you move the mou
 
 ### Menus and settings
 
-The game opens on a main menu; `Fly` leads to the aircraft and mission. `Esc` during a flight opens the
+The game opens on a main menu; `Fly` leads to the aircraft and mission, `Logbook` to your career. `Esc` during a flight opens the
 pause menu. Both lead to the settings: sound volume, full screen, field of view, steering, race ghost, mouse
 sensitivity, inverted mouse or stick, and flight assist. Work the menus with the arrows, the mouse or a
 controller. Settings apply at once and are kept in `%APPDATA%\BloodFlight\settings.txt`; delete that file to
@@ -110,6 +114,17 @@ The other two are unarmed and always fly freely.
 - **When `MISSILE` flashes,** drop flares and turn hard across its path.
 - **Damage** weakens the engine and the controls before it brings an aircraft down.
 
+### Wingmen
+
+`Wingmen` in the aircraft menu gives you one or two in a dogfight, a strike or a last stand. They fly your
+aircraft, attack whatever is in the air, and close up on you when the sky is clear. The radar shows them in
+blue. Lost wingmen come back with the next wave.
+
+### Last stand
+
+The waves keep coming, larger and more skilled each time, until you are shot down. Between waves you are
+rearmed, but only part of the damage is repaired. Every wave cleared adds 100 points.
+
 ### Strike missions
 
 Destroy a convoy, a supply depot and a group of ships, in that order. A marker leads you to each area. The
@@ -125,6 +140,13 @@ and how well they shoot.
   also works during a dogfight.
 
 Rookies and veterans carry fewer missiles and weaker ammunition than you. Aces hit at full strength.
+
+### The cobra
+
+Slow the Viper J to 250-400 knots, hold `Alt` and pull hard back with `S`, or throw the mouse aim straight up. The nose swings up past vertical while the
+jet keeps flying forwards. Let go and it drops back. You lose 60 to 100 knots in under two seconds, so a
+pursuer may fly past in front of you, but you are slow afterwards. Above about 450 knots the computer refuses,
+because the wings would come off. Pull for about a second; a longer pull costs far more speed.
 
 ## Race
 
@@ -146,12 +168,27 @@ sized to suit it: the Kestrel turns tight laps low over the fields where the air
 - Set the rivals to `Time trial` to race the clock. Best laps and race times are kept for each circuit and
   aircraft in `%APPDATA%\BloodFlight\records.txt`. Laps the AI pilot helped with do not count.
 
-### The cobra
+- Your best race time earns a medal: gold is within 3% of what the built-in pilot can do, silver within 15%
+  and bronze within 35%. The aircraft menu shows the time the next medal needs.
 
-Slow the Viper J to 250-400 knots, hold `Alt` and pull hard back with `S`, or throw the mouse aim straight up. The nose swings up past vertical while the
-jet keeps flying forwards. Let go and it drops back. You lose 60 to 100 knots in under two seconds, so a
-pursuer may fly past in front of you, but you are slow afterwards. Above about 450 knots the computer refuses,
-because the wings would come off. Pull for about a second; a longer pull costs far more speed.
+## Land
+
+Pick `Landing` as the mission, and an airport as the start. You begin on final approach, a little to one
+side, with the wheels down.
+
+- Fly down through the rings. In the panel at the top right, the crossed bars show where the right path is:
+  steer towards them.
+- Lower the flaps with `F` and slow to the speed the panel asks for.
+- Just above the runway, raise the nose to touch down gently, close the throttle and brake with `B`.
+
+Up to 100 marks reward a low sink rate, the centreline, the right spot, a straight nose and no bounces. 92 or
+more is a perfect landing.
+
+## Logbook
+
+The logbook, in the main menu, holds your flights, kills, landings, race medals and best scores. Kills,
+targets, wins, races and landings earn points, and points raise your rank from Cadet to Air Marshal. Flights
+the AI pilot helped with do not count. It is kept in `%APPDATA%\BloodFlight\logbook.txt`.
 
 `flight.exe --demo` lets the AI fly from the start. Any unknown option lists them all.
 

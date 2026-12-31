@@ -24,14 +24,19 @@ priv fn pad(mut g: Game, bit: u32) needs { flight.ai.Pilot, flight.combat.Tactic
 test "the main menu leads everywhere, by mouse and by controller" {
     provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
         let g = Game.new(flight.world.World.generate())
-        click(mut g, .Item(2), 0.5)
+        click(mut g, .Item(3), 0.5)
         assert g.help && g.screen is .Title
         press(mut g, KEY_ESC)
         assert !g.help && !g.quit
         click(mut g, .Item(1), 0.5)
+        assert g.logbook_open && g.logbook_view().stats.len() == 10
+        press(mut g, KEY_ESC)
+        assert !g.logbook_open && g.screen is .Title && !g.quit
+        click(mut g, .Item(2), 0.5)
         assert g.settings_open
         press(mut g, KEY_ESC)
         assert !g.settings_open && g.screen is .Title && !g.quit
+        pad(mut g, PAD_UP)
         pad(mut g, PAD_UP)
         pad(mut g, PAD_A)
         assert g.screen is .Menu
@@ -48,7 +53,7 @@ test "the main menu leads everywhere, by mouse and by controller" {
         click(mut g, .Go, 0.5)
         assert g.screen is .Flying
         g.open_title()
-        click(mut g, .Item(3), 0.5)
+        click(mut g, .Item(4), 0.5)
         assert g.quit
     }
 }

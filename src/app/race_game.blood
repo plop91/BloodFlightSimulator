@@ -66,6 +66,7 @@ pub fn Game.race_view(g: Game) -> flight.render.RaceView {
         clock: if finish >= 0.0 { finish } else { r.clock }
         lap_time: r.lap_time(0), last_lap: r.racers[0].last_lap
         ghost: g.ghost_gap()
+        medal: if finish >= 0.0 && !g.helped { medal_line(g.setup.track, g.setup.aircraft, finish) } else { "" }
         record_lap: g.records.find(g.setup.track, g.setup.aircraft).lap
         penalty: r.racers[0].missed.to_f32() * MISS_PENALTY
         tow: r.racers[0].tow > 0.3, wrecked: r.racers[0].down > 0.0, finished: finish >= 0.0

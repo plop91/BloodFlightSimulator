@@ -1,0 +1,179 @@
+/// The pilot's logbook: everything flown by hand, added up, and the best of it.
+namespace flight
+
+pub const MISSION_KINDS: u64 = 7
+
+@derive(Copy)
+pub struct Logbook {
+    pub flights: u64 = 0
+    pub seconds: f32 = 0.0
+    pub kills: u64 = 0
+    pub razed: u64 = 0
+    /// Aircraft lost, to whatever cause.
+    pub losses: u64 = 0
+    /// Combat missions won.
+    pub wins: u64 = 0
+    pub races: u64 = 0
+    pub race_wins: u64 = 0
+    pub landings: u64 = 0
+    pub best_landing: u32 = 0
+    /// Most waves cleared in a last stand.
+    pub best_wave: u64 = 0
+    /// Best score for each entry of the mission list.
+    pub best: [u32; 7] = [0, 0, 0, 0, 0, 0, 0]
+    /// Counts changes, so that the file is written only when there is something new.
+    pub changes: u64 = 0
+}
+
+priv const RANKS: [(u64, str); 8] = [
+    (0, "Cadet"), (50, "Pilot Officer"), (200, "Flying Officer"), (500, "Flight Lieutenant"),
+    (1200, "Squadron Leader"), (2500, "Wing Commander"), (5000, "Group Captain"), (10000, "Air Marshal"),
+]
+
+pub fn Logbook.points(l: Logbook) -> u64 {
+    l.kills * 10 + l.razed * 5 + l.wins * 50 + l.races * 10 + l.race_wins * 30 + l.landings * 5
+}
+
+priv fn Logbook.step(l: Logbook) -> u64 {
+    let at: u64 = 0
+    for i in 0..RANKS.len() {
+        if l.points() >= RANKS[i].0 { at = i }
+    }
+    at
+}
+
+pub fn Logbook.rank(l: Logbook) -> str { RANKS[l.step()].1.clone() }
+
+fn Logbook.landed(mut l: Logbook, marks: u32) {
+    l.landings += 1
+    l.best_landing = std.num.max(l.best_landing, marks)
+    l.changes += 1
+}
+
+/// Enters the flight that is ending, once. Flights the AI pilot helped with do not count.
+pub fn Game.book(mut g: Game) {
+    if g.booked { return }
+    g.booked = true
+    if g.assisted || g.flown < 5.0 { return }
+    let l = g.logbook
+    l.flights += 1
+    l.seconds += g.flown
+    let race = g.racing()
+    if g.in_combat() {
+        let m = g.mission
+        l.kills += m.player().kills.to_u64()
+        l.razed += m.razed.to_u64()
+        if m.verdict is .Won { l.wins += 1 }
+        if m.verdict is .Lost { l.losses += 1 }
+        l.best[g.setup.mission] = std.num.max(l.best[g.setup.mission], m.score())
+        if m.kind is .Survival { l.best_wave = std.num.max(l.best_wave, m.cleared()) }
+    } else if race {
+        if g.race.racers[0].finish >= 0.0 {
+            l.races += 1
+            if g.race.racers.len() > 1 && g.race.place(0) == 1 { l.race_wins += 1 }
+        }
+    } else if !(g.state.crash is .None) {
+        l.losses += 1
+    }
+    l.changes += 1
+    g.logbook = l
+}
+
+/// One line for the aircraft menu about the mission picked there.
+fn Game.menu_note(g: Game) -> str {
+    let s = g.setup
+    let l = g.logbook
+    match g.chosen() {
+        .Race => {
+            let best = g.records.find(s.track, s.aircraft).race
+            let line = medal_line(s.track, s.aircraft, best)
+            if best < 0.0 { "Air race: $line" } else { "Best ${flight.render.race_time(best)}. $line" }
+        }
+        .Landing => if l.best_landing > 0 { "Best landing: ${l.best_landing} of 100" } else { "Land gently, on the centreline, near the threshold." }
+        .Survival => if l.best[s.mission] > 0 { "Best: ${l.best[s.mission]} points, ${l.best_wave} waves cleared" } else { "The waves never stop. How long can you last?" }
+        .Free => "Pick an aircraft and take off."
+        _ => if l.best[s.mission] > 0 { "Best score: ${l.best[s.mission]}" } else { "Pick an aircraft and take off." }
+    }
+}
+
+pub fn Game.logbook_view(g: Game) -> flight.render.LogbookView {
+    let l = g.logbook
+    let at = l.step()
+    let more = at + 1 < RANKS.len()
+    let minutes = (l.seconds / 60.0).to_u64()
+    let v = flight.render.LogbookView {
+        rank: l.rank(), points: l.points()
+        next: if more { "${RANKS[at + 1].1} at ${RANKS[at + 1].0} points" } else { "The highest rank" }
+        progress: if more { (l.points() - RANKS[at].0).to_f32() / (RANKS[at + 1].0 - RANKS[at].0).to_f32() } else { 1.0 }
+        stats: [
+            ("Flights", "${l.flights}"), ("Time in the air", "${minutes / 60} h ${minutes % 60} min"), ("Aircraft lost", "${l.losses}"),
+            ("Aircraft shot down", "${l.kills}"), ("Surface targets", "${l.razed}"), ("Missions won", "${l.wins}"),
+            ("Races, won", "${l.races}, ${l.race_wins}"), ("Runway landings", "${l.landings}"), ("Best landing", if l.best_landing > 0 { "${l.best_landing} of 100" } else { "-" }),
+            ("Longest last stand", if l.best_wave > 0 { "${l.best_wave} waves" } else { "-" }),
+        ]
+    }
+    for k in flight.sim.KINDS { v.aircraft.push(flight.sim.name(k)) }
+    for t in 0..flight.world.TRACKS {
+        let row = flight.render.MedalRow { track: flight.world.track_name(t) }
+        for a in 0..flight.sim.KINDS.len() {
+            let best = g.records.find(t, a).race
+            row.cells.push(match medal(t, a, best) {
+                .Gold => 3u32
+                .Silver => 2
+                .Bronze => 1
+                .Nothing => 0
+            })
+            row.times.push(if best < 0.0 { "-" } else { flight.render.race_time(best) })
+        }
+        v.medals.push(row)
+    }
+    v
+}
+
+pub fn Logbook.to_text(l: Logbook) -> str {
+    let text = "flights=${l.flights}\nseconds=${l.seconds.to_u64()}\nkills=${l.kills}\nrazed=${l.razed}\nlosses=${l.losses}\nwins=${l.wins}\nraces=${l.races}\nrace_wins=${l.race_wins}\nlandings=${l.landings}\nbest_landing=${l.best_landing}\nbest_wave=${l.best_wave}\n"
+    for i in 0..MISSION_KINDS { text = "${text}best$i=${l.best[i]}\n" }
+    text
+}
+
+/// Reads what `to_text` wrote. Unknown or damaged lines are skipped.
+pub fn Logbook.from_text(text: str) -> Logbook {
+    let l = Logbook {}
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() != 2 { continue }
+        let n = std.num.parse_u64(parts[1].trim()) catch { _ => continue }
+        if n > 1000000000 { continue }
+        let name = parts[0].trim()
+        match name {
+            "flights" => l.flights = n
+            "seconds" => l.seconds = n.to_f32()
+            "kills" => l.kills = n
+            "razed" => l.razed = n
+            "losses" => l.losses = n
+            "wins" => l.wins = n
+            "races" => l.races = n
+            "race_wins" => l.race_wins = n
+            "landings" => l.landings = n
+            "best_landing" => l.best_landing = std.num.min(n, 100).to_u32()
+            "best_wave" => l.best_wave = n
+            _ => for i in 0..MISSION_KINDS {
+                if name == "best$i" { l.best[i] = n.to_u32() }
+            }
+        }
+    }
+    l
+}
+
+pub fn Logbook.load(folder: str) -> Logbook needs { std.sys.Fs } {
+    Logbook.from_text(std.sys.Fs.read_text("$folder/logbook.txt") catch { _ => "" })
+}
+
+/// Saves for next time; returns whether it worked.
+pub fn Logbook.save(l: Logbook, folder: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("$folder/logbook.txt", l.to_text())?
+        true
+    } catch { _ => false }
+}
