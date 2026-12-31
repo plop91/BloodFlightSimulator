@@ -74,7 +74,7 @@ test "every screen draws finite triangles at any size" {
         aim_marks(mut c, math.Mat4.IDENTITY, v3(4.0, 0.3, 0.0), .None)
         for clock in [-3.2f32, -1.0, 0.5, 70.0] {
             let v = RaceView {
-                title: "Coast Ring", place: 2, field: 2, clock, last_lap: 71.0, record_lap: 70.0, penalty: 4.0, tow: true
+                title: "Coast Ring", place: 2, field: 2, clock, last_lap: 71.0, record_lap: 70.0, penalty: 4.0, tow: true, ghost: .Some(-1.25)
                 rows: [RaceRow { place: 1, name: "Vega", time: "" }, RaceRow { place: 2, name: "You", time: "+2.10", you: true }]
                 tags: [RaceTag { name: "Vega", pos: v3(0.2, 0.3, 0.0) }]
             }

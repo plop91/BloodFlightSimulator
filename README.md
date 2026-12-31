@@ -9,7 +9,7 @@ no C code and no game engine. Blood calls Win32, OpenGL 3.3, XInput and waveOut 
 - Guns, heat-seeking and radar-guided missiles, flares, damage, and opponents that fight back
 - Bombs, rockets, and convoys, depots and ships that defend themselves
 - Four missions: free flight, target practice, a three-wave dogfight and a strike on three target areas
-- Air races on three circuits, against up to five rivals or the clock
+- Air races on three circuits, against up to five rivals, the clock and your own ghost
 - Keyboard and mouse, or an Xbox-style controller
 - An AI pilot you can hand over to at any time, behind an interface made to be replaced
 - Four cameras, five times of day, four kinds of weather, and a ten-gate course to fly
@@ -82,7 +82,7 @@ Moving a controller's stick takes over from the mouse aim until you move the mou
 ### Menus and settings
 
 The game opens on a main menu; `Fly` leads to the aircraft and mission. `Esc` during a flight opens the
-pause menu. Both lead to the settings: sound volume, full screen, field of view, steering, mouse
+pause menu. Both lead to the settings: sound volume, full screen, field of view, steering, race ghost, mouse
 sensitivity, inverted mouse or stick, and flight assist. Work the menus with the arrows, the mouse or a
 controller. Settings apply at once and are kept in `%APPDATA%\BloodFlight\settings.txt`; delete that file to
 start afresh.
@@ -140,6 +140,9 @@ sized to suit it: the Kestrel turns tight laps low over the fields where the air
   ramming.
 - After a crash you are back at your last ring in a few seconds.
 - Slow down for the bends. Skill sets how hard the rivals push: aces fly nearly perfect laps.
+- Your best race on each circuit and aircraft comes back as a see-through **ghost** that flies along with you.
+  The panel shows how far ahead (green) or behind (red) you are, penalties included. Beat it and the new
+  race becomes the ghost. `Ghost in races` in the settings turns it off.
 - Set the rivals to `Time trial` to race the clock. Best laps and race times are kept for each circuit and
   aircraft in `%APPDATA%\BloodFlight\records.txt`. Laps the AI pilot helped with do not count.
 

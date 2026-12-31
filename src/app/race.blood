@@ -133,7 +133,7 @@ pub fn Race.lap_time(r: Race, i: u64) -> f32 {
 
 /// Gates passed, with the way to the next as a fraction, falling again beyond the next. Until a racer
 /// is `CLEAR` along the leg it may still be swinging wide, and whoever went through first is ahead.
-priv fn Race.progress(r: Race, i: u64) -> f32 {
+fn Race.progress(r: Race, i: u64) -> f32 {
     let me = r.racers[i]
     let n = r.track.gates.len()
     let from = r.track.gates[(me.passed + n - 1) % n].pos

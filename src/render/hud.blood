@@ -438,6 +438,7 @@ pub struct MapView {
     /// A circuit to draw, and others flying it.
     pub track: Vec<math.Vec3> = []
     pub others: Vec<math.Vec3> = []
+    pub ghost: Option<math.Vec3> = .None
 }
 
 /// Where to draw the map texture, before the canvas so that markers land on top.
@@ -474,6 +475,10 @@ pub fn minimap(mut c: Canvas, m: MapView) {
     for p in m.others {
         let q = map_point(r, m.world_size, p.sub(m.center))
         c.disc(q.0, q.1, c.px(5.0), RED)
+    }
+    if m.ghost is .Some(p) {
+        let q = map_point(r, m.world_size, p.sub(m.center))
+        c.circle(q.0, q.1, c.px(5.0), c.px(2.5), WHITE)
     }
     let tip = dial(here.0, here.1, c.px(12.0), m.heading)
     let left = dial(here.0, here.1, c.px(9.0), m.heading + 2.5)

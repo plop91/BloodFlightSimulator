@@ -166,8 +166,21 @@ test "a player can race by mouse aim from the menu to the results" {
         assert started && g.screen is .Results
         assert g.race.racers[0].finish > 100.0 && g.race_view().rows.len() == 3
         assert g.records.changes == 1 && g.records.find(2, 3).race == g.race.racers[0].finish
+        // The race just flown is the ghost of the next one.
+        let time = g.race.racers[0].finish
+        assert g.ghost_changes == 1 && g.ghost.exists() && g.ghost.time == time
         nudge_key(mut g, 'R')
         assert g.screen is .Flying && g.race.waiting() && g.race.racers[0].passed == 0
+        for _ in 0..30u64 { g.update(Input { focused: true }, NOTCH) }
+        assert g.ghost_ready() && g.ghost_now().is_some() && g.ghost_gap().is_none()
+        // A slower race leaves it alone, and a faster one takes its place.
+        for (by, kept) in [(3.0f32, true), (-3.0, false)] {
+            g.tape = Ghost { time: time + by, poses: g.ghost.poses.clone(), ..g.ghost }
+            assert g.lay_ghost() == (if kept { "Your ghost was 3.00 s faster." } else { "You beat your ghost by 3.00 s." })
+            assert (g.ghost.time == time) == kept
+        }
+        g.settings.ghost = false
+        assert g.ghost_now().is_none()
         nudge_key(mut g, KEY_ESC)
         assert g.screen is .Paused
         g.open_menu()
@@ -184,7 +197,7 @@ test "the AI pilot can race for the player, but sets no records" {
             if !(g.screen is .Flying) { break }
             g.update(Input { focused: true }, NOTCH)
         }
-        assert g.screen is .Results && g.records.changes == 0 && g.race.place(0) == 1
+        assert g.screen is .Results && g.records.changes == 0 && g.ghost_changes == 0 && g.race.place(0) == 1
     }
 }
 
@@ -222,5 +235,41 @@ test "heavy and weak aircraft keep their speed through the hills" {
             }
             for q in r.racers { assert q.down == 0.0 && q.data.airspeed > 0.95 * r.spec.v_approach }
         }
+    }
+}
+
+test "a ghost repeats the race, knows its times and survives a restart" {
+    let w = flight.world.World.generate()
+    let r = Race.new(w, 0, .Fighter, 0, .Ace)
+    let g = Ghost { track: 0, aircraft: 4, shape: r.shape() }
+    let truth: Vec<(f32, f32, math.Vec3)> = []
+    let n: u64 = 0
+    while r.racers[0].finish < 0.0 {
+        assert r.clock < 700.0
+        // Fly one leg into the ground, to leave a hole in the recording.
+        let dive = r.racers[0].passed == 5 && r.clock < 60.0
+        let c = if dive { Controls { pitch: -1.0, throttle: 1.0, gear_down: false } } else { r.pilot(0, w) }
+        r.step(w, Wind {}, c, NOTCH)
+        g.record(r)
+        n += 1
+        if n % 37 == 0 && r.racers[0].down <= 0.0 && r.racers[0].finish < 0.0 { truth.push((r.clock, r.progress(0), r.racers[0].state.pos)) }
+    }
+    assert g.time == r.racers[0].finish
+    provide { std.sys.MemFs } {
+        assert !Ghost.load("home", 0, 4, r.shape()).exists()
+        assert g.save("home")
+        let back = Ghost.load("home", 0, 4, r.shape())
+        assert back.exists() && (back.time - g.time).abs() < 0.001
+        // A circuit that has changed since does not get the old ghost.
+        assert !Ghost.load("home", 0, 4, r.shape() + 1).exists() && !Ghost.load("home", 1, 4, r.shape()).exists()
+        let hidden: u64 = 0
+        for (clock, way, pos) in truth {
+            if back.at(clock) is .Some((p, _)) { assert p.distance(pos) < 3.0 } else { hidden += 1 }
+            if way >= 1.0 && back.time_at(way) is .Some(t) { assert t < clock + r.racers[0].missed.to_f32() * MISS_PENALTY + 0.3 }
+        }
+        assert hidden < 4 && back.at(-10.0).is_none() && back.at(9999.0).is_none()
+        let text = g.to_text()
+        assert Ghost.from_text("").is_none() && Ghost.from_text(text.replace("ghost1", "ghost9")).is_none()
+        assert Ghost.from_text("$text 1 2 3").is_none() && Ghost.from_text("ghost1 0 4 1 90.0\n1 0 0 nan 0 0 0 0 0 1\n2 1 0 0 0 0 0 0 0 1").is_none()
     }
 }

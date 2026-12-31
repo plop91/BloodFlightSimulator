@@ -134,7 +134,7 @@ test "inverting swaps up and down for the mouse and the stick" {
 test "settings are saved, and damaged files are harmless" {
     provide { std.sys.MemFs } {
         assert Settings.load("home/BloodFlight") == Settings {}
-        let s = Settings { volume: 0, muted: true, fullscreen: true, fov: 120, steering: .Stick, mouse_speed: 180, invert_mouse: true, invert_stick: true, assist: false }
+        let s = Settings { volume: 0, muted: true, fullscreen: true, fov: 120, steering: .Stick, mouse_speed: 180, invert_mouse: true, invert_stick: true, assist: false, ghost: false }
         assert s.save("home/BloodFlight")
         assert Settings.load("home/BloodFlight") == s
     }

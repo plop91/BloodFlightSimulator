@@ -27,6 +27,8 @@ pub struct RaceView {
     /// Negative when there is none.
     pub last_lap: f32 = -1.0
     pub record_lap: f32 = -1.0
+    /// Seconds behind the player's own best race; negative when ahead.
+    pub ghost: Option<f32> = .None
     /// Seconds of penalty so far.
     pub penalty: f32 = 0.0
     pub tow: bool = false
@@ -69,7 +71,8 @@ pub fn race_hud(mut c: Canvas, v: RaceView, view_proj: math.Mat4, from: math.Vec
     }
     let right = c.width - c.px(36.0)
     let w = c.px(330.0)
-    let h = c.px(176.0 + (if v.field > 1 { 14.0 + 30.0 * v.rows.len().to_f32() } else { 0.0 }))
+    let extra: f32 = if v.ghost.is_some() { 26.0 } else { 0.0 }
+    let h = c.px(176.0 + extra + (if v.field > 1 { 14.0 + 30.0 * v.rows.len().to_f32() } else { 0.0 }))
     c.panel(Rect { x: right - w, y: c.px(30.0), w, h }, c.px(10.0), GLASS_PANEL)
     let left = right - w + c.px(18.0)
     let edge = right - c.px(18.0)
@@ -83,8 +86,12 @@ pub fn race_hud(mut c: Canvas, v: RaceView, view_proj: math.Mat4, from: math.Vec
     if v.last_lap >= 0.0 { c.text(edge, c.px(128.0), c.px(18.0), .Right, DIM, "Last ${race_time(v.last_lap)}") }
     c.text(left, c.px(154.0), c.px(18.0), .Left, AMBER, if v.record_lap >= 0.0 { "Record ${race_time(v.record_lap)}" } else { "No record yet" })
     if v.penalty > 0.0 { c.text(edge, c.px(154.0), c.px(18.0), .Right, RED, "Penalty +${whole(v.penalty)} s") }
+    if v.ghost is .Some(gap) {
+        c.text(left, c.px(180.0), c.px(18.0), .Left, DIM, "Your ghost")
+        c.text(edge, c.px(180.0), c.px(20.0), .Right, if gap <= 0.0 { GOOD } else { RED }, race_gap(gap))
+    }
     if v.field > 1 {
-        let y = c.px(200.0)
+        let y = c.px(200.0 + extra)
         for r in v.rows {
             let col = if r.you { ACCENT } else { WHITE }
             c.text(left, y, c.px(19.0), .Left, col, "${r.place}  ${r.name}")

@@ -1,0 +1,201 @@
+/// The ghost: a recording of the player's best race on a circuit, flown again beside the next one.
+namespace flight
+
+/// Where the aircraft was at one moment.
+@derive(Copy)
+struct Pose {
+    /// Race clock; negative during the countdown.
+    at: f32 = 0.0
+    /// Farthest it had come round the course by then; see `Race.progress`.
+    way: f32 = 0.0
+    /// Seconds of penalty by then.
+    owed: f32 = 0.0
+    pos: math.Vec3 = math.Vec3 {}
+    rot: math.Quat = math.Quat {}
+}
+
+pub struct Ghost {
+    pub track: u64 = 0
+    /// Index into `flight.sim.KINDS`.
+    pub aircraft: u64 = 0
+    /// Tells apart versions of a circuit, so that an old recording does not fly through the hills.
+    pub shape: i64 = 0
+    /// Finishing time with penalties.
+    pub time: f32 = 0.0
+    /// In order of time. Empty when there is no recording.
+    poses: Vec<Pose> = []
+}
+
+/// Seconds between poses, and the longest gap that is still one flight rather than a wreck.
+priv const EVERY: f32 = 0.2
+priv const BREAK: f32 = 0.5
+priv const FORMAT: str = "ghost1"
+
+/// A number that changes whenever the circuit does.
+pub fn Race.shape(r: Race) -> i64 {
+    let sum: f32 = 0.0
+    let k: f32 = 1.0
+    for g in r.track.gates {
+        sum += k * (g.pos.x + 2.0 * g.pos.y + 3.0 * g.pos.z) * 0.01
+        k += 1.0
+    }
+    std.f32.round(sum).to_i64()
+}
+
+pub fn Ghost.exists(g: Ghost) -> bool { g.poses.len() > 1 }
+
+pub fn Ghost.fits(g: Ghost, track: u64, aircraft: u64, shape: i64) -> bool { g.track == track && g.aircraft == aircraft && g.shape == shape }
+
+/// Records racer 0 as it is now, if it is time for another pose.
+fn Ghost.record(mut g: Ghost, r: Race) {
+    let me = r.racers[0]
+    let done = r.cue is .Finish
+    if me.down > 0.0 || (me.finish >= 0.0 && !done) { return }
+    let n = g.poses.len()
+    let way = if done { me.passed.to_f32() } else { r.progress(0) }
+    if n > 0 {
+        let last = g.poses[n - 1]
+        if r.clock <= last.at || (!done && r.clock < last.at + EVERY - 0.001) { return }
+        way = std.f32.max(way, last.way)
+    }
+    g.poses.push(Pose { at: r.clock, way, owed: me.missed.to_f32() * MISS_PENALTY, pos: me.state.pos, rot: me.state.rot })
+    if done { g.time = me.finish }
+}
+
+/// Index of the first pose for which `late` holds, or their number.
+priv fn Ghost.after(g: Ghost, late: Pose -> bool) -> u64 {
+    let low: u64 = 0
+    let high = g.poses.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if late(g.poses[mid]) { high = mid } else { low = mid + 1 }
+    }
+    low
+}
+
+/// Where it was at `clock`. `None` before the start, after the finish and while it was a wreck.
+pub fn Ghost.at(g: Ghost, clock: f32) -> Option<(math.Vec3, math.Quat)> {
+    let k = g.after({ p => p.at > clock })
+    if k == 0 || k == g.poses.len() { return .None }
+    let (a, b) = (g.poses[k - 1], g.poses[k])
+    let gap = b.at - a.at
+    if gap > BREAK { return .None }
+    let t = (clock - a.at) / gap
+    // A smooth curve through the poses, as long as the ones either side belong to the same flight.
+    let along = b.pos.sub(a.pos)
+    let before = if k >= 2 && a.at - g.poses[k - 2].at < BREAK { b.pos.sub(g.poses[k - 2].pos).scale(gap / (b.at - g.poses[k - 2].at)) } else { along }
+    let behind = if k + 1 < g.poses.len() && g.poses[k + 1].at - b.at < BREAK { g.poses[k + 1].pos.sub(a.pos).scale(gap / (g.poses[k + 1].at - a.at)) } else { along }
+    let (t2, t3) = (t * t, t * t * t)
+    let pos = a.pos.add(along.scale(3.0 * t2 - 2.0 * t3)).add(before.scale(t3 - 2.0 * t2 + t)).add(behind.scale(t3 - t2))
+    .Some((pos, a.rot.slerp(b.rot, t)))
+}
+
+/// Seconds it had needed, penalties included, to come as far as `way`.
+pub fn Ghost.time_at(g: Ghost, way: f32) -> Option<f32> {
+    let k = g.after({ p => p.way > way })
+    if k == 0 || k == g.poses.len() { return .None }
+    let (a, b) = (g.poses[k - 1], g.poses[k])
+    .Some(a.at + (b.at - a.at) * (way - a.way) / (b.way - a.way) + a.owed)
+}
+
+/// How far the player is behind the ghost, in seconds; negative when ahead. `None` without a ghost,
+/// before the first ring and after the finish.
+pub fn Game.ghost_gap(g: Game) -> Option<f32> {
+    if !g.haunted() { return .None }
+    let me = g.race.racers[0]
+    if me.passed == 0 || me.finish >= 0.0 { return .None }
+    let then = g.ghost.time_at(g.race.progress(0)) ?? return .None
+    .Some(g.race.clock + me.missed.to_f32() * MISS_PENALTY - then)
+}
+
+/// Whether a ghost flies along in this race.
+fn Game.haunted(g: Game) -> bool { g.settings.ghost && g.racing() && g.ghost.exists() && g.ghost_ready() }
+
+/// Whether the right ghost, or the lack of one, has been looked up for this race.
+pub fn Game.ghost_ready(g: Game) -> bool { g.ghost.fits(g.setup.track, g.setup.aircraft, g.race.shape()) }
+
+/// Where the ghost is now, and how solid it looks: it fades out where it would sit on the player.
+pub fn Game.ghost_now(g: Game) -> Option<(math.Vec3, math.Quat, f32)> {
+    if !g.haunted() { return .None }
+    let (pos, rot) = g.ghost.at(g.race.clock) ?? return .None
+    .Some((pos, rot, 0.5 * std.f32.smoothstep(0.8, 2.5, pos.distance(g.state.pos) / g.spec.span)))
+}
+
+/// Starts a new recording for the race just lined up.
+fn Game.load_tape(mut g: Game) { g.tape = Ghost { track: g.setup.track, aircraft: g.setup.aircraft, shape: g.race.shape() } }
+
+/// Compares a finished race with the ghost and keeps the better one. Returns what to say about it.
+fn Game.lay_ghost(mut g: Game) -> str {
+    let had = g.ghost.exists() && g.ghost_ready()
+    let by = g.tape.time - g.ghost.time
+    if !had || by < 0.0 {
+        g.ghost = std.mem.replace(mut g.tape, Ghost {})
+        g.ghost_changes += 1
+    }
+    if !had { "Next time you race your ghost." } else if by < 0.0 { "You beat your ghost by ${two_places(-by)} s." } else { "Your ghost was ${two_places(by)} s faster." }
+}
+
+priv fn two_places(x: f32) -> str {
+    let h = std.f32.round(x * 100.0).to_u64()
+    "${h / 100}.${h / 10 % 10}${h % 10}"
+}
+
+priv fn cut(x: f32, places: f32) -> f32 { std.f32.round(x * places) / places }
+
+/// A heading line, then one line for each pose.
+pub fn Ghost.to_text(g: Ghost) -> str {
+    let text = "$FORMAT ${g.track} ${g.aircraft} ${g.shape} ${g.time}\n"
+    for p in g.poses {
+        text.push("${cut(p.at, 1000.0)} ${cut(p.way, 10000.0)} ${p.owed} ${cut(p.pos.x, 100.0)} ${cut(p.pos.y, 100.0)} ${cut(p.pos.z, 100.0)} ${cut(p.rot.x, 10000.0)} ${cut(p.rot.y, 10000.0)} ${cut(p.rot.z, 10000.0)} ${cut(p.rot.w, 10000.0)}\n")
+    }
+    text
+}
+
+/// Reads what `to_text` wrote; `None` when any of it is damaged.
+pub fn Ghost.from_text(text: str) -> Option<Ghost> {
+    let g = Ghost {}
+    let first = true
+    for line in text.lines() {
+        let parts = line.trim().split(" ")
+        if first {
+            if parts.len() != 5 || parts[0] != FORMAT { return .None }
+            g.track = std.num.parse_u64(parts[1]) catch { _ => return .None }
+            g.aircraft = std.num.parse_u64(parts[2]) catch { _ => return .None }
+            g.shape = std.num.parse_i64(parts[3]) catch { _ => return .None }
+            g.time = (std.num.parse_f64(parts[4]) catch { _ => return .None }).to_f32()
+            first = false
+            continue
+        }
+        if parts.len() != 10 { return .None }
+        let v: Vec<f32> = []
+        for p in parts {
+            let x = (std.num.parse_f64(p) catch { _ => return .None }).to_f32()
+            if !(x.abs() < 1000000.0) { return .None }
+            v.push(x)
+        }
+        let size = std.f32.sqrt(v[6] * v[6] + v[7] * v[7] + v[8] * v[8] + v[9] * v[9])
+        if size < 0.95 || size > 1.05 { return .None }
+        let n = g.poses.len()
+        if n > 0 && (v[0] <= g.poses[n - 1].at || v[1] < g.poses[n - 1].way) { return .None }
+        g.poses.push(Pose { at: v[0], way: v[1], owed: v[2], pos: math.Vec3.new(v[3], v[4], v[5]), rot: math.Quat { x: v[6] / size, y: v[7] / size, z: v[8] / size, w: v[9] / size } })
+    }
+    if g.time > 1.0 && g.time < 100000.0 && g.exists() { .Some(move g) } else { .None }
+}
+
+/// The saved ghost for a circuit and aircraft, or one without a recording.
+pub fn Ghost.load(folder: str, track: u64, aircraft: u64, shape: i64) -> Ghost needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$folder/ghost_${track}_$aircraft.txt") catch { _ => "" }
+    if Ghost.from_text(text) is .Some(g) {
+        if g.fits(track, aircraft, shape) { return g }
+    }
+    Ghost { track, aircraft, shape }
+}
+
+/// Saves for next time; returns whether it worked.
+pub fn Ghost.save(g: Ghost, folder: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("$folder/ghost_${g.track}_${g.aircraft}.txt", g.to_text())?
+        true
+    } catch { _ => false }
+}

@@ -68,6 +68,11 @@ pub struct Game {
     /// The race, when `racing`; and the best times so far.
     pub race: Race = Race {}
     pub records: Records = Records {}
+    /// The player's best race here, flown again; the race being recorded; and how often the ghost
+    /// changed, so that it is saved only then.
+    pub ghost: Ghost = Ghost {}
+    tape: Ghost = Ghost {}
+    pub ghost_changes: u64 = 0
     /// What the results say about records, and whether the AI pilot flew part of the race.
     race_note: str = ""
     helped: bool = false

@@ -121,6 +121,8 @@ pub struct AircraftDraw {
     pub state: flight.AircraftState = flight.AircraftState {}
     /// False leaves out the aircraft but keeps its shadow.
     pub show: bool = true
+    /// Opacity of a see-through ghost without a shadow; 0 for a real aircraft.
+    pub ghost: f32 = 0.0
     /// Ground or sea height below, for the shadow.
     pub shadow_ground: f32 = 0.0
     /// Multiplies the paint; see `team_tint`.
@@ -515,7 +517,7 @@ priv fn Scene.draw_aircraft(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.M
     for v in seen {
         let up = v.item.state.pos.y - v.item.shadow_ground
         let dark = 0.55 * std.f32.exp(-std.f32.max(up, 0.0) / 250.0) * (1.0 - 0.7 * f.air.cloud)
-        if dark <= 0.02 || v.px < 12.0 { continue }
+        if dark <= 0.02 || v.px < 12.0 || v.item.ghost > 0.0 { continue }
         d.set_f32(s.shadow, "u_alpha", dark)
         let body = shadow_matrix(f.air.sun, v.item.shadow_ground + 0.14).mul(math.Mat4.from_rotation_translation(v.item.state.rot, v.item.state.pos))
         if v.px < 250.0 {
@@ -540,7 +542,7 @@ priv fn Scene.draw_aircraft(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.M
     let dots: Vec<flight.gpu.Sprite> = []
     let night = f.air.sun_color.y < 0.5
     for v in seen {
-        if !v.ahead || !v.item.show { continue }
+        if !v.ahead || !v.item.show || v.item.ghost > 0.0 { continue }
         let body = math.Mat4.from_rotation_translation(v.item.state.rot, v.item.state.pos)
         d.set_vec3(s.world, "u_tint", v.item.tint)
         if v.px > FULL_DETAIL {
@@ -575,15 +577,42 @@ priv fn Scene.draw_aircraft(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.M
     d.blend(.Alpha)
     d.cull(.None)
     for v in seen {
-        if v.ahead && v.item.show && v.px > FULL_DETAIL {
+        if v.ahead && v.item.show && v.px > FULL_DETAIL && v.item.ghost <= 0.0 {
             d.set_vec3(s.world, "u_tint", v.item.tint)
             s.draw_parts(d, s.crafts[v.craft], v.item.state, math.Mat4.from_rotation_translation(v.item.state.rot, v.item.state.pos), false)
         }
     }
+    s.draw_ghosts(d, seen)
     if dots.len() > 0 { s.draw_effects(d, f, dots) }
     d.depth(.TestAndWrite)
     d.blend(.Opaque)
     d.cull(.Back)
+}
+
+/// Ghosts, last of the aircraft: only their nearest surface shows, not what is inside.
+priv fn Scene.draw_ghosts(s: Scene, d: flight.gpu.Device, seen: [Seen]) needs { flight.platform.Native, flight.platform.Driver } {
+    d.depth(.TestAndWrite)
+    d.cull(.Back)
+    d.set_i32(s.world, "u_kind", 2)
+    for v in seen {
+        if !v.ahead || !v.item.show || v.item.ghost <= 0.0 { continue }
+        d.set_vec3(s.world, "u_tint", v.item.tint)
+        d.set_f32(s.world, "u_alpha", v.item.ghost)
+        let body = math.Mat4.from_rotation_translation(v.item.state.rot, v.item.state.pos)
+        if v.px <= FULL_DETAIL {
+            d.set_mat4(s.world, "u_model", body)
+            d.draw(s.crafts[v.craft].far)
+            continue
+        }
+        for p in s.crafts[v.craft].parts {
+            if p.part.alpha > 0.9 && !p.part.glow && part_visible(p.part, v.item.state) {
+                d.set_mat4(s.world, "u_model", body.mul(part_transform(p.part, v.item.state)))
+                d.draw(p.mesh)
+            }
+        }
+    }
+    d.depth(.Test)
+    d.cull(.None)
 }
 
 /// The missiles still under the wings, and the rails of those already gone.
