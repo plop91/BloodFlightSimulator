@@ -24,6 +24,12 @@ pub struct LandingView {
     /// Metres past the ideal spot.
     pub touch_along: f32 = 0.0
     pub best: u32 = 0
+    /// On a carrier; the wire caught, 0 for none; and the key for the hook while it is still up.
+    pub sea: bool = false
+    pub wire: u32 = 0
+    pub hook: str = ""
+    /// Speed over the ground, m/s.
+    pub rolling: f32 = 0.0
     /// Advice under the result.
     pub note: str = ""
 }
@@ -54,11 +60,11 @@ pub fn landing_hud(mut c: Canvas, v: LandingView) {
         c.line(nx, cy - 0.9 * r, nx, cy + 0.9 * r, c.px(3.0), if v.right.abs() < 0.5 { GOOD } else { AMBER })
         c.line(cx - 0.9 * r, ny, cx + 0.9 * r, ny, c.px(3.0), if v.above.abs() < 0.5 { GOOD } else { AMBER })
     }
-    let advice = if v.down { "Brake: hold B or Space" } else if !v.wheels { "Lower the gear: G" } else if v.above > 0.6 { "Too high" } else if v.above < -0.6 { "Too low" } else if v.right > 0.6 { "Steer left" } else if v.right < -0.6 { "Steer right" } else { "On the path" }
+    let advice = if v.sea && v.down { if v.wire > 0 { "Wire ${v.wire}: close the throttle" } else if v.rolling > 30.0 { "Full power, go round" } else { "Brake" } } else if v.sea && !v.hook.is_empty() { "Lower the hook: ${v.hook}" } else if v.down { "Brake: hold B or Space" } else if !v.wheels { "Lower the gear: G" } else if v.above > 0.6 { "Too high" } else if v.above < -0.6 { "Too low" } else if v.right > 0.6 { "Steer left" } else if v.right < -0.6 { "Steer right" } else { "On the path" }
     c.text(cx, y + c.px(228.0), c.px(20.0), .Center, if advice == "On the path" { GOOD } else { AMBER }, advice)
     let off = v.speed - v.target_speed
     c.text(x + c.px(18.0), y + c.px(262.0), c.px(18.0), .Left, if v.down || off.abs() < 0.12 * v.target_speed { GOOD } else { AMBER }, "Aim for ${whole(v.target_speed * KNOTS)} kt")
-    c.text(x + w - c.px(18.0), y + c.px(262.0), c.px(18.0), .Right, if v.sink > 3.5 { RED } else { WHITE }, "Sink ${tenths(std.f32.max(v.sink, 0.0))} m/s")
+    c.text(x + w - c.px(18.0), y + c.px(262.0), c.px(18.0), .Right, if v.sink > (if v.sea { 6.5f32 } else { 3.5 }) { RED } else { WHITE }, "Sink ${tenths(std.f32.max(v.sink, 0.0))} m/s")
 }
 
 /// Marks for a finished landing.
@@ -77,7 +83,8 @@ pub fn landing_results(mut c: Canvas, v: LandingView) {
     c.text(right, y + c.px(56.0), c.px(38.0), .Right, WHITE, "${v.marks}")
     c.text(right, y + c.px(90.0), c.px(18.0), .Right, AMBER, if v.best > 0 { "Best ${v.best}" } else { "of 100" })
     let spot = if v.touch_along >= 0.0 { "${whole(v.touch_along)} m long" } else { "${whole(-v.touch_along)} m short" }
-    let cells: [(str, str); 3] = [("Sink rate", "${tenths(v.touch_sink)} m/s"), ("Off the centreline", "${tenths(v.touch_aside)} m"), ("From the ideal spot", spot)]
+    let third = if v.sea { ("Arresting wire", if v.wire > 0 { "Number ${v.wire}" } else { "Missed" }) } else { ("From the ideal spot", spot) }
+    let cells: [(str, str); 3] = [("Sink rate", "${tenths(v.touch_sink)} m/s"), ("Off the centreline", "${tenths(v.touch_aside)} m"), third]
     let at = left
     for (name, value) in cells {
         c.text(at, y + c.px(174.0), c.px(32.0), .Left, WHITE, value)

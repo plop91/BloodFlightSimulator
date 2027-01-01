@@ -1,0 +1,148 @@
+/// Carrier gear: the tail hook and its wires, and the catapults.
+///
+/// While either has the aircraft it decides the speed over the deck; everything else, such as lift and
+/// the elevator, works as usual.
+namespace flight.sim
+
+/// Metres a wire pays out while it stops an aircraft.
+priv const PAY_OUT: f32 = 85.0
+/// Slower than this, the hook catches nothing.
+priv const SNAG: f32 = 8.0
+/// Seconds at full power before the catapult fires.
+priv const TENSION: f32 = 1.0
+
+/// Parked on the starboard catapult.
+pub fn spawn_deck(s: flight.AircraftSpec, ship: flight.world.Carrier) -> flight.AircraftState {
+    let (right, along) = flight.world.CATAPULTS[0]
+    flight.AircraftState {
+        pos: ship.spot(right, along).add(math.Vec3 { x: 0.0, y: s.gear_height, z: 0.0 })
+        vel: ship.velocity()
+        rot: flight.heading_rot(ship.heading)
+    }
+}
+
+/// Parked where a taxi route starts, facing compass `heading`.
+pub fn spawn_parked(s: flight.AircraftSpec, at: math.Vec3, heading: f32) -> flight.AircraftState {
+    flight.AircraftState { pos: at.add(math.Vec3 { x: 0.0, y: s.gear_height, z: 0.0 }), rot: flight.heading_rot(heading) }
+}
+
+/// The end of the lowered hook.
+pub fn hook_tip(s: flight.AircraftSpec, st: flight.AircraftState) -> math.Vec3 {
+    st.pos.add(st.rot.mul_vec3(math.Vec3 { x: 0.0, y: -s.gear_height - 0.6, z: 0.36 * s.length }))
+}
+
+/// The catapult the aircraft stands on, well enough for the shuttle to reach it.
+pub fn catapult_under(s: flight.AircraftSpec, ship: flight.world.Carrier, st: flight.AircraftState) -> Option<u64> {
+    if !ship.on || (st.pos.y - s.gear_height - flight.world.DECK).abs() > 1.5 { return .None }
+    let (right, along) = ship.place(st.pos.x, st.pos.z)
+    let nose = st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
+    if flight.wrap_angle(std.f32.atan2(nose.x, -nose.z) - ship.heading).abs() > 0.35 { return .None }
+    for i in 0..flight.world.CATAPULTS.len() {
+        let (r, a) = flight.world.CATAPULTS[i]
+        if (right - r).abs() < 5.0 && (along - a).abs() < 8.0 { return .Some(i) }
+    }
+    .None
+}
+
+/// Turns the aircraft to face compass `heading` without the tyres' help.
+priv fn square_up(mut st: flight.AircraftState, heading: f32) {
+    let nose = st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
+    st.omega.y = -std.f32.clamp(2.0 * flight.wrap_angle(heading - std.f32.atan2(nose.x, -nose.z)), -0.4, 0.4)
+}
+
+/// Works the hook, the wires and the catapults for one substep, after the forces.
+priv fn rigging(s: flight.AircraftSpec, w: flight.world.World, wind: flight.Wind, c: flight.Controls, mut st: flight.AircraftState, touching: bool, dt: f32) {
+    st.hook = slew(st.hook, if c.hook_down { 1.0 } else { 0.0 }, dt / 1.5)
+    let ship = w.carrier
+    if !ship.on || st.pos.distance(ship.pos) > 400.0 {
+        st.rig = .Free
+        return
+    }
+    let flow = ship.velocity()
+    let over = math.Vec3 { x: st.vel.x - flow.x, y: 0.0, z: st.vel.z - flow.z }
+    let pace = over.length()
+    let bow = flight.heading_dir(ship.heading)
+    match st.rig {
+        .Free => {
+            if st.hook > 0.95 && pace > SNAG {
+                let tip = hook_tip(s, st)
+                let (aside, along) = ship.on_strip(tip)
+                let by = over.dot(flight.heading_dir(ship.strip().heading)) * dt
+                if aside.abs() < 16.0 && tip.y < flight.world.DECK + 0.3 && tip.y > flight.world.DECK - 3.0 {
+                    for i in 0..flight.world.WIRES.len() {
+                        let wire = flight.world.WIRES[i]
+                        if wire > along || wire <= along - by { continue }
+                        st.rig = .Wired
+                        st.line = i.to_u32() + 1
+                        st.run = pace
+                        st.pull = pace * pace / (2.0 * PAY_OUT)
+                        return
+                    }
+                }
+            }
+            if touching && pace < 0.6 && c.brake > 0.5 && c.throttle < 0.3 && w.aboard(st.pos.x, st.pos.z) {
+                // The deck crew chocks the wheels, or the wind would push light aircraft about.
+                let (right, along) = ship.place(st.pos.x, st.pos.z)
+                st.rig = .Chocked
+                st.run = right
+                st.pull = along
+                return
+            }
+            if touching && c.throttle > 0.5 && pace < 6.0 {
+                if catapult_under(s, ship, st) is .Some(i) {
+                    st.rig = .Held
+                    st.line = i.to_u32() + 1
+                    st.pull = 0.0
+                }
+            }
+        }
+        .Chocked => {
+            if c.brake < 0.5 || c.throttle >= 0.3 || !touching {
+                st.rig = .Free
+                return
+            }
+            // Adding small steps to large map coordinates drifts; this pulls it back.
+            let to = ship.spot(st.run, st.pull).sub(st.pos)
+            st.vel.x = flow.x + std.f32.clamp(2.0 * to.x, -1.0, 1.0)
+            st.vel.z = flow.z + std.f32.clamp(2.0 * to.z, -1.0, 1.0)
+            st.omega.y = 0.0
+        }
+        .Held => {
+            if c.throttle < 0.3 {
+                st.rig = .Free
+                return
+            }
+            let (r, a) = flight.world.CATAPULTS[st.line.to_u64() - 1]
+            let to = ship.spot(r, a).sub(st.pos)
+            st.vel.x = flow.x + std.f32.clamp(to.x, -1.0, 1.0)
+            st.vel.z = flow.z + std.f32.clamp(to.z, -1.0, 1.0)
+            square_up(mut st, ship.heading)
+            st.pull = if st.engine > 0.93 { st.pull + dt } else { 0.0 }
+            if st.pull < TENSION { return }
+            // Enough airspeed to fly away with, less what the ship and the wind already give.
+            let goal = std.f32.max(1.2 * s.v_approach, 1.12 * s.v_rotate) - ship.speed + wind.steady.dot(bow)
+            goal = std.f32.max(goal, 10.0)
+            st.rig = .Shot
+            st.run = 0.0
+            st.pull = goal * goal / (2.0 * flight.world.STROKE)
+        }
+        .Shot => {
+            let (r, a) = flight.world.CATAPULTS[st.line.to_u64() - 1]
+            let (right, along) = ship.place(st.pos.x, st.pos.z)
+            st.run += st.pull * dt
+            let side = math.Vec3 { x: -bow.z, y: 0.0, z: bow.x }.scale(std.f32.clamp(2.0 * (r - right), -1.0, 1.0))
+            st.vel.x = flow.x + bow.x * st.run + side.x
+            st.vel.z = flow.z + bow.z * st.run + side.z
+            square_up(mut st, ship.heading)
+            if along > a + flight.world.STROKE { st.rig = .Free }
+        }
+        .Wired => {
+            st.run = std.f32.max(st.run - st.pull * dt, 0.0)
+            let way = if pace > 0.5 { over.scale(1.0 / pace) } else { flight.heading_dir(ship.strip().heading) }
+            st.vel.x = flow.x + way.x * st.run
+            st.vel.z = flow.z + way.z * st.run
+            // It holds until the engine no longer pulls.
+            if st.run <= 0.0 && touching && c.throttle < 0.3 { st.rig = .Free }
+        }
+    }
+}

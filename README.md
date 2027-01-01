@@ -4,8 +4,10 @@ A semi-realistic combat flight simulator written entirely in [Blood](https://git
 no C code and no game engine. Blood calls Win32, OpenGL 3.3, XInput and waveOut directly.
 
 - Five aircraft with their own flight models: a trainer, an aerobat, a twin turboprop, an airliner and a fighter
-- A 41 km island with mountains, sea, forests, a city, villages and four airports
+- A 41 km island with mountains, sea, forests, a city, villages and four airports, and an aircraft carrier off the coast
 - Six-degree-of-freedom physics: stalls, ground effect, flaps, wind and gusts, and landing gear that can break
+- Carrier flying: catapult launches, an angled deck, a tail hook and four arresting wires
+- Taxiing between the parking stands, the runways and the catapults, with the way marked on the ground
 - Guns, heat-seeking and radar-guided missiles, flares, damage, and opponents that fight back
 - Bombs, rockets, and convoys, depots and ships that defend themselves
 - Missions: free flight, target practice, a three-wave dogfight, a strike on three target areas, a last
@@ -49,6 +51,8 @@ little above the horizon. The aircraft lifts off and follows it.
 | Fly-by-wire override (Viper J) | hold `Alt` | hold LB + RB |
 | Flaps down / up | `F` / `V` | D-pad down / up |
 | Gear | `G` | B |
+| Tail hook | `J`, or with the gear near the carrier | with the gear near the carrier |
+| Steer on the ground | `A` `D` or `Q` `E`, or the mouse | Left stick, or LB RB |
 | Wheel brakes | `Space` or `B` | A |
 | Trim down / up | `PgUp` / `PgDn` | D-pad left / right |
 | Camera, look, zoom | `C`, right button, wheel | Y, right stick |
@@ -240,6 +244,37 @@ side, with the wheels down.
 
 Up to 100 marks reward a low sink rate, the centreline, the right spot, a straight nose and no bounces. 92 or
 more is a perfect landing.
+
+## Taxi
+
+`Start` in the aircraft menu has a parked place at every airport, after the runways. Green dots on the ground
+lead to the runway, and the panel at the top right says where to turn and how fast to go.
+
+- Give a little power with `Shift`, then steer with `A` and `D`, or point the circle along the dots. The flight
+  assist brakes for the bends while the power is low.
+- After a landing, the dots lead to parking once you have slowed down and closed the throttle. Stop there, and
+  the way back to the runway appears as soon as you add power.
+- Press `T` to let the AI pilot taxi. Off the tarmac the wheels roll much harder.
+
+## Fly from the carrier
+
+The Resolute steams into the wind off the south-east coast. The map shows it, and a waypoint set on it follows it.
+
+**Take off:** pick `Carrier Resolute` as the start, in a free flight or a combat mission. Hold `Shift` until the
+power is full. The catapult fires by itself about a second later, and the nose comes up as you leave the deck.
+
+**Land:** pick `Landing` as the mission and `Carrier Resolute` as the airport, or fly there yourself. Near the
+ship, lowering the gear lowers the hook too, and `J` works the hook alone. Fixed-gear aircraft need `J`.
+
+- Follow the needles, or the ball beside the landing deck: amber above the green row means too high, below it too
+  low, and red is much too low. The ship moves, so keep correcting for the centreline.
+- Do not flare. Fly the same path all the way to the deck; the gear can take it.
+- Go to full power as you touch. If the hook misses all four wires you fly off the end and go round. If it
+  catches one, close the throttle to be let go.
+- The third wire, a small offset and a straight nose bring the most marks.
+
+Then follow the dots to a catapult and go again. In a fight, stopping on the deck repairs and rearms you like a runway.
+Every aircraft can do it, but the airliner leaves no room for mistakes.
 
 ## Logbook
 

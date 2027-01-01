@@ -202,6 +202,7 @@ pub fn Hands.update(mut h: Hands, i: Input, keys: Keys, spec: AircraftSpec, s: A
     if keys.hit(i, .FlapsDown, combat) { c.flaps = std.f32.min(c.flaps + 0.25, 1.0) }
     if keys.hit(i, .FlapsUp, combat) { c.flaps = std.f32.max(c.flaps - 0.25, 0.0) }
     if keys.hit(i, .Gear, combat) { c.gear_down = !c.gear_down }
+    if keys.hit(i, .Hook, combat) { c.hook_down = !c.hook_down }
     // On the ground a controller brakes even with a button that also fires.
     let brake = keys.held(i, .Brake, combat) || (d.on_ground && keys.padded(i, .Brake))
     // Parking brake: the start brake lets go once there is power.
@@ -213,6 +214,12 @@ pub fn Hands.update(mut h: Hands, i: Input, keys: Keys, spec: AircraftSpec, s: A
     c.pitch = pitch
     c.roll = roll
     c.yaw = h.key_yaw
+    // Walking pace on the wheels: the roll controls steer, where they could do nothing else.
+    let walking = d.on_ground && d.ground_speed < 20.0
+    if walking {
+        c.yaw = std.f32.clamp(c.yaw + roll, -1.0, 1.0)
+        c.roll = 0.0
+    }
     if h.aiming() {
         h.point(i, s.rot, looking, dt)
         // The instructor flies whatever the keys leave alone.
@@ -220,6 +227,12 @@ pub fn Hands.update(mut h: Hands, i: Input, keys: Keys, spec: AircraftSpec, s: A
         c.pitch = std.f32.lerp(own.pitch, h.key_pitch, h.key_pitch.abs())
         c.roll = std.f32.lerp(own.roll, h.key_roll, h.key_roll.abs())
         c.yaw = std.f32.lerp(own.yaw, h.key_yaw, h.key_yaw.abs())
+        let turn = std.f32.clamp(h.key_yaw + h.key_roll, -1.0, 1.0)
+        if walking && turn != 0.0 {
+            // Steering by hand takes the aim along, so that it does not turn back afterwards.
+            c.yaw = turn
+            h.face(s.rot)
+        }
         h.held_pitch = d.pitch
         h.held_heading = d.heading
         h.controls = c

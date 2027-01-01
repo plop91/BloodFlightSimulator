@@ -12,6 +12,9 @@ priv const MAX_SUBSTEP: f32 = 0.004166667
 /// Wheel sink rate that breaks the gear, m/s.
 priv const HARD_LANDING: f32 = 4.5
 
+/// The same on a carrier.
+priv const DECK_LANDING: f32 = 8.5
+
 /// Share of the pitch stability that goes with the fly-by-wire limits, and sine of the nozzle's swing.
 priv const LOOSE: f32 = 0.55
 priv const NOZZLE: f32 = 0.2
@@ -121,13 +124,15 @@ priv fn wheel(
         c.crash = .Water
         return
     }
-    let v = st.vel.add(omega.cross(r))
+    let v = st.vel.add(omega.cross(r)).sub(w.drift(p.x, p.z))
     if squash > sag + 0.55 * s.gear_height {
         c.crash = .Terrain
         return
     }
     // The nose may drop onto its wheel faster than the aircraft may come down.
-    if v.y < -HARD_LANDING * (if nose && st.vel.y > -HARD_LANDING { 1.8f32 } else { 1.0 }) {
+    // A carrier's gear is built for landings without a flare.
+    let tough: f32 = if w.aboard(p.x, p.z) { DECK_LANDING } else { HARD_LANDING }
+    if v.y < -tough * (if nose && st.vel.y > -tough { 1.8f32 } else { 1.0 }) {
         c.crash = .HardLanding
         return
     }
@@ -141,14 +146,15 @@ priv fn wheel(
     let ahead = math.Vec3 { x: fwd.x, y: 0.0, z: fwd.z }.normalize_or_zero()
     let right = math.Vec3 { x: -ahead.z, y: 0.0, z: ahead.x }
     let pace = std.f32.sqrt(v.x * v.x + v.z * v.z)
-    let steer = if nose { 0.6 * st.rudder / (1.0 + pace * pace / 60.0) } else { 0.0 }
+    let steer = if nose { (0.6 + 0.4 * std.f32.exp(-pace * pace / 25.0)) * st.rudder / (1.0 + pace * pace / 60.0) } else { 0.0 }
     let (sn, cs) = std.f32.sin_cos(steer)
     let roll_dir = ahead.scale(cs).add(right.scale(sn))
     let slip_dir = right.scale(cs).sub(ahead.scale(sn))
     let along = v.dot(roll_dir)
     let across = v.dot(slip_dir)
     let grip = -0.8 * std.f32.clamp(across / std.f32.max(0.12 * along.abs(), 0.4), -1.0, 1.0)
-    let hold = if nose { 0.02 } else { 0.02 + 0.45 * brake }
+    let roll = if w.paved(p.x, p.z) { 0.02f32 } else { 0.05 }
+    let hold = if nose { roll } else { roll + 0.45 * brake }
     let drag = -hold * std.f32.clamp(along / 0.3, -1.0, 1.0)
     let f = roll_dir.scale(drag * load).add(slip_dir.scale(grip * load)).add(math.Vec3 { x: 0.0, y: load, z: 0.0 })
     c.force = c.force.add(f)
@@ -225,7 +231,7 @@ priv fn substep(
     let q = 0.5 * rho * speed * speed
     let agl = st.pos.y - s.gear_height - w.ground(st.pos.x, st.pos.z)
     if !(st.crash is .None) {
-        return readings(s, st, speed, mach, alpha, beta, agl, 1.0, true, 0.0)
+        return readings(s, w, st, speed, mach, alpha, beta, agl, 1.0, true, 0.0)
     }
 
     // Actuators and engine follow the controls at finite rates.
@@ -316,6 +322,7 @@ priv fn substep(
     let total = st.rot.mul_vec3(force).add(ground.force)
     let felt = total.dot(st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })) / (s.mass * GRAVITY)
     st.vel = st.vel.add(total.scale(dt / s.mass)).add(math.Vec3 { x: 0.0, y: -GRAVITY * dt, z: 0.0 })
+    if ground.crash is .None { rigging(s, w, wind, c, mut st, ground.touching, dt) }
     st.pos = st.pos.add(st.vel.scale(dt))
     st.rot = st.rot.integrate(st.rot.mul_vec3(st.omega), dt)
     st.time += dt
@@ -330,20 +337,22 @@ priv fn substep(
         st.omega = math.Vec3.ZERO
         st.engine = 0.0
         st.burner = 0.0
+        st.rig = .Free
     }
-    readings(s, st, speed, mach, alpha, beta, agl, felt, ground.touching, stall)
+    readings(s, w, st, speed, mach, alpha, beta, agl, felt, ground.touching, stall)
 }
 
 priv fn readings(
-    s: flight.AircraftSpec, st: flight.AircraftState, speed: f32, mach: f32, alpha: f32, beta: f32,
+    s: flight.AircraftSpec, w: flight.world.World, st: flight.AircraftState, speed: f32, mach: f32, alpha: f32, beta: f32,
     agl: f32, g_load: f32, on_ground: bool, stall: f32,
 ) -> flight.FlightData {
     let nose = st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
     let right = st.rot.mul_vec3(math.Vec3 { x: 1.0, y: 0.0, z: 0.0 })
     let up = st.rot.mul_vec3(math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    let over = if on_ground { st.vel.sub(w.drift(st.pos.x, st.pos.z)) } else { st.vel }
     flight.FlightData {
         airspeed: speed
-        ground_speed: std.f32.sqrt(st.vel.x * st.vel.x + st.vel.z * st.vel.z)
+        ground_speed: std.f32.sqrt(over.x * over.x + over.z * over.z)
         altitude: st.pos.y - s.gear_height
         agl
         vertical_speed: st.vel.y

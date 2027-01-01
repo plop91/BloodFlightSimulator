@@ -1,0 +1,254 @@
+/// Taxiing: the way from the stand to the runway, back again, and over a carrier's deck to a catapult.
+namespace flight
+
+@derive(Copy, Eq)
+pub enum TaxiGoal { Runway, Stand, Catapult }
+
+pub struct Taxi {
+    /// There is a way to follow.
+    pub on: bool = false
+    pub goal: TaxiGoal = .Runway
+    /// Points every few metres; on a carrier they are deck places, x to starboard and z to the bow.
+    pub route: Vec<math.Vec3> = []
+    /// The next point to reach.
+    pub at: u64 = 0
+    /// The airport's place in `World.airports`, or the catapult's in `CATAPULTS`.
+    field: u64 = 0
+    /// The aircraft has been in the air since it last had somewhere to taxi to.
+    flown: bool = false
+    /// It stands where a flight can start again.
+    parked: bool = false
+}
+
+/// Metres between the points of a route, and the radius of its bends.
+priv const PACE_OUT: f32 = 6.0
+priv const BEND: f32 = 24.0
+/// Taxi speeds, m/s: along straights, round corners, and on a deck.
+const TAXI_FAST: f32 = 13.0
+priv const TAXI_SLOW: f32 = 5.0
+/// Further off the way than this, a new one is found.
+priv const LOST: f32 = 60.0
+
+/// The line through `corners` with its bends rounded, as evenly spaced points.
+fn rounded(corners: [math.Vec3], bend: f32) -> Vec<math.Vec3> {
+    let line: Vec<math.Vec3> = [corners[0]]
+    for i in 1..corners.len() - 1 {
+        let back = corners[i - 1].sub(corners[i])
+        let on = corners[i + 1].sub(corners[i])
+        let r = std.f32.min(bend, 0.5 * std.f32.min(back.length(), on.length()))
+        let a = corners[i].add(back.normalize_or_zero().scale(r))
+        let b = corners[i].add(on.normalize_or_zero().scale(r))
+        for k in 0..=6u32 {
+            let t = k.to_f32() / 6.0
+            line.push(a.lerp(corners[i], t).lerp(corners[i].lerp(b, t), t))
+        }
+    }
+    line.push(corners[corners.len() - 1])
+    let out: Vec<math.Vec3> = [line[0]]
+    let owed = PACE_OUT
+    for i in 1..line.len() {
+        let from = line[i - 1]
+        let long = from.distance(line[i])
+        let gone: f32 = 0.0
+        while long - gone > owed {
+            gone += owed
+            out.push(from.lerp(line[i], gone / long))
+            owed = PACE_OUT
+        }
+        owed -= long - gone
+    }
+    out.push(line[line.len() - 1])
+    out
+}
+
+/// Point `i` of the route, in the world.
+pub fn Game.taxi_point(g: Game, i: u64) -> math.Vec3 {
+    let p = g.taxi.route[std.num.min(i, g.taxi.route.len() - 1)]
+    if g.taxi.goal is .Catapult { g.world.carrier.spot(p.x, p.z) } else { p }
+}
+
+/// Finds the way from here to `goal`.
+fn Game.plan_taxi(mut g: Game, goal: TaxiGoal, field: u64) {
+    let p = g.state.pos
+    let corners = match goal {
+        .Runway => flight.world.taxi_out(g.world.airports[field], p)
+        .Stand => flight.world.taxi_in(g.world.airports[field], p, g.data.heading)
+        .Catapult => {
+            let (right, along) = g.world.carrier.place(p.x, p.z)
+            let (r, a) = flight.world.CATAPULTS[field]
+            let here = math.Vec3.new(right, 0.0, along)
+            let stop = math.Vec3.new(r, 0.0, a)
+            let bend = if along < a - 45.0 { math.Vec3.new(r, 0.0, a - 32.0) } else { here.lerp(stop, 0.5) }
+            let list: Vec<math.Vec3> = [here, bend, stop]
+            list
+        }
+    }
+    g.taxi = Taxi { on: true, goal, field, route: rounded(corners, BEND) }
+}
+
+/// The airfield the aircraft is on, if any.
+fn Game.airfield(g: Game) -> Option<u64> {
+    for i in 0..g.world.airports.len() {
+        if flight.world.on_airfield(g.world.airports[i], g.state.pos) { return .Some(i) }
+    }
+    .None
+}
+
+/// Watches the step just flown: offers a way after a landing, and follows progress along it.
+fn Game.guide(mut g: Game) {
+    if g.racing() || g.landing.on || g.school.on { return }
+    let d = g.data
+    let power = g.controls.throttle
+    if !d.on_ground {
+        if d.agl > 15.0 { g.taxi = Taxi { flown: true } }
+        return
+    }
+    if !g.taxi.on {
+        let ready = g.state.rig is .Free || g.state.rig is .Chocked
+        if g.taxi.flown && ready && d.ground_speed < TAXI_FAST && power < 0.6 {
+            if g.world.aboard(g.state.pos.x, g.state.pos.z) {
+                // Whichever catapult is nearer.
+                let (right, _) = g.world.carrier.place(g.state.pos.x, g.state.pos.z)
+                g.plan_taxi(.Catapult, if right > 0.0 { 0 } else { 1 })
+            } else if g.airfield() is .Some(i) { g.plan_taxi(.Stand, i) } else { g.taxi.flown = false }
+        } else if g.taxi.parked && (power > 0.1 || g.ai) {
+            g.plan_taxi(.Runway, g.taxi.field)
+        }
+        return
+    }
+    // Taking off from where it stands is the pilot's choice.
+    if power > 0.85 && d.ground_speed > 2.0 * TAXI_FAST {
+        g.taxi = Taxi {}
+        return
+    }
+    let n = g.taxi.route.len()
+    let here = math.Vec3.new(g.state.pos.x, 0.0, g.state.pos.z)
+    let near = LOST
+    for i in g.taxi.at..std.num.min(g.taxi.at + 12, n) {
+        let p = g.taxi_point(i)
+        let far = math.Vec3.new(p.x, 0.0, p.z).distance(here)
+        near = std.f32.min(near, far)
+        if far < 10.0 && i + 1 < n { g.taxi.at = i + 1 }
+    }
+    if near >= LOST {
+        let (goal, field) = (g.taxi.goal, g.taxi.field)
+        g.plan_taxi(goal, field)
+        return
+    }
+    let p = g.taxi_point(n - 1)
+    let left = math.Vec3.new(p.x, 0.0, p.z).distance(here)
+    match g.taxi.goal {
+        .Runway => {
+            let a = g.world.airports[g.taxi.field]
+            if g.taxi.at + 6 >= n && wrap_angle(d.heading - a.heading).abs() < 0.12 {
+                g.taxi = Taxi {}
+                g.say("Lined up on ${runway_label(a.heading)}. Ready for take-off")
+            }
+        }
+        .Stand => if left < 12.0 && d.ground_speed < 0.7 {
+            g.taxi = Taxi { parked: true, field: g.taxi.field }
+            g.say("Parked at ${flight.world.airport_name(g.world.airports[g.taxi.field].index)}")
+        }
+        .Catapult => if flight.sim.catapult_under(g.spec, g.world.carrier, g.state) is .Some(_) { g.taxi = Taxi {} }
+    }
+}
+
+priv fn runway_label(heading: f32) -> str {
+    let n = flight.world.runway_number(heading)
+    if n < 10 { "runway 0$n" } else { "runway $n" }
+}
+
+/// The direction of the route at point `i`.
+priv fn Game.route_way(g: Game, i: u64) -> f32 {
+    let k = std.num.max(std.num.min(i, g.taxi.route.len() - 1), 1)
+    let to = g.taxi_point(k).sub(g.taxi_point(k - 1))
+    std.f32.atan2(to.x, -to.z)
+}
+
+/// Metres left to go.
+priv fn Game.taxi_left(g: Game) -> f32 {
+    let n = g.taxi.route.len()
+    let p = g.taxi_point(g.taxi.at)
+    math.Vec3.new(p.x - g.state.pos.x, 0.0, p.z - g.state.pos.z).length() + (n - 1 - g.taxi.at).to_f32() * PACE_OUT
+}
+
+/// How fast to go here, m/s: slower for the bend ahead, and to stop at the end.
+fn Game.taxi_limit(g: Game) -> f32 {
+    let sharp: f32 = 0.0
+    for k in 0..9u64 { sharp = std.f32.max(sharp, wrap_angle(g.route_way(g.taxi.at + k) - g.data.heading).abs()) }
+    let fast = if g.taxi.goal is .Catapult { TAXI_SLOW } else { std.f32.lerp(TAXI_FAST, TAXI_SLOW, std.f32.smoothstep(0.15, 0.6, sharp)) }
+    if g.taxi.goal is .Runway { return fast }
+    let left = std.f32.max(g.taxi_left() - 2.0, 0.0)
+    std.f32.min(fast, std.f32.sqrt(1.2 * left))
+}
+
+/// The next bend: metres to it, and -1 for left or 1 for right.
+priv fn Game.next_bend(g: Game) -> Option<(f32, f32)> {
+    let now = g.route_way(g.taxi.at)
+    let steady = wrap_angle(now - g.data.heading)
+    if steady.abs() > 0.5 { return .Some((0.0, steady.signum())) }
+    for i in g.taxi.at..g.taxi.route.len() {
+        let off = wrap_angle(g.route_way(i) - now)
+        if off.abs() > 0.45 { return .Some((std.f32.max((i - g.taxi.at).to_f32() * PACE_OUT - 18.0, 0.0), off.signum())) }
+    }
+    .None
+}
+
+/// Follows the way for a pilot that only knows how to fly.
+fn Game.taxi_pilot(g: Game) -> Controls {
+    let d = g.data
+    let p = g.taxi_point(g.taxi.at + 1 + (d.ground_speed * 0.25 + g.spec.length * 0.08).to_u64())
+    let off = wrap_angle(std.f32.atan2(p.x - g.state.pos.x, g.state.pos.z - p.z) - d.heading)
+    let over = g.taxi_limit() - d.ground_speed
+    let push = g.spec.mass * (std.f32.clamp(0.8 * over, 0.0, 1.0) + 0.3) / g.spec.thrust
+    Controls {
+        yaw: std.f32.clamp(2.5 * off + 0.8 * g.state.omega.y, -1.0, 1.0)
+        throttle: if over < -0.3 { 0.0 } else { std.f32.clamp(push, 0.0, 0.5) }
+        brake: clamp01(-0.5 * (over + 0.3)), flaps: 0.25
+    }
+}
+
+/// The panel beside the picture while there is somewhere to go on the ground.
+pub fn Game.taxi_view(g: Game) -> Option<flight.render.TaxiView> {
+    if !(g.screen is .Flying) || !g.data.on_ground || g.landing.on || g.school.on || g.racing() { return .None }
+    let power = g.keys.label(.ThrottleUp)
+    if !g.taxi.on {
+        let at = flight.sim.catapult_under(g.spec, g.world.carrier, g.state) ?? return .None
+        if g.data.ground_speed > 6.0 { return .None }
+        return .Some(flight.render.TaxiView {
+            title: "CATAPULT ${at + 1}"
+            advice: if g.state.rig is .Held { "Keep full power. The catapult fires when the engine is ready, and the nose lifts by itself." } else { "Hold $power for full power. The catapult fires by itself once the engine is ready." }
+        })
+    }
+    let bend = g.next_bend()
+    let left = g.taxi_left()
+    let way = if bend is .Some((far, side)) {
+        let hand = if side < 0.0 { "left" } else { "right" }
+        if far < 15.0 { "Turn $hand" } else { "Turn $hand in ${round_off(far)} m" }
+    } else if g.taxi.goal is .Runway { "Straight on and line up" } else if left < 20.0 { "Stop here" } else { "Straight on, stop in ${round_off(left)} m" }
+    let a = g.world.airports[if g.taxi.goal is .Catapult { 0 } else { g.taxi.field }]
+    .Some(flight.render.TaxiView {
+        title: match g.taxi.goal {
+            .Runway => "TAXI TO ${runway_label(a.heading).upper()}"
+            .Stand => "TAXI TO PARKING"
+            .Catapult => "TAXI TO CATAPULT ${g.taxi.field + 1}"
+        }
+        cue: way, turn: if bend is .Some((far, side)) { if far < 60.0 { side } else { 0.0 } } else { 0.0 }
+        advice: if g.ai { "The AI pilot is taxiing." } else if g.hands.aiming() { "A little power with $power, then point the circle along the green dots." } else { "A little power with $power. Steer with ${g.keys.label(.RollLeft)} and ${g.keys.label(.RollRight)} along the green dots." }
+        speed: g.data.ground_speed, limit: .Some(std.f32.max(g.taxi_limit(), 1.0))
+    })
+}
+
+priv fn round_off(m: f32) -> u64 { (std.f32.round(m / 10.0) * 10.0).to_u64() }
+
+/// The next stretch of the way, to draw on the ground.
+pub fn Game.taxi_dots(g: Game) -> Vec<math.Vec3> {
+    let list: Vec<math.Vec3> = []
+    if !g.taxi.on || !(g.screen is .Flying) { return list }
+    for i in g.taxi.at..std.num.min(g.taxi.at + 40, g.taxi.route.len()) {
+        let p = g.taxi_point(i)
+        p.y = g.surface(p) + 0.2
+        list.push(p)
+    }
+    list
+}

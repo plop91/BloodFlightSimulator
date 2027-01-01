@@ -80,6 +80,25 @@ flight.sim     PAINTS, painted(spec, paint) -> AircraftSpec
 A new lesson needs a line in `LESSONS`, `LESSON_NAMES`, `lesson_met` and `advice`. Anything new that is drawn
 and moves has to go into `Take` in `src/app/replay.blood`, or replays will show it as it is now.
 
+## Taxiing and the carrier
+
+```text
+flight.world   World.carrier: Carrier           // moves; `Game.sail` takes it on, `World.ground` includes its deck
+               World.drift(w, x, z) -> Vec3     // how fast the surface there moves: wheels roll relative to it
+               World.paved(w, x, z) -> bool     stand(a) -> (pos, heading)
+               taxi_out(a, p) / taxi_in(a, p, heading) -> Vec<Vec3>    // corners of a way
+               Carrier.strip() -> Airport       // its landing deck, with index CARRIER
+flight.sim     spawn_deck(s, ship), spawn_parked(s, at, heading), catapult_under(s, ship, state)
+               AircraftState.rig: Free, Chocked, Held, Shot, Wired     // what the ship has hold of it with
+flight         Taxi: the way being followed; Game.guide() offers and ends it, Game.taxi_pilot() drives it
+               Game.start_place(): what the start picked in the menu means for the mission
+               Game.runways(): the airports and the carrier; use it for anything that shows or finds runways
+flight.render  Frame.carrier    ship_sprites(ship, lights, camera)    taxi_hud, taxi_dots
+```
+
+The carrier's shape is in `src/world/carrier.blood`; `src/render/carrier.blood` draws the same numbers. While
+`rig` is not `Free`, `rigging` in `src/sim/deck.blood` sets the speed over the deck and overrules tyres and thrust.
+
 ## Combat
 
 `src/combat/` (`flight.combat`) sits between `sim` and `ai`: pure, deterministic, no OS access. A

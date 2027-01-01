@@ -9,6 +9,8 @@ pub struct Landing {
     /// The runway, and the compass heading to land on.
     pub field: Airport = Airport {}
     pub heading: f32 = 0.0
+    /// On a carrier, metres the wheels touch down ahead of the hook.
+    lead: f32 = 0.0
     /// Marks out of 100 once the aircraft has stopped.
     pub marks: Option<u32> = .None
     /// Of the touchdown: sink rate in m/s, metres off the centreline and past the threshold, and
@@ -19,6 +21,8 @@ pub struct Landing {
     pub crab: f32 = 0.0
     /// Times the wheels met the ground; 0 while there is nothing to judge.
     pub touches: u32 = 0
+    /// On a carrier, the wire that caught the aircraft; 0 for none.
+    pub wire: u32 = 0
     /// Seconds in the air since the last touch.
     priv aloft: f32 = 0.0
 }
@@ -27,10 +31,35 @@ pub struct Landing {
 pub const AIM_POINT: f32 = 300.0
 /// Tangent of the usual three-degree glide path.
 priv const GLIDE: f32 = 0.0524
+/// The same for a carrier: where the hook should meet the deck, just before the third wire, and a
+/// steeper path.
+priv const DECK_AIM: f32 = 70.0
+priv const DECK_GLIDE: f32 = 0.0612
 /// Shorter hops than this are part of the same landing, seconds.
 priv const HOP: f32 = 4.0
 /// Slow enough to count as stopped, m/s.
 priv const STOPPED: f32 = 5.0
+
+/// Whether this is a landing on the carrier.
+pub fn Landing.at_sea(l: Landing) -> bool { l.field.index == flight.world.CARRIER }
+
+/// Where to put the wheels, metres past the threshold, and the tangent of the path that leads there.
+fn Landing.aim(l: Landing) -> f32 { if l.at_sea() { DECK_AIM + l.lead } else { AIM_POINT } }
+
+/// See `Landing.lead`: the hook hangs low at the tail, the more so with the nose up.
+/// Not all of that, as light aircraft touch down almost level.
+fn hook_lead(s: AircraftSpec) -> f32 {
+    let back = 0.36 * s.length
+    back + 0.6 * (0.11 * back + 0.9) / DECK_GLIDE
+}
+
+/// An approach to the carrier as it is now.
+fn Game.deck_approach(g: Game) -> Landing {
+    let field = g.world.carrier.strip()
+    Landing { field, heading: field.heading, lead: hook_lead(g.spec) }
+}
+
+fn Landing.glide(l: Landing) -> f32 { if l.at_sea() { DECK_GLIDE } else { GLIDE } }
 
 /// Metres right of the centreline and past the threshold, for landing on `heading`.
 fn Landing.spot(l: Landing, p: math.Vec3) -> (f32, f32) {
@@ -41,8 +70,8 @@ fn Landing.spot(l: Landing, p: math.Vec3) -> (f32, f32) {
 
 /// A point on the ideal approach, `before` metres short of the touchdown point.
 fn Landing.path(l: Landing, before: f32) -> math.Vec3 {
-    let p = l.field.pos.add(heading_dir(l.heading).scale(AIM_POINT - 0.5 * l.field.length - before))
-    math.Vec3.new(p.x, l.field.pos.y + before * GLIDE, p.z)
+    let p = l.field.pos.add(heading_dir(l.heading).scale(l.aim() - 0.5 * l.field.length - before))
+    math.Vec3.new(p.x, l.field.pos.y + before * l.glide(), p.z)
 }
 
 /// The nearest runway, taken in the direction the aircraft moves.
@@ -54,6 +83,11 @@ priv fn Landing.find(mut l: Landing, w: flight.world.World, st: AircraftState) {
             least = d
             l.field = a
         }
+    }
+    if w.aboard(st.pos.x, st.pos.z) {
+        l.field = w.carrier.strip()
+        l.heading = l.field.heading
+        return
     }
     let same = st.vel.dot(heading_dir(l.field.heading)) >= 0.0
     l.heading = if same { l.field.heading } else { wrap_angle(l.field.heading + std.f32.PI) }
@@ -73,6 +107,7 @@ fn Landing.watch(mut l: Landing, w: flight.world.World, st: AircraftState, d: Fl
             if !l.on { l.find(w, st) }
             let (aside, along) = l.spot(st.pos)
             l.marks = .None
+            l.wire = 0
             l.sink = std.f32.max(sink, 0.0)
             l.aside = aside.abs()
             l.along = along
@@ -84,6 +119,7 @@ fn Landing.watch(mut l: Landing, w: flight.world.World, st: AircraftState, d: Fl
         }
     }
     l.aloft = 0.0
+    if st.rig is .Wired { l.wire = st.line }
     if l.touches == 0 || d.ground_speed > STOPPED { return false }
     let (aside, along) = l.spot(st.pos)
     l.marks = .Some(l.judge(aside.abs(), along))
@@ -96,6 +132,7 @@ priv fn Landing.paved(l: Landing, aside: f32, along: f32) -> bool { aside < 0.5 
 /// Marks for a landing that ended `aside` and `along`; landing beside the runway is worth none.
 fn Landing.judge(l: Landing, aside: f32, along: f32) -> u32 {
     if !l.paved(l.aside, l.along) { return 0 }
+    if l.at_sea() { return l.judge_deck() }
     let off = std.f32.clamp((l.sink - 0.8) * 14.0, 0.0, 45.0)
         + std.f32.clamp((l.aside - 1.0) * 1.6, 0.0, 25.0)
         + std.f32.clamp(((l.along - AIM_POINT).abs() - 100.0) * 0.04, 0.0, 25.0)
@@ -105,14 +142,22 @@ fn Landing.judge(l: Landing, aside: f32, along: f32) -> u32 {
     std.f32.round(std.f32.max(100.0 - off, 1.0)).to_u32()
 }
 
+/// Marks on a carrier, where a firm touch is right and the third wire is best.
+priv fn Landing.judge_deck(l: Landing) -> u32 {
+    let wire: f32 = match l.wire { 3 => 0.0, 2 => 6.0, 4 => 8.0, 1 => 16.0, _ => 30.0 }
+    let off = std.f32.clamp((l.sink - 5.0) * 10.0, 0.0, 30.0) + std.f32.clamp((l.aside - 1.5) * 4.0, 0.0, 30.0)
+        + std.f32.clamp(l.crab - 4.0, 0.0, 10.0) + wire
+    std.f32.round(std.f32.max(100.0 - off, 1.0)).to_u32()
+}
+
 pub fn landing_grade(marks: u32) -> str {
     if marks >= 92 { "Perfect landing" } else if marks >= 78 { "Fine landing" } else if marks >= 60 { "Fair landing" } else if marks > 0 { "Rough landing" } else { "Not on a runway" }
 }
 
 /// Puts the aircraft on final approach, a little to one side.
 fn Game.line_up_approach(mut g: Game) {
-    let field = g.world.airports[g.field()]
-    g.landing = Landing { on: true, field, heading: field.heading }
+    let field = if g.start_place() is .Deck { g.world.carrier.strip() } else { g.world.airports[g.field()] }
+    g.landing = Landing { on: true, field, heading: field.heading, lead: hook_lead(g.spec) }
     let speed = 1.35 * g.spec.v_approach
     let far = 55.0 * speed
     let ahead = heading_dir(field.heading)
@@ -122,6 +167,8 @@ fn Game.line_up_approach(mut g: Game) {
     g.data = FlightData { heading: field.heading, airspeed: speed, altitude: pos.y, agl: pos.y - field.pos.y }
     g.hands = g.hands.ready(false, 0.3, 0.0, 0.0)
     g.hands.controls.gear_down = true
+    g.hands.controls.hook_down = g.landing.at_sea()
+    g.state.hook = if g.landing.at_sea() { 1.0 } else { 0.0 }
     g.hands.face(g.state.rot)
     g.controls = g.hands.controls
 }
@@ -129,6 +176,7 @@ fn Game.line_up_approach(mut g: Game) {
 /// Judges the step just flown.
 fn Game.watch_landing(mut g: Game, was: FlightData, dt: f32) {
     let l = g.landing
+    l.lead = hook_lead(g.spec)
     let done = l.watch(g.world, g.state, g.data, -was.vertical_speed, was.on_ground, dt)
     g.landing = l
     if !done { return }
@@ -149,7 +197,7 @@ pub fn Game.approach_rings(g: Game) -> Vec<flight.render.GateDraw> {
     let list: Vec<flight.render.GateDraw> = []
     let l = g.landing
     let (_, along) = l.spot(g.state.pos)
-    let left = AIM_POINT - along
+    let left = l.aim() - along
     let apart = 11.0 * g.spec.v_approach
     for k in 0..4u64 {
         let before = (4 - k).to_f32() * apart
@@ -159,9 +207,9 @@ pub fn Game.approach_rings(g: Game) -> Vec<flight.render.GateDraw> {
 }
 
 pub fn Game.landing_view(g: Game) -> flight.render.LandingView {
-    let l = g.landing
+    let l = g.approach() ?? g.landing
     let (aside, along) = l.spot(g.state.pos)
-    let left = AIM_POINT - along
+    let left = l.aim() - along
     let high = g.state.pos.y - g.spec.gear_height - l.field.pos.y
     let marks = l.marks ?? 0
     flight.render.LandingView {
@@ -169,11 +217,13 @@ pub fn Game.landing_view(g: Game) -> flight.render.LandingView {
         title: flight.world.airport_name(l.field.index), distance: left
         // Degrees off the ideal path; close in, metres would swing the needles wildly.
         right: std.f32.atan2(aside, std.f32.max(left, 400.0)) * 57.29578
-        above: std.f32.atan2(high - std.f32.max(left, 0.0) * GLIDE, std.f32.max(left, 400.0)) * 57.29578
+        above: std.f32.atan2(high - std.f32.max(left, 0.0) * l.glide(), std.f32.max(left, 400.0)) * 57.29578
         speed: g.data.airspeed, target_speed: 1.15 * g.spec.v_approach
         sink: -g.data.vertical_speed, down: g.data.on_ground, wheels: g.state.gear > 0.9
-        marks, grade: landing_grade(marks), touch_sink: l.sink, touch_aside: l.aside, touch_along: l.along - AIM_POINT
+        marks, grade: landing_grade(marks), touch_sink: l.sink, touch_aside: l.aside, touch_along: l.along - l.aim()
         best: g.logbook.best_landing
-        note: if !g.school.on { "Raise the nose just above the runway to touch down gently." } else if g.school.passed { "You have passed flight school. The sky is yours: try a free flight or a dogfight." } else { "Flight school ends with a landing on the runway. Try the approach again." }
+        sea: l.at_sea(), wire: l.wire, hook: if g.hands.controls.hook_down { "" } else { g.keys.label(.Hook) }
+        rolling: g.data.ground_speed
+        note: if l.at_sea() { "Fly the deck all the way: no flare, and full power as you touch in case you miss the wires." } else if !g.school.on { "Raise the nose just above the runway to touch down gently." } else if g.school.passed { "You have passed flight school. The sky is yours: try a free flight or a dogfight." } else { "Flight school ends with a landing on the runway. Try the approach again." }
     }
 }

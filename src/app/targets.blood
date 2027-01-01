@@ -41,7 +41,7 @@ priv fn find_spot(w: flight.world.World, from: math.Vec3, near: f32, far: f32, t
         // Far candidates pay for the extra flying.
         let cost = if t < 1.0 { 0.0 } else { 5.0 + 0.001 * (reach - far).abs() }
         if sea {
-            if low + rough > -4.0 { continue }
+            if low + rough > -4.0 || (w.carrier.on && w.carrier.pos.distance(math.Vec3.new(x, 0.0, z)) < 3000.0) { continue }
         } else {
             if low < 3.0 || low > 900.0 { continue }
             let crowded = false

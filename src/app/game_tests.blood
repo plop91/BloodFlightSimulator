@@ -40,8 +40,13 @@ test "the menu picks an aircraft and options" {
         for _ in 0..4u64 { hit(mut g, KEY_DOWN) }
         assert g.setup.aircraft == 4 && g.setup.cursor == 1
         for _ in 0..3u64 { hit(mut g, KEY_DOWN) }
-        hit(mut g, KEY_LEFT)
-        assert g.setup.start == g.world.airports.len()
+        // Back from the first runway: the parked places, the carrier, then in the air.
+        let tries = 0u64
+        while g.setup.start != g.world.airports.len() && tries < 10 {
+            hit(mut g, KEY_LEFT)
+            tries += 1
+        }
+        assert tries == g.world.airports.len() + 2
         hit(mut g, KEY_ENTER)
         assert g.screen is .Flying
         assert !g.data.on_ground && g.data.airspeed > 100.0

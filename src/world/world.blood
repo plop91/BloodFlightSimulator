@@ -16,6 +16,7 @@ pub struct World {
     pub n: u64 = 0
     pub cell: f32 = 64.0
     pub airports: Vec<flight.Airport> = []
+    pub carrier: Carrier = Carrier {}
 }
 
 /// Runway positions; `pos.y` is the plateau height. Index 0 is the home airport.
@@ -33,6 +34,7 @@ pub fn airport_name(i: u32) -> str {
         1 => "Eastmere",
         2 => "Highmoor",
         3 => "Northcape",
+        CARRIER => "Resolute",
         _ => "Unknown",
     }
 }
@@ -42,7 +44,7 @@ pub fn World.flat() -> World { World { airports: [flight.Airport {}] } }
 
 /// Builds the island. The same map every time.
 pub fn World.generate() -> World {
-    let w = World { n: GRID, cell: CELL, heights: Vec.with_capacity(GRID * GRID) }
+    let w = World { carrier: Carrier.home(), n: GRID, cell: CELL, heights: Vec.with_capacity(GRID * GRID) }
     for a in AIRPORTS { w.airports.push(a) }
     for iz in 0..GRID {
         for ix in 0..GRID {
@@ -136,11 +138,11 @@ pub fn World.terrain(w: World, x: f32, z: f32) -> f32 {
     }
 }
 
-/// Height of the surface an aircraft would meet at (x, z): the terrain, or the sea at 0.
-pub fn World.ground(w: World, x: f32, z: f32) -> f32 { std.f32.max(w.terrain(x, z), 0.0) }
+/// Height of the surface an aircraft would meet at (x, z): the carrier, the terrain, or the sea at 0.
+pub fn World.ground(w: World, x: f32, z: f32) -> f32 { w.carrier.top(x, z) ?? std.f32.max(w.terrain(x, z), 0.0) }
 
 /// Whether (x, z) is open water.
-pub fn World.is_water(w: World, x: f32, z: f32) -> bool { w.terrain(x, z) < 0.0 }
+pub fn World.is_water(w: World, x: f32, z: f32) -> bool { w.terrain(x, z) < 0.0 && !w.aboard(x, z) }
 
 /// Upward unit normal of the terrain at (x, z), smoothed over about one cell.
 pub fn World.normal(w: World, x: f32, z: f32) -> math.Vec3 {

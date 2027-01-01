@@ -1,0 +1,52 @@
+/// Taxiing: the green dots along the way, and the panel that says where to turn.
+namespace flight.render
+
+pub struct TaxiView {
+    pub title: str = ""
+    /// What comes next, such as "Turn left in 80 m".
+    pub cue: str = ""
+    /// -1 for a left turn soon, 1 for a right one.
+    pub turn: f32 = 0.0
+    pub advice: str = ""
+    pub speed: f32 = 0.0
+    /// The speed to keep to, m/s, if there is one.
+    pub limit: Option<f32> = .None
+}
+
+/// `low` leaves the top line to the score of a fight.
+pub fn taxi_hud(mut c: Canvas, v: TaxiView, low: bool) {
+    let w = c.px(420.0)
+    let x = c.width - c.px(36.0) - w
+    let y = c.px(if low { 96.0 } else { 30.0 })
+    let moving = v.limit.is_some()
+    c.panel(Rect { x, y, w, h: c.px(if moving { 236.0 } else { 150.0 }) }, c.px(10.0), GLASS_PANEL.alpha(0.72))
+    c.text(x + c.px(20.0), y + c.px(28.0), c.px(18.0), .Left, ACCENT, v.title)
+    if !moving {
+        let _ = paragraph(mut c, x + c.px(20.0), y + c.px(64.0), w - c.px(40.0), c.px(19.0), WHITE, v.advice)
+        return
+    }
+    let left = if v.turn == 0.0 { x + c.px(20.0) } else { x + c.px(62.0) }
+    if v.turn != 0.0 {
+        let mid = x + c.px(36.0)
+        let k = c.px(13.0) * v.turn
+        c.triangle(mid + k, y + c.px(68.0), mid - k, y + c.px(54.0), mid - k, y + c.px(82.0), GOOD)
+    }
+    c.text(left, y + c.px(68.0), c.px(27.0), .Left, WHITE, v.cue)
+    let limit = v.limit ?? 0.0
+    c.text(x + c.px(20.0), y + c.px(110.0), c.px(20.0), .Left, if v.speed > limit + 3.0 { AMBER } else { GOOD }, "${whole(v.speed * KNOTS)} kt")
+    c.text(x + w - c.px(20.0), y + c.px(110.0), c.px(18.0), .Right, DIM, "up to ${whole(limit * KNOTS)} kt")
+    let _ = paragraph(mut c, x + c.px(20.0), y + c.px(150.0), w - c.px(40.0), c.px(18.0), WHITE.alpha(0.85), v.advice)
+}
+
+/// Marks the way on the ground.
+pub fn taxi_dots(mut c: Canvas, view_proj: math.Mat4, points: [math.Vec3]) {
+    for i in 0..points.len() {
+        let q = view_proj.mul_vec4(points[i].extend(1.0))
+        if q.w < 2.0 { continue }
+        let x = c.width * (0.5 + 0.5 * q.x / q.w)
+        let y = c.height * (0.5 - 0.5 * q.y / q.w)
+        if x < 0.0 || y < 0.0 || x > c.width || y > c.height { continue }
+        let fade = 1.0 - 0.8 * i.to_f32() / points.len().to_f32()
+        c.disc(x, y, std.f32.clamp(0.45 * c.height / q.w, c.px(2.0), c.px(8.0)), GOOD.alpha(0.9 * fade))
+    }
+}

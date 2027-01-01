@@ -192,6 +192,11 @@ pub struct Scene {
     priv pod: flight.gpu.GpuMesh
     pub crafts: Vec<Craft> = []
     pub sites: Vec<SiteGpu> = []
+    priv carrier: flight.gpu.GpuMesh
+    priv carrier_paint: flight.gpu.GpuMesh
+    priv wake: flight.gpu.GpuMesh
+    /// A unit bar, for the hook and the wires.
+    priv hook: flight.gpu.GpuMesh
 }
 
 pub const MAP_SIZE: u64 = 1536
@@ -212,6 +217,10 @@ pub fn Scene.new(d: flight.gpu.Device, w: flight.world.World) -> Scene needs { f
         rocket: d.mesh(rocket_mesh())
         pod: d.mesh(pod_mesh())
         sites: load_sites(d)
+        carrier: d.mesh(carrier_mesh())
+        carrier_paint: d.mesh(carrier_paint())
+        wake: d.mesh(wake_mesh())
+        hook: d.mesh(bar_mesh())
         terrain: d.mesh(flight.world.terrain_mesh(w))
         scenery: d.mesh(flight.world.scenery_mesh(w))
         runways: d.mesh(flight.world.runway_mesh(w))
@@ -220,6 +229,12 @@ pub fn Scene.new(d: flight.gpu.Device, w: flight.world.World) -> Scene needs { f
         gate_later: d.mesh(ring_mesh(math.Vec3.new(0.75, 0.8, 0.85)))
         map: d.texture(MAP_SIZE.to_i32(), MAP_SIZE.to_i32(), flight.world.map_pixels(w, MAP_SIZE), .Mipmapped, .Clamp)
     }
+}
+
+priv fn bar_mesh() -> flight.Mesh {
+    let m = flight.Mesh {}
+    rod(mut m, math.Vec3.ZERO, v3(0.0, 0.0, -1.0), 0.06, 0.06, v3(0.06, 0.06, 0.06))
+    m
 }
 
 priv fn load_sites(d: flight.gpu.Device) -> Vec<SiteGpu> needs { flight.platform.Native, flight.platform.Driver } {
@@ -250,6 +265,7 @@ pub struct Frame {
     /// count as level.
     pub site_normals: Vec<math.Vec3> = []
     pub stores: Vec<flight.combat.Store> = []
+    pub carrier: flight.world.Carrier = flight.world.Carrier {}
 }
 
 /// Metres that one pixel spans, one metre from the eye.
@@ -409,6 +425,7 @@ pub fn Scene.draw(s: Scene, d: flight.gpu.Device, f: Frame, gates: [GateDraw]) n
         if i == 0 { d.draw(s.gate_next) } else { d.draw(s.gate_later) }
     }
 
+    s.draw_carrier(d, f, vp)
     s.draw_sites(d, f, vp)
     s.draw_aircraft(d, f, vp)
 }
@@ -562,6 +579,7 @@ priv fn Scene.draw_aircraft(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.M
         if v.px > FULL_DETAIL {
             s.draw_parts(d, s.crafts[v.craft], v.item.state, body, true)
             s.draw_mounted(d, s.crafts[v.craft], v.item, body)
+            s.draw_hook(d, f, v.item)
         } else {
             d.set_i32(s.world, "u_kind", 2)
             d.set_mat4(s.world, "u_model", body)
@@ -705,7 +723,11 @@ pub fn Scene.draw_ui(s: Scene, d: flight.gpu.Device, width: i32, height: i32, v:
 
 /// Frees everything `Scene.new` made.
 pub fn Scene.close(move s: Scene, d: flight.gpu.Device) needs { flight.platform.Native, flight.platform.Driver } {
-    let Scene { world, water, sky, shadow, ui, terrain, scenery, runways, sea, gate_next, gate_later, map, sprite, heat, radar, pylon, crafts, bomb, rocket, pod, sites } = move s
+    let Scene { world, water, sky, shadow, ui, terrain, scenery, runways, sea, gate_next, gate_later, map, sprite, heat, radar, pylon, crafts, bomb, rocket, pod, sites, carrier, carrier_paint, wake, hook } = move s
+    d.free_mesh(move carrier)
+    d.free_mesh(move carrier_paint)
+    d.free_mesh(move wake)
+    d.free_mesh(move hook)
     for g in move sites {
         let SiteGpu { base, head, .. } = move g
         d.free_mesh(move base)

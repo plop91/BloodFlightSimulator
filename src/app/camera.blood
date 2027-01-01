@@ -115,12 +115,15 @@ pub fn Eye.camera(mut e: Eye, s: AircraftState, d: FlightData, w: flight.world.W
         }
         .Flyby => {
             let reach = 160.0 + d.ground_speed * 3.0
+            // On a carrier the camera stands on the deck, or beside it, and goes where the ship goes.
+            let aboard = d.on_ground && w.aboard(s.pos.x, s.pos.z)
+            if aboard { e.stand = e.stand.add(w.drift(s.pos.x, s.pos.z).scale(dt)) }
             if e.fresh || e.stand.distance(s.pos) > reach * 1.3 {
                 let ahead = if d.ground_speed > 5.0 { math.Vec3.new(s.vel.x, 0.0, s.vel.z).normalize_or_zero() } else { heading_dir(d.heading) }
                 let side = math.Vec3.new(-ahead.z, 0.0, ahead.x)
                 e.stand = s.pos.add(ahead.scale(reach * if d.ground_speed > 5.0 { 1.0f32 } else { 0.15 })).add(side.scale(radius * 1.6 + 12.0))
                 let floor = std.f32.max(w.ground(e.stand.x, e.stand.z), 0.0) + 3.0
-                e.stand.y = std.f32.max(floor, s.pos.y - 8.0)
+                e.stand.y = std.f32.max(floor, s.pos.y + (if aboard { 2.0f32 } else { -8.0 }))
             }
             let to = s.pos.sub(e.stand)
             let dist = std.f32.max(to.length(), 1.0)

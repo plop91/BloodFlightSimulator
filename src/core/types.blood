@@ -28,6 +28,8 @@ pub struct Controls {
     /// Switches the fly-by-wire limits off while held, on aircraft that have them: the nose may go
     /// far past the stall.
     pub unlimited: bool = false
+    /// Lowers the tail hook, for the wires of a carrier.
+    pub hook_down: bool = false
 }
 
 @derive(Copy, Eq)
@@ -93,6 +95,18 @@ pub enum AircraftKind { Trainer, Aerobat, Commuter, Airliner, Fighter }
 @derive(Copy, Eq)
 pub enum Crash { None, HardLanding, Terrain, Water, Overstress }
 
+/// What a carrier has hold of the aircraft with.
+@derive(Copy, Eq)
+pub enum Rig {
+    Free
+    /// Standing on a moving deck with the brakes on: `run` and `pull` hold the deck place.
+    Chocked
+    /// On a catapult that is waiting for full power, being launched by it, and caught by a wire.
+    Held
+    Shot
+    Wired
+}
+
 /// Everything that changes as the aircraft flies.
 @derive(Copy)
 pub struct AircraftState {
@@ -117,12 +131,22 @@ pub struct AircraftState {
     pub prop_angle: f32 = 0.0
     pub time: f32 = 0.0
     pub crash: Crash = .None
+    /// Tail hook, 0 stowed .. 1 down.
+    pub hook: f32 = 0.0
+    pub rig: Rig = .Free
+    /// Number of the catapult or wire that has, or last had, the aircraft, from 1.
+    pub line: u32 = 0
+    /// Speed over the deck that it gives the aircraft, and how hard it pulls, m/s2. A catapult that is
+    /// holding counts the seconds at full power in `pull`.
+    pub run: f32 = 0.0
+    pub pull: f32 = 0.0
 }
 
 /// Instrument readings derived from the state each step.
 @derive(Copy)
 pub struct FlightData {
     pub airspeed: f32 = 0.0
+    /// Over the deck while standing on a carrier.
     pub ground_speed: f32 = 0.0
     /// Above sea level and above ground (wheels), metres.
     pub altitude: f32 = 0.0

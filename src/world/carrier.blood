@@ -1,0 +1,116 @@
+/// The aircraft carrier Resolute: where it sails, the shape of its deck, and what is fitted there.
+///
+/// Deck places are (right, along): metres to starboard of the middle, and metres towards the bow.
+namespace flight.world
+
+/// The carrier's landing deck poses as a runway; this is its `Airport.index`.
+pub const CARRIER: u32 = 100
+/// Height of the flight deck above the sea, and of the island's roof above that.
+pub const DECK: f32 = 20.0
+pub const ISLAND_HIGH: f32 = 24.0
+/// The island's sides: port, starboard, aft and forward.
+pub const ISLAND: [f32; 4] = [27.0, 36.0, -26.0, 20.0]
+/// The deck's outline: along, then port and starboard edge.
+pub const DECK_EDGE: [[f32; 3]; 7] = [
+    [-165.0, -26.0, 26.0], [-150.0, -32.0, 32.0], [-95.0, -36.0, 38.0], [15.0, -43.0, 38.0],
+    [64.0, -43.0, 36.0], [88.0, -24.0, 24.0], [165.0, -20.0, 20.0],
+]
+/// The landing deck starts here, points this far to port, and is this long and wide.
+priv const RAMP: (f32, f32) = (6.0, -160.0)
+pub const ANGLE: f32 = 0.157
+priv const STRIP: f32 = 225.0
+priv const STRIP_WIDE: f32 = 24.0
+/// Arresting wires, metres past the ramp.
+pub const WIRES: [f32; 4] = [52.0, 64.0, 76.0, 88.0]
+/// Where an aircraft stands on each catapult, and how far that pulls it.
+pub const CATAPULTS: [(f32, f32); 2] = [(11.0, 64.0), (-11.0, 64.0)]
+pub const STROKE: f32 = 94.0
+
+/// Full speed, m/s, and how far it goes before it stops to hold its place.
+priv const STEAMING: f32 = 8.0
+priv const PASSAGE: f32 = 7500.0
+/// Nothing of it is further from the middle than this.
+priv const SHIP_REACH: f32 = 190.0
+
+@derive(Copy)
+pub struct Carrier {
+    /// False for a world without one.
+    pub on: bool = false
+    /// The middle of the ship, at the waterline.
+    pub pos: math.Vec3 = math.Vec3 {}
+    pub heading: f32 = 0.0
+    pub speed: f32 = 0.0
+    /// Metres sailed so far.
+    pub sailed: f32 = 0.0
+}
+
+/// Off the south-east coast, steaming into the wind.
+pub fn Carrier.home() -> Carrier { Carrier { on: true, pos: math.Vec3 { x: 15500.0, y: 0.0, z: 16500.0 }, heading: 1.1 + std.f32.PI, speed: STEAMING } }
+
+/// Sails on for `dt` seconds.
+pub fn Carrier.sail(mut c: Carrier, dt: f32) {
+    if !c.on { return }
+    if c.sailed > PASSAGE { c.speed = std.f32.max(c.speed - 0.05 * dt, 0.0) }
+    c.pos = c.pos.add(c.velocity().scale(dt))
+    c.sailed += c.speed * dt
+}
+
+pub fn Carrier.velocity(c: Carrier) -> math.Vec3 { flight.heading_dir(c.heading).scale(c.speed) }
+
+/// The deck place under (x, z).
+pub fn Carrier.place(c: Carrier, x: f32, z: f32) -> (f32, f32) {
+    let ahead = flight.heading_dir(c.heading)
+    let dx = x - c.pos.x
+    let dz = z - c.pos.z
+    (dz * ahead.x - dx * ahead.z, dx * ahead.x + dz * ahead.z)
+}
+
+/// The world position of a deck place.
+pub fn Carrier.spot(c: Carrier, right: f32, along: f32) -> math.Vec3 {
+    let ahead = flight.heading_dir(c.heading)
+    math.Vec3.new(c.pos.x + ahead.x * along - ahead.z * right, DECK, c.pos.z + ahead.z * along + ahead.x * right)
+}
+
+/// Port and starboard edge of the deck at `along`.
+priv fn deck_sides(along: f32) -> (f32, f32) {
+    for i in 1..DECK_EDGE.len() {
+        let a = DECK_EDGE[i - 1]
+        let b = DECK_EDGE[i]
+        if along > b[0] { continue }
+        let t = (along - a[0]) / (b[0] - a[0])
+        return (std.f32.lerp(a[1], b[1], t), std.f32.lerp(a[2], b[2], t))
+    }
+    (0.0, 0.0)
+}
+
+/// Height of whatever part of the ship is on top at (x, z), if any.
+pub fn Carrier.top(c: Carrier, x: f32, z: f32) -> Option<f32> {
+    if !c.on || (x - c.pos.x).abs() > SHIP_REACH || (z - c.pos.z).abs() > SHIP_REACH { return .None }
+    let (right, along) = c.place(x, z)
+    if along < DECK_EDGE[0][0] || along > DECK_EDGE[6][0] { return .None }
+    let (port, starboard) = deck_sides(along)
+    if right < port || right > starboard { return .None }
+    if right > ISLAND[0] && right < ISLAND[1] && along > ISLAND[2] && along < ISLAND[3] { return .Some(DECK + ISLAND_HIGH) }
+    .Some(DECK)
+}
+
+/// The landing deck as a runway, where it is now.
+pub fn Carrier.strip(c: Carrier) -> flight.Airport {
+    let way = flight.heading_dir(c.heading - ANGLE)
+    flight.Airport { index: CARRIER, pos: c.spot(RAMP.0, RAMP.1).add(way.scale(0.5 * STRIP)), heading: flight.wrap_angle(c.heading - ANGLE), length: STRIP, width: STRIP_WIDE }
+}
+
+/// Metres right of the landing deck's centreline, and past its ramp.
+pub fn Carrier.on_strip(c: Carrier, p: math.Vec3) -> (f32, f32) {
+    let (right, along) = c.place(p.x, p.z)
+    let (sn, cs) = std.f32.sin_cos(ANGLE)
+    let dr = right - RAMP.0
+    let da = along - RAMP.1
+    (dr * cs + da * sn, da * cs - dr * sn)
+}
+
+/// How fast the surface under (x, z) moves: not at all, except on the carrier.
+pub fn World.drift(w: World, x: f32, z: f32) -> math.Vec3 { if w.carrier.top(x, z) is .Some(_) { w.carrier.velocity() } else { math.Vec3.ZERO } }
+
+/// Whether (x, z) is on the carrier.
+pub fn World.aboard(w: World, x: f32, z: f32) -> bool { w.carrier.top(x, z).is_some() }

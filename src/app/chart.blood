@@ -50,7 +50,7 @@ pub fn Game.open_chart(mut g: Game) {
 priv fn Game.set_waypoint(mut g: Game, p: math.Vec3) {
     let edge = flight.world.HALF
     let spot = math.Vec3.new(std.f32.clamp(p.x, -edge, edge), 0.0, std.f32.clamp(p.z, -edge, edge))
-    for a in g.world.airports {
+    for a in g.runways() {
         if math.Vec3.new(a.pos.x - spot.x, 0.0, a.pos.z - spot.z).length() < 0.02 * g.chart.span() { spot = a.pos }
     }
     spot.y = g.surface(spot)
@@ -122,7 +122,7 @@ pub fn Game.chart_view(g: Game, pointer: Option<(f32, f32)>, gamepad: bool) -> f
         hint: if gamepad { "A: set waypoint    X: remove it    L stick: move    RT LT: zoom    Y: find me    B: close" }
             else { "Click: set waypoint    Right click: remove it    Drag: move    Wheel: zoom    C: find me    ${g.keys.label(.Map)}: close" }
     }
-    for a in g.world.airports { v.airports.push((a, flight.world.airport_name(a.index))) }
+    for a in g.runways() { v.airports.push((a, flight.world.airport_name(a.index))) }
     if g.racing() {
         for gate in g.race.track.gates { v.route.push(gate.pos) }
         v.next = .Some(g.race.gate(0).pos)

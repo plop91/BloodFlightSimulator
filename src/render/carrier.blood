@@ -1,0 +1,229 @@
+/// The aircraft carrier: its hull, deck and island, the paint on the deck, its wake and its lights.
+///
+/// Meshes have the middle of the ship at the origin, at the waterline, and the bow towards -Z.
+namespace flight.render
+
+priv const SHIP_GREY: math.Vec3 = math.Vec3 { x: 0.21, y: 0.24, z: 0.27 }
+priv const SHIP_DECK: math.Vec3 = math.Vec3 { x: 0.052, y: 0.055, z: 0.06 }
+/// Thickness of the flight deck where it stands out over the hull.
+priv const SLAB: f32 = 3.0
+
+/// A deck place as a mesh position, `up` above the deck.
+priv fn aboard(right: f32, along: f32, up: f32) -> math.Vec3 { v3(right, flight.world.DECK + up, -along) }
+
+priv fn carrier_mesh() -> flight.Mesh {
+    let m = flight.Mesh {}
+    let ribs: [HullRib; 7] = [
+        HullRib { z: -163.0, deck: 17.5, half: 9.0, low: 1.5 }, HullRib { z: -150.0, deck: 17.5, half: 14.0, low: 6.0 },
+        HullRib { z: -115.0, deck: 17.5, half: 18.0, low: 14.0 }, HullRib { z: -40.0, deck: 17.5, half: 21.0, low: 20.0 },
+        HullRib { z: 60.0, deck: 17.5, half: 21.0, low: 20.0 }, HullRib { z: 130.0, deck: 17.5, half: 20.0, low: 18.0 },
+        HullRib { z: 160.0, deck: 17.5, half: 18.0, low: 15.0 },
+    ]
+    site_hull(mut m, ribs, SHIP_GREY, SHIP_DECK)
+    let edge = flight.world.DECK_EDGE
+    for i in 1..edge.len() {
+        let a = edge[i - 1]
+        let b = edge[i]
+        site_face(mut m, aboard(a[1], a[0], 0.0), aboard(a[2], a[0], 0.0), aboard(b[2], b[0], 0.0), aboard(b[1], b[0], 0.0), Y_AXIS, SHIP_DECK)
+        site_face(mut m, aboard(a[1] * 0.9, a[0], -SLAB), aboard(a[2] * 0.9, a[0], -SLAB), aboard(b[2] * 0.9, b[0], -SLAB), aboard(b[1] * 0.9, b[0], -SLAB), Y_AXIS.neg(), SHIP_GREY.scale(0.5))
+        for (k, out) in [(1u64, -1.0f32), (2, 1.0)] {
+            site_face(mut m, aboard(a[k], a[0], 0.0), aboard(b[k], b[0], 0.0), aboard(b[k] * 0.9, b[0], -SLAB), aboard(a[k] * 0.9, a[0], -SLAB), v3(out, 0.0, 0.0), SHIP_GREY)
+        }
+    }
+    for (i, out) in [(0u64, 1.0f32), (6, -1.0)] {
+        let e = edge[i]
+        site_face(mut m, aboard(e[1], e[0], 0.0), aboard(e[2], e[0], 0.0), aboard(e[2] * 0.9, e[0], -SLAB), aboard(e[1] * 0.9, e[0], -SLAB), v3(0.0, 0.0, out), SHIP_GREY)
+    }
+    // Aircraft lifts and sponsons under the deck edge.
+    for (right, along) in [(33.0f32, 45.0f32), (33.0, -70.0), (-31.0, -95.0)] { site_block(mut m, aboard(right - 5.0, along + 11.0, -7.0), aboard(right + 2.0, along - 11.0, -SLAB), math.Vec2 {}, SHIP_GREY.scale(0.8)) }
+    add_island(mut m)
+    m
+}
+
+/// The island: bridge, funnel, mast and radars.
+priv fn add_island(mut m: flight.Mesh) {
+    let port = flight.world.ISLAND[0]
+    let starboard = flight.world.ISLAND[1]
+    let aft = flight.world.ISLAND[2]
+    let fore = flight.world.ISLAND[3]
+    let glass = v3(0.02, 0.035, 0.05)
+    let pale = SHIP_GREY.scale(1.25)
+    site_block(mut m, aboard(port, fore, 0.0), aboard(starboard, aft, 11.0), math.Vec2.new(0.3, 0.6), pale)
+    site_block(mut m, aboard(port - 1.2, fore + 0.5, 11.0), aboard(starboard, 0.0, 14.5), math.Vec2 {}, pale)
+    site_block(mut m, aboard(port - 1.35, fore + 0.7, 12.2), aboard(starboard + 0.1, 1.0, 13.7), math.Vec2 {}, glass)
+    site_block(mut m, aboard(port + 0.4, fore - 2.0, 14.5), aboard(starboard - 0.6, 3.0, 18.0), math.Vec2 {}, pale)
+    site_block(mut m, aboard(port + 0.25, fore - 1.8, 15.7), aboard(starboard - 0.5, 4.0, 17.1), math.Vec2 {}, glass)
+    site_block(mut m, aboard(port + 1.5, -6.0, 11.0), aboard(starboard - 1.0, -19.0, 19.0), math.Vec2.new(0.8, 1.6), pale)
+    site_block(mut m, aboard(port + 2.4, -8.2, 19.0), aboard(starboard - 2.0, -16.6, 20.2), math.Vec2 {}, SITE_DARK)
+    let mast = 31.5f32
+    rod(mut m, aboard(mast, 7.0, 18.0), aboard(mast, 7.0, 36.0), 0.7, 0.25, pale)
+    for (up, half) in [(24.0f32, 5.0f32), (28.5, 3.4), (32.0, 2.0)] { rod(mut m, aboard(mast - half, 7.0, up), aboard(mast + half, 7.0, up), 0.18, 0.18, pale) }
+    site_block(mut m, aboard(mast - 3.4, 11.0, 19.2), aboard(mast + 3.4, 10.2, 22.4), math.Vec2 {}, SITE_STEEL)
+    for (right, along) in [(33.5f32, -22.5f32), (33.5, 1.5)] { ball(mut m, aboard(right, along, if along < -10.0 { 12.4 } else { 19.4 }), 1.7, SITE_PALE) }
+    // A tractor and a fire truck out of the way of the landing deck.
+    site_block(mut m, aboard(29.0, -33.0, 0.1), aboard(31.2, -37.0, 1.3), math.Vec2.new(0.1, 0.4), v3(0.6, 0.42, 0.03))
+    site_block(mut m, aboard(30.0, -42.0, 0.1), aboard(32.6, -48.5, 2.2), math.Vec2.new(0.1, 0.5), v3(0.5, 0.03, 0.02))
+}
+
+/// A radar dome.
+priv fn ball(mut m: flight.Mesh, at: math.Vec3, r: f32, color: math.Vec3) {
+    let rings: Vec<Ring> = []
+    for i in 0..=8u32 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / 8.0 * std.f32.PI)
+        rings.push(Ring { at: r - r * c, r: r * s, color })
+    }
+    lathe(mut m, at.sub(v3(0.0, r, 0.0)), Y_AXIS, rings, 14)
+}
+
+/// A painted bar on the deck between two places, `wide` metres across.
+priv fn bar(mut m: flight.Mesh, a: (f32, f32), b: (f32, f32), wide: f32, color: math.Vec3) {
+    let p = aboard(a.0, a.1, 0.05)
+    let q = aboard(b.0, b.1, 0.05)
+    let side = q.sub(p).cross(Y_AXIS).normalize_or_zero().scale(0.5 * wide)
+    site_face(mut m, p.sub(side), p.add(side), q.add(side), q.sub(side), Y_AXIS, color)
+}
+
+/// A place on the landing deck, metres right of its centreline and past its ramp, as a deck place.
+priv fn strip_place(aside: f32, along: f32) -> (f32, f32) {
+    let (sn, cs) = std.f32.sin_cos(flight.world.ANGLE)
+    (6.0 + aside * cs - along * sn, -160.0 + aside * sn + along * cs)
+}
+
+/// Everything painted or laid flat on the deck.
+priv fn carrier_paint() -> flight.Mesh {
+    let m = flight.Mesh {}
+    let white = v3(0.72, 0.72, 0.7)
+    let yellow = v3(0.7, 0.47, 0.04)
+    let red = v3(0.55, 0.04, 0.03)
+    // Rubber where everyone touches down.
+    bar(mut m, strip_place(0.0, 40.0), strip_place(0.0, 150.0), 13.0, v3(0.03, 0.03, 0.033))
+    for side in SIDES { bar(mut m, strip_place(side * 11.6, 1.0), strip_place(side * 11.6, 224.0), 0.8, white) }
+    bar(mut m, strip_place(-12.0, 1.0), strip_place(12.0, 1.0), 1.0, white)
+    for i in 0..15u32 { bar(mut m, strip_place(0.0, 4.0 + i.to_f32() * 15.0), strip_place(0.0, 13.0 + i.to_f32() * 15.0), 0.8, if i % 2 == 0 { yellow } else { white }) }
+    // Parked aircraft stay to the right of this line.
+    for i in 0..22u32 { bar(mut m, strip_place(15.0, 4.0 + i.to_f32() * 9.0), strip_place(15.0, 11.0 + i.to_f32() * 9.0), 0.6, if i % 2 == 0 { red } else { white }) }
+    for wire in flight.world.WIRES { bar(mut m, strip_place(-16.0, wire), strip_place(16.0, wire), 0.28, v3(0.3, 0.3, 0.29)) }
+    for (right, along) in flight.world.CATAPULTS {
+        let end = along + flight.world.STROKE
+        for side in SIDES { bar(mut m, (right + side * 2.6, along - 6.0), (right + side * 2.6, end), 0.3, white) }
+        bar(mut m, (right, along), (right, end), 0.6, v3(0.16, 0.16, 0.16))
+        bar(mut m, (right - 4.0, along + 4.0), (right + 4.0, along + 4.0), 0.5, yellow)
+        // The blast deflector lies flat behind the aircraft.
+        bar(mut m, (right, along - 24.0), (right, along - 18.0), 11.0, v3(0.11, 0.115, 0.12))
+    }
+    m
+}
+
+/// Foam beside and behind the ship.
+priv fn wake_mesh() -> flight.Mesh {
+    let m = flight.Mesh {}
+    let foam = v3(0.75, 0.82, 0.85)
+    for i in 0..14u32 {
+        // Broken into patches that spread and thin out.
+        let z = 150.0 + i.to_f32() * 30.0
+        let half = 15.0 + i.to_f32() * 2.2
+        let gap = 0.4 + 0.045 * i.to_f32()
+        for side in SIDES { site_face(mut m, v3(side * half * gap, 0.35, z), v3(side * half, 0.35, z), v3(side * (half + 2.0), 0.35, z + 32.0), v3(side * half * gap, 0.35, z + 32.0), Y_AXIS, foam) }
+    }
+    for side in SIDES {
+        site_face(mut m, v3(side * 1.0, 0.35, -166.0), v3(side * 9.0, 0.35, -146.0), v3(side * 26.0, 0.35, -90.0), v3(side * 12.0, 0.35, -112.0), Y_AXIS, foam)
+        site_face(mut m, v3(side * 17.0, 0.35, -110.0), v3(side * 24.0, 0.35, -98.0), v3(side * 26.0, 0.35, 150.0), v3(side * 15.0, 0.35, 160.0), Y_AXIS, foam)
+    }
+    m
+}
+
+/// What the carrier's landing lights show.
+@derive(Copy)
+pub struct ShipLights {
+    /// Degrees the aircraft is above the right path.
+    pub above: f32 = 0.0
+    /// Somebody is on the approach, and it is dark.
+    pub ball: bool = false
+    pub dark: bool = false
+}
+
+/// Degrees from the path at which the ball is at the end of its column.
+priv const BALL_RANGE: f32 = 1.2
+
+/// The landing aid at the edge of the deck: a ball above or below a row of green lights tells how far
+/// the aircraft is above or below the path. At night, the deck's lights too.
+pub fn ship_sprites(ship: flight.world.Carrier, v: ShipLights, camera: Camera) -> Vec<flight.gpu.Sprite> {
+    let list: Vec<flight.gpu.Sprite> = []
+    let far = ship.pos.distance(camera.pos)
+    if !ship.on || far > 9000.0 { return list }
+    if v.dark {
+        for i in 0..16u32 {
+            for aside in [-12.0f32, 0.0, 12.0] { ship_lamp(mut list, ship, strip_place(aside, 2.0 + i.to_f32() * 14.8), 0.3, v3(1.6, 1.5, 1.1), 0.25 + 0.0005 * far) }
+        }
+        for i in 1..=6u32 { ship_lamp(mut list, ship, (6.0, -165.5), -2.6 * i.to_f32(), v3(2.4, 0.2, 0.1), 0.3 + 0.0006 * far) }
+        ship_lamp(mut list, ship, (31.5, 7.0), 36.5, v3(2.5, 0.25, 0.15), 0.4 + 0.0008 * far)
+    }
+    if !v.ball || far > 5000.0 { return list }
+    let (right, along) = strip_place(-17.5, 112.0)
+    let size = 0.22 + 0.0011 * far
+    let high = 2.0 + 5.0 * size
+    for k in 1..=4u32 {
+        for side in SIDES { ship_lamp(mut list, ship, (right + side * size * (1.6 + 1.9 * k.to_f32()), along), high, v3(0.1, 2.2, 0.5), 0.7 * size) }
+    }
+    let off = std.f32.clamp(v.above / BALL_RANGE, -1.0, 1.0)
+    ship_lamp(mut list, ship, (right, along), high + 4.0 * size * off, if off < -0.7 { v3(3.5, 0.15, 0.08) } else { v3(3.6, 1.9, 0.25) }, 1.25 * size)
+    list
+}
+
+priv fn ship_lamp(mut list: Vec<flight.gpu.Sprite>, ship: flight.world.Carrier, at: (f32, f32), up: f32, color: math.Vec3, size: f32) {
+    list.push(flight.gpu.Sprite { pos: ship.spot(at.0, at.1).add(v3(0.0, up, 0.0)), size, color, glow: 1.0 })
+}
+
+priv fn carrier_transform(ship: flight.world.Carrier) -> math.Mat4 { math.Mat4.from_rotation_translation(flight.heading_rot(ship.heading), ship.pos) }
+
+/// A bar between two world points, from a unit bar along -Z.
+priv fn between(a: math.Vec3, b: math.Vec3) -> math.Mat4 {
+    let d = b.sub(a)
+    let long = std.f32.max(d.length(), 0.01)
+    missile_transform(a, d).mul(math.Mat4.from_scale(v3(1.0, 1.0, long)))
+}
+
+/// The ship, before the aircraft that stand on it.
+fn Scene.draw_carrier(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.Mat4) needs { flight.platform.Native, flight.platform.Driver } {
+    if !f.carrier.on { return }
+    begin(d, s.world, f, vp)
+    d.cull(.None)
+    d.set_i32(s.world, "u_kind", 1)
+    d.set_mat4(s.world, "u_model", carrier_transform(f.carrier))
+    d.draw(s.carrier)
+    // Paint lies flat on the deck: drawn a touch nearer and without depth, like the runways'.
+    d.set_f32(s.world, "u_nearer", 0.9985)
+    d.depth(.Test)
+    d.draw(s.carrier_paint)
+    if f.carrier.speed > 0.5 {
+        d.blend(.Alpha)
+        d.set_f32(s.world, "u_alpha", 0.05 * f.carrier.speed)
+        d.draw(s.wake)
+        d.set_f32(s.world, "u_alpha", 1.0)
+        d.blend(.Opaque)
+    }
+    d.set_f32(s.world, "u_nearer", 1.0)
+    d.depth(.TestAndWrite)
+    d.cull(.Back)
+}
+
+/// A lowered hook, and the wire it has caught.
+fn Scene.draw_hook(s: Scene, d: flight.gpu.Device, f: Frame, a: AircraftDraw) needs { flight.platform.Native, flight.platform.Driver } {
+    let st = a.state
+    if st.hook < 0.03 { return }
+    let spec = flight.sim.spec(a.kind)
+    let root = st.pos.add(st.rot.mul_vec3(v3(0.0, -0.22 * spec.gear_height, 0.24 * spec.length)))
+    let stowed = st.pos.add(st.rot.mul_vec3(v3(0.0, -0.25 * spec.gear_height, 0.4 * spec.length)))
+    let tip = stowed.lerp(flight.sim.hook_tip(spec, st), st.hook)
+    if f.carrier.top(tip.x, tip.z) is .Some(deck) { tip.y = std.f32.max(tip.y, deck + 0.08) }
+    d.set_i32(s.world, "u_kind", 2)
+    d.set_mat4(s.world, "u_model", between(root, tip))
+    d.draw(s.hook)
+    if st.rig is .Wired {
+        for side in SIDES {
+            let (right, along) = strip_place(side * 16.0, flight.world.WIRES[st.line.to_u64() - 1])
+            d.set_mat4(s.world, "u_model", between(f.carrier.spot(right, along).add(v3(0.0, 0.1, 0.0)), tip))
+            d.draw(s.hook)
+        }
+    }
+}

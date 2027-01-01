@@ -1,0 +1,365 @@
+/// Taxiing and the carrier, flown through simulated input devices.
+namespace flight
+
+priv const SWELL: f32 = 1.0 / 60.0
+
+priv fn press_key(mut g: Game, key: u64) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let i = Input { focused: true }
+    i.down[key] = true
+    i.pressed[key] = true
+    g.update(i, SWELL)
+}
+
+/// Flies the approach to the deck by mouse aim: down the path all the way, without a flare.
+priv fn trap(mut g: Game, hook: bool) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    for _ in 0..14400u64 {
+        if !(g.screen is .Flying) || g.state.rig is .Wired || (!hook && g.bolted) { return }
+        let l = g.landing
+        let (aside, along) = l.spot(g.state.pos)
+        let ahead = heading_dir(l.heading)
+        let right = math.Vec3.new(-ahead.z, 0.0, ahead.x)
+        let high = g.state.pos.y - g.spec.gear_height - l.field.pos.y
+        let left = std.f32.max(l.aim() - along, 0.0)
+        let reach = 5.0 * g.data.airspeed
+        // Relative to the ship, which moves on.
+        let closing = std.f32.max(g.state.vel.sub(g.world.carrier.velocity()).dot(ahead), 10.0)
+        let sink = -l.glide() * closing + (left * l.glide() - high) * 0.2
+        let path = g.state.vel.scale(1.0 / std.f32.max(g.state.vel.length(), 1.0))
+        let nose = g.state.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+        let way = ahead.add(right.scale(std.f32.clamp(-aside / reach, -0.3, 0.3)))
+        way.y = std.f32.clamp(sink / g.data.airspeed, -0.12, 0.05)
+        way = way.normalize_or_zero().add(nose.sub(path))
+        let i = point(g, way)
+        i.down[if g.data.airspeed > 1.1 * g.spec.v_approach { KEY_CTRL } else { KEY_SHIFT }] = true
+        g.update(i, SWELL)
+    }
+}
+
+/// How a flight ended, for when it should not have.
+priv fn how(g: Game) -> str {
+    let (aside, along) = g.world.carrier.on_strip(g.state.pos)
+    let crash = match g.state.crash { .None => "fine", .HardLanding => "HARD", .Terrain => "HIT", .Water => "WATER", .Overstress => "BROKE" }
+    "$crash at $aside $along high ${g.state.pos.y - g.spec.gear_height - flight.world.DECK} speed ${g.data.airspeed} vs ${g.data.vertical_speed} pitch ${g.data.pitch} bank ${g.data.bank} gs ${g.data.ground_speed}"
+}
+
+test "the carrier has open water under it, ahead of it and on the approach" {
+    let w = flight.world.World.generate()
+    let c = w.carrier
+    assert c.on
+    for k in 0..10000u64 {
+        if k % 100 == 0 {
+            for dx in [-500.0f32, 0.0, 500.0] { for dz in [-500.0f32, 0.0, 500.0] { assert w.terrain(c.pos.x + dx, c.pos.z + dz) < -3.0 } }
+            let l = Landing { field: c.strip(), heading: c.strip().heading }
+            for m in 1..13u64 {
+                let p = l.path(500.0 * m.to_f32())
+                assert p.y - w.ground(p.x, p.z) > 25.0
+            }
+        }
+        c.sail(0.5)
+    }
+    // It has arrived by then and holds its place, still on the map.
+    assert c.speed == 0.0 && std.f32.max(c.pos.x.abs(), c.pos.z.abs()) < flight.world.HALF
+}
+
+test "deck places and the landing deck agree with the world" {
+    let c = flight.world.Carrier.home()
+    let w = flight.world.World { carrier: c, airports: [flight.Airport {}] }
+    let p = c.spot(-12.0, 40.0)
+    let (r, a) = c.place(p.x, p.z)
+    assert (r + 12.0).abs() < 0.05 && (a - 40.0).abs() < 0.05 && w.ground(p.x, p.z) == flight.world.DECK && !w.is_water(p.x, p.z)
+    let (side, along) = c.on_strip(c.strip().pos)
+    assert side.abs() < 0.05 && (along - 112.5).abs() < 0.05
+    for (edge, far) in [(-12.0f32, 1.0f32), (12.0, 1.0), (-12.0, 223.0), (12.0, 223.0)] {
+        let l = Landing { field: c.strip(), heading: c.strip().heading }
+        let ahead = heading_dir(l.heading)
+        let q = c.strip().pos.add(ahead.scale(far - 112.5)).add(math.Vec3.new(-ahead.z, 0.0, ahead.x).scale(edge))
+        assert w.ground(q.x, q.z) == flight.world.DECK
+    }
+    let tower = c.spot(31.0, 0.0)
+    assert w.ground(tower.x, tower.z) > flight.world.DECK + 10.0
+    let sea = c.spot(60.0, 0.0)
+    assert !w.aboard(sea.x, sea.z) && w.drift(sea.x, sea.z).length() == 0.0 && w.drift(p.x, p.z).length() > 7.0
+}
+
+test "an aircraft left alone on the deck goes where the ship goes" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for aircraft in 0..5u64 {
+            g.setup = Setup { aircraft, mission: 0, start: 5, weather: 2 }
+            g.begin()
+            let (r0, a0) = g.world.carrier.place(g.state.pos.x, g.state.pos.z)
+            for _ in 0..1800u64 { g.update(Input {}, SWELL) }
+            let (r, a) = g.world.carrier.place(g.state.pos.x, g.state.pos.z)
+            let _ = dbg("REST $aircraft drift ${r - r0} ${a - a0} speed ${g.data.ground_speed}")
+            assert g.screen is .Flying && g.data.on_ground && g.taxi_view().is_some()
+            assert (r - r0).abs() < 1.5 && (a - a0).abs() < 3.0 && g.data.ground_speed < 0.5
+            assert g.state.pos.distance(g.world.carrier.pos) < 100.0 && g.world.carrier.sailed > 200.0
+        }
+    }
+}
+
+test "the catapult gets every aircraft flying, whatever steers" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for aircraft in 0..5u64 {
+            for (steering, weather) in [(Steering.Aim, 0u64), (.Keys, 0), (.Stick, 3), (.Aim, 4)] {
+                g.configure(Settings { steering: steering, ..Settings {} })
+                g.setup = Setup { aircraft, mission: 0, start: 5, weather }
+                g.begin()
+                let low: f32 = 1000.0
+                let shot = false
+                let fast: f32 = 0.0
+                for _ in 0..1500u64 {
+                    let i = Input { focused: true }
+                    i.down[KEY_SHIFT] = true
+                    g.update(i, SWELL)
+                    shot = shot || g.state.rig is .Shot
+                    if shot && g.state.rig is .Free {
+                        low = std.f32.min(low, g.data.altitude)
+                        fast = std.f32.max(fast, g.data.airspeed)
+                    }
+                    if !(g.screen is .Flying) || (shot && g.state.rig is .Free && g.launched > 7.0) { break }
+                }
+                let _ = dbg("CAT $aircraft ${steering is .Aim} $weather shot $shot low $low alt ${g.data.altitude} speed ${g.data.airspeed} crash ${g.screen is .Crashed}")
+                assert shot && g.screen is .Flying && low > 8.0 && g.data.altitude > 25.0
+            }
+        }
+    }
+}
+
+test "every aircraft can land on the carrier, taxi to a catapult and go again" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for aircraft in 0..5u64 {
+            g.setup = Setup { aircraft, mission: 6, start: 5, weather: 0 }
+            g.begin()
+            assert g.landing.at_sea() && g.hands.controls.hook_down && g.approach().is_some()
+            trap(mut g, true)
+            for _ in 0..600u64 { if g.screen is .Flying { g.update(Input {}, SWELL) } }
+            let v = g.landing_view()
+            let _ = dbg("TRAP $aircraft marks ${v.marks} wire ${v.wire} sink ${v.touch_sink} aside ${v.touch_aside} along ${v.touch_along} ${how(g)} pull ${g.state.pull}")
+            assert g.screen is .Results && v.wire >= (if aircraft == 3 { 1u32 } else { 2 }) && v.marks > 50
+
+            // The same in free flight, where it goes on.
+            g.begin()
+            g.landing.on = false
+            trap(mut g, true)
+            assert g.state.rig is .Wired
+            for _ in 0..600u64 {
+                let i = Input { focused: true }
+                i.down[KEY_CTRL] = true
+                g.update(i, SWELL)
+            }
+            assert g.state.rig is .Free && g.taxi.on && g.taxi.goal is .Catapult && g.taxi_dots().len() > 3
+            let taxied = false
+            let flew = false
+            g.ai = true
+            for _ in 0..7200u64 {
+                let i = Input { focused: true }
+                if g.ai && !g.taxi.on {
+                    taxied = true
+                    g.ai = false
+                    g.hands = g.hands.take(g.controls, 0.0)
+                    g.hands.face(g.state.rot)
+                }
+                if !g.ai { i.down[KEY_SHIFT] = true }
+                g.update(i, SWELL)
+                if taxied && g.data.agl > 40.0 { flew = true }
+                if flew || !(g.screen is .Flying) { break }
+            }
+            let (r, a) = g.world.carrier.place(g.state.pos.x, g.state.pos.z)
+            let _ = dbg("AGAIN $aircraft taxied $taxied flew $flew at $r $a rig free ${g.state.rig is .Free} gs ${g.data.ground_speed}")
+            assert taxied && flew
+        }
+    }
+}
+
+test "without the hook the wires do nothing" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 6, start: 5, weather: 0 }
+        g.begin()
+        press_key(mut g, 'J')
+        assert !g.hands.controls.hook_down
+        trap(mut g, false)
+        let _ = dbg("BOLT ${g.bolted} ${how(g)}")
+        assert g.bolted && g.screen is .Flying
+        for _ in 0..600u64 {
+            let way = heading_dir(g.landing.heading)
+            way.y = 0.16
+            let i = point(g, way)
+            i.down[KEY_SHIFT] = true
+            g.update(i, SWELL)
+        }
+        assert g.screen is .Flying && g.data.altitude > 60.0 && g.landing.marks is .None
+        // Near the ship the gear lever brings the hook along, both ways.
+        press_key(mut g, 'G')
+        press_key(mut g, 'G')
+        assert g.hands.controls.gear_down && g.hands.controls.hook_down
+        press_key(mut g, 'G')
+        assert !g.hands.controls.hook_down
+    }
+}
+
+test "the ship is solid" {
+    let w = flight.world.World { carrier: flight.world.Carrier.home(), n: 0, airports: [flight.Airport {}] }
+    let s = flight.sim.spec(.Fighter)
+    let c = w.carrier
+    // Into the stern below the deck, and into the island above it.
+    for (right, along, high) in [(0.0f32, -260.0f32, 10.0f32), (31.5, -120.0, 32.0)] {
+        let p = c.spot(right, along)
+        p.y = high
+        let st = flight.sim.spawn_air(s, p, c.heading, 90.0)
+        for _ in 0..180u64 { let _ = flight.sim.step(s, w, flight.Wind {}, Controls { throttle: 0.7, gear_down: false }, mut st, SWELL) }
+        assert !(st.crash is .None)
+        let (_, hit) = c.place(st.pos.x, st.pos.z)
+        assert hit < 0.0
+    }
+}
+
+test "taxiing leads from the stand to the runway and back, on the tarmac" {
+    provide { flight.ai.Pilot.Autopilot, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for (aircraft, field) in [(0u64, 0u64), (1, 1), (2, 2), (3, 3), (4, 0)] {
+            g.setup = Setup { aircraft, mission: 0, start: 6 + field, weather: 2, ai: true }
+            g.begin()
+            assert g.taxi.on && g.data.on_ground && g.taxi_view().is_some()
+            let fastest: f32 = 0.0
+            for _ in 0..36000u64 {
+                if !g.taxi.on { break }
+                g.update(Input {}, SWELL)
+                fastest = std.f32.max(fastest, g.data.ground_speed)
+                assert g.screen is .Flying && g.world.paved(g.state.pos.x, g.state.pos.z)
+            }
+            let took = g.flown
+            for _ in 0..7200u64 {
+                g.update(Input {}, SWELL)
+                if g.data.agl > 60.0 { break }
+            }
+            let _ = dbg("OUT $aircraft took $took fastest $fastest agl ${g.data.agl}")
+            assert !g.taxi.on && g.data.agl > 60.0 && fastest < 17.0
+
+            // As if it had just landed there, either way round.
+            for back in [false, true] {
+                let a = g.world.airports[field]
+                let heading = if back { a.heading + std.f32.PI } else { a.heading }
+                g.begin()
+                g.state = flight.sim.spawn_parked(g.spec, a.pos.add(heading_dir(heading).scale(-300.0)), heading)
+                g.taxi = Taxi { flown: true }
+                g.controls = Controls {}
+                let steps: u64 = 0
+                g.ai = false
+                g.hands = g.hands.ready(true, 0.0, 0.0, 0.0)
+                g.update(Input {}, SWELL)
+                assert g.taxi.on && g.taxi.goal is .Stand
+                g.ai = true
+                while g.taxi.on && steps < 36000 {
+                    g.update(Input {}, SWELL)
+                    steps += 1
+                    assert g.screen is .Flying && g.world.paved(g.state.pos.x, g.state.pos.z)
+                    if g.taxi.goal is .Runway { break }
+                }
+                let (at, way) = flight.world.stand(a)
+                let _ = dbg("IN $aircraft $back steps $steps off ${g.state.pos.distance(at)} turn ${wrap_angle(g.data.heading - way)}")
+                assert (g.taxi.parked || g.taxi.goal is .Runway) && g.state.pos.distance(at) < 20.0 && wrap_angle(g.data.heading - way).abs() < 0.5
+            }
+        }
+    }
+}
+
+test "a player can taxi with the keys alone, and by mouse aim" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for (aircraft, aim) in [(4u64, false), (0, false), (4, true), (3, true)] {
+            g.configure(Settings { steering: if aim { .Aim } else { .Keys }, ..Settings {} })
+            g.setup = Setup { aircraft, mission: 0, start: 6, weather: 0 }
+            g.begin()
+            let low: f32 = 0.0
+            for _ in 0..40000u64 {
+                if !g.taxi.on || !(g.screen is .Flying) { break }
+                let to = g.taxi_point(g.taxi.at + 3).sub(g.state.pos)
+                to.y = 0.0
+                let off = wrap_angle(std.f32.atan2(to.x, -to.z) - g.data.heading)
+                let i = if aim { point(g, to) } else { Input { focused: true } }
+                if !aim && off > 0.06 { i.down['D'] = true }
+                if !aim && off < -0.06 { i.down['A'] = true }
+                // A little power, and the brakes look after the speed.
+                if g.hands.controls.throttle < (if g.data.ground_speed < 3.0 { 0.24 } else { 0.14 }) { i.down[KEY_SHIFT] = true }
+                g.update(i, SWELL)
+                if !g.world.paved(g.state.pos.x, g.state.pos.z) { low += SWELL }
+            }
+            let _ = dbg("HAND $aircraft $aim took ${g.flown} grass $low on ${g.taxi.on} at ${g.taxi.at}")
+            assert !g.taxi.on && g.screen is .Flying && low < 1.0
+        }
+    }
+}
+
+test "starts lists every place, and each mission keeps to those it can use" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 0, start: 0 }
+        let seen: Vec<str> = []
+        for _ in 0..g.starts() {
+            seen.push(g.start_name())
+            g.preview()
+            assert !(g.start_place() is .Deck) || g.world.aboard(g.state.pos.x, g.state.pos.z)
+            g.setup.start = g.next_start(1)
+        }
+        assert seen.len() == 10 && g.setup.start == 0
+        for a in 0..seen.len() { for b in 0..a { assert seen[a] != seen[b] } }
+        g.setup.mission = 6
+        for k in 0..5u64 {
+            assert (g.start_place() is .Deck) == (k == 4)
+            g.setup.start = g.next_start(1)
+        }
+        assert g.setup.start == 0
+        g.setup.mission = 8
+        for _ in 0..6u64 {
+            assert g.start_place() is .Runway(_)
+            g.setup.start = g.next_start(-1)
+        }
+        // A race and the school make nothing of a start at sea.
+        for mission in [4u64, 8] {
+            g.setup = Setup { aircraft: 4, mission, start: 5 }
+            g.begin()
+            assert !g.taxi.on && !g.world.aboard(g.state.pos.x, g.state.pos.z)
+        }
+    }
+}
+
+test "a fight can start from the carrier, and the deck rearms" {
+    provide { flight.ai.Pilot.Autopilot, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 2, start: 5, weather: 0, ai: true, wingmen: 1 }
+        g.begin()
+        for _ in 0..2400u64 {
+            g.update(Input {}, SWELL)
+            if g.mission.wave > 0 { break }
+        }
+        assert g.mission.wave == 1 && g.screen is .Flying
+        // Back aboard, out of ammunition.
+        for k in 1..g.mission.battle.fighters.len() { g.mission.battle.fighters[k].status = .Wreck }
+        g.mission.battle.fighters[0].state = flight.sim.spawn_deck(g.spec, g.world.carrier)
+        g.mission.battle.fighters[0].rounds = 3
+        g.ai = false
+        g.hands = g.hands.ready(true, 0.0, 0.0, 0.0)
+        g.mission.pause = 1.0e6
+        for _ in 0..300u64 { g.update(Input {}, SWELL) }
+        assert g.mission.player().rounds > 100 && g.screen is .Flying
+    }
+}
+
+test "a replay shows the ship where it was, and puts it back" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 0, start: 5, weather: 0 }
+        g.begin()
+        for _ in 0..600u64 { g.update(Input {}, SWELL) }
+        let now = g.world.carrier.pos
+        g.open_replay()
+        assert g.replay.on && g.world.carrier.pos.distance(now) > 70.0
+        assert g.world.aboard(g.state.pos.x, g.state.pos.z)
+        g.close_replay()
+        assert g.world.carrier.pos.distance(now) < 0.01
+    }
+}

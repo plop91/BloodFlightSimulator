@@ -79,6 +79,8 @@ pub struct CombatView {
     pub incoming: Vec<math.Vec3> = []
     /// Oldest first.
     pub feed: Vec<FeedLine> = []
+    /// Moves the feed left, clear of the taxi panel.
+    pub taxiing: bool = false
     /// Such as "Wave 2, 3 left".
     pub mission: str = ""
     pub score: u32 = 0
@@ -642,6 +644,7 @@ priv fn mission_text(mut c: Canvas, v: CombatView) {
     // The newest line on top, five at most.
     let n = v.feed.len()
     let y = c.px(112.0)
+    if v.taxiing { x -= c.px(436.0) }
     for i in 0..std.num.min<u64>(n, 5) {
         let age = v.feed[n - 1 - i].age
         let fade = flight.clamp01(6.0 - age)

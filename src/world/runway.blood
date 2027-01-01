@@ -11,6 +11,71 @@ priv const APRON_NEAR: f32 = 210.0
 priv const APRON_FAR: f32 = 380.0
 priv const APRON_HALF: f32 = 300.0
 
+/// Where the taxiway meets the runway, metres along it.
+priv fn links(half: f32) -> [f32; 4] { [11.0 - half, -half * 0.4, half * 0.4, half - 11.0] }
+
+/// The stand aircraft park on, and the lane by which they come round to it.
+priv const STAND: (f32, f32) = (285.0, 65.0)
+priv const LANE: (f32, f32) = (325.0, 130.0)
+
+/// The parking stand and the heading aircraft stand on it: facing the taxiway.
+pub fn stand(a: flight.Airport) -> (math.Vec3, f32) { (place(a, STAND.0, STAND.1, 0.0), flight.wrap_angle(a.heading - 0.5 * std.f32.PI)) }
+
+/// Whether `p` is on or about airport `a`, where there are taxiways to follow.
+pub fn on_airfield(a: flight.Airport, p: math.Vec3) -> bool {
+    let (t, s) = local(a, p.x, p.z)
+    t > -80.0 && t < 420.0 && s.abs() < 0.5 * a.length + 80.0
+}
+
+/// Whether (x, z) is tarmac. All of a flat test world is.
+pub fn World.paved(w: World, x: f32, z: f32) -> bool {
+    if w.n < 2 || w.aboard(x, z) { return true }
+    for a in w.airports {
+        if (x - a.pos.x).abs() > a.length || (z - a.pos.z).abs() > a.length { continue }
+        let (t, s) = local(a, x, z)
+        let half = 0.5 * a.length
+        if s.abs() > half { continue }
+        if t.abs() < 0.5 * a.width + 2.0 || (t - TAXI).abs() < 12.0 || (t > TAXI && t < APRON_FAR && s.abs() < APRON_HALF) { return true }
+        for l in links(half) {
+            if t > 0.0 && t < TAXI && (s - l).abs() < 16.0 { return true }
+        }
+    }
+    false
+}
+
+/// Corners of the way from `p` to the start of the runway, and a little down it.
+pub fn taxi_out(a: flight.Airport, p: math.Vec3) -> Vec<math.Vec3> {
+    let half = 0.5 * a.length
+    let (_, s) = local(a, p.x, p.z)
+    let start = links(half)[0]
+    [p, place(a, TAXI, std.f32.clamp(s, start, half - 11.0), 0.0), place(a, TAXI, start, 0.0), place(a, 0.0, start, 0.0), place(a, 0.0, start + 90.0, 0.0)]
+}
+
+/// Corners of the way from `p`, on the runway, to the stand: off at the next turning ahead.
+pub fn taxi_in(a: flight.Airport, p: math.Vec3, heading: f32) -> Vec<math.Vec3> {
+    let half = 0.5 * a.length
+    let (t, s) = local(a, p.x, p.z)
+    let way: f32 = if std.f32.cos(heading - a.heading) >= 0.0 { 1.0 } else { -1.0 }
+    let best = links(half)[0]
+    let least: f32 = 1.0e9
+    for l in links(half) {
+        // Turning round on the runway is the last resort.
+        let ahead = (l - s) * way
+        let cost = if ahead > 70.0 { ahead } else { 10000.0 + ahead.abs() }
+        if cost < least {
+            least = cost
+            best = l
+        }
+    }
+    let list = [p]
+    if t < 0.5 * TAXI {
+        list.push(place(a, 0.0, best, 0.0))
+        list.push(place(a, TAXI, best, 0.0))
+    }
+    for q in [(TAXI, LANE.1), LANE, (LANE.0, STAND.1), STAND] { list.push(place(a, q.0, q.1, 0.0)) }
+    list
+}
+
 /// Adds a flat rectangle in an airport's axes, facing up.
 priv fn pad(mut m: flight.Mesh, a: flight.Airport, t0: f32, t1: f32, s0: f32, s1: f32, up: f32, color: math.Vec3) {
     quad(mut m, place(a, t0, s0, up), place(a, t1, s0, up), place(a, t1, s1, up), place(a, t0, s1, up), color)
@@ -94,7 +159,7 @@ pub fn runway_mesh(w: World) -> flight.Mesh {
         // Parallel taxiway, links to the runway, and the apron.
         pad(mut m, a, TAXI - 11.0, TAXI + 11.0, -half, half, TARMAC, asphalt)
         pad(mut m, a, TAXI - 0.3, TAXI + 0.3, -half, half, PAINT, yellow)
-        for s in [11.0 - half, -half * 0.4, half * 0.4, half - 11.0] {
+        for s in links(half) {
             pad(mut m, a, side, TAXI - 11.0, s - 11.0, s + 11.0, TARMAC, asphalt)
             pad(mut m, a, side + 5.0, TAXI, s - 0.3, s + 0.3, PAINT, yellow)
         }

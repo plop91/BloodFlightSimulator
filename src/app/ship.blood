@@ -1,0 +1,157 @@
+/// Where a flight starts, and what the game does for a pilot on or near the carrier.
+namespace flight
+
+/// The places in the start list, in order: every runway, the air, the carrier, every parking stand.
+@derive(Copy, Eq)
+enum StartPlace { Runway(u64), Air, Deck, Stand(u64) }
+
+/// Metres from the carrier at which the gear lever works the hook as well, and the approach aid shows.
+priv const CARRIER_NEAR: f32 = 12000.0
+/// Metres from the deck at which the chase camera rises.
+priv const DECK_VIEW: f32 = 3500.0
+/// Nose-up attitude after a catapult launch, radians, and seconds the aircraft holds it by itself.
+priv const LAUNCH_PITCH: f32 = 0.18
+priv const LAUNCH_HELP: f32 = 3.0
+
+/// How many places there are to start from.
+fn Game.starts(g: Game) -> u64 { 2 * g.world.airports.len() + 2 }
+
+/// The start picked, or the nearest thing the mission allows.
+fn Game.start_place(g: Game) -> StartPlace {
+    let n = g.world.airports.len()
+    let s = g.setup.start
+    let mission = g.chosen()
+    if mission is .School || (mission is .Landing && s != n + 1) { return .Runway(g.field()) }
+    if s < n { .Runway(s) } else if s == n { .Air } else if s == n + 1 { .Deck } else { .Stand(g.field()) }
+}
+
+/// The next start that suits the mission.
+fn Game.next_start(g: Game, step: i32) -> u64 {
+    let n = g.world.airports.len()
+    let at = g.setup.start
+    for _ in 0..g.starts() {
+        at = cycle(at, g.starts(), step)
+        if at < n || !(g.chosen() is .School || g.chosen() is .Landing) || (at == n + 1 && g.chosen() is .Landing) { break }
+    }
+    at
+}
+
+fn Game.start_name(g: Game) -> str {
+    match g.start_place() {
+        .Runway(i) => flight.world.airport_name(i.to_u32())
+        .Air => "In the air"
+        .Deck => "Carrier ${flight.world.airport_name(flight.world.CARRIER)}"
+        .Stand(i) => "${flight.world.airport_name(i.to_u32())}, parked"
+    }
+}
+
+/// The aircraft standing at `place`, and the heading of the runway or catapult it will use.
+fn Game.stand_at(g: Game, place: StartPlace) -> (AircraftState, f32) {
+    match place {
+        .Deck => (flight.sim.spawn_deck(g.spec, g.world.carrier), g.world.carrier.heading)
+        .Stand(i) => {
+            let (at, heading) = flight.world.stand(g.world.airports[i])
+            (flight.sim.spawn_parked(g.spec, at, heading), g.world.airports[i].heading)
+        }
+        .Runway(i) => (flight.sim.spawn_runway(g.spec, g.world.airports[i]), g.world.airports[i].heading)
+        .Air => (flight.sim.spawn_runway(g.spec, g.world.airports[0]), g.world.airports[0].heading)
+    }
+}
+
+/// Every runway there is, the carrier's included.
+pub fn Game.runways(g: Game) -> Vec<Airport> {
+    let list = g.world.airports.clone()
+    if g.world.carrier.on { list.push(g.world.carrier.strip()) }
+    list
+}
+
+/// Takes the carrier back to where every flight finds it.
+fn Game.moor(mut g: Game) {
+    if g.world.carrier.on { g.world.carrier = flight.world.Carrier.home() }
+}
+
+/// Moves the carrier on, with everything that goes by where it is.
+fn Game.sail(mut g: Game, dt: f32) {
+    let by = g.world.carrier.velocity().scale(dt)
+    if g.waypoint is .Some(p) {
+        if g.world.carrier.on && math.Vec3.new(p.x, 0.0, p.z).distance(g.world.carrier.pos) < 300.0 { g.waypoint = .Some(p.add(by)) }
+    }
+    g.world.carrier.sail(dt)
+    if g.landing.field.index == flight.world.CARRIER { g.landing.field = g.world.carrier.strip() }
+}
+
+/// What the pilot's hands ask for, with the help they get on the ground and off a catapult.
+fn Game.flown_controls(mut g: Game, dt: f32) -> Controls {
+    let c = g.hands.controls
+    let d = g.data
+    if g.taxi.on && g.hands.assist && d.on_ground && c.throttle < 0.5 { c.brake = std.f32.max(c.brake, clamp01((d.ground_speed - g.taxi_limit()) / 3.0)) }
+    if g.state.rig is .Shot { g.launched = 0.0 } else { g.launched += dt }
+    // Hands off: the nose comes up as the deck ends, unless the pilot does it.
+    if g.launched < LAUNCH_HELP && !g.hands.aiming() && c.pitch.abs() < 0.3 {
+        c.pitch = std.f32.clamp(4.0 * (LAUNCH_PITCH - d.pitch) - g.state.omega.x, -0.3, 0.9)
+        g.hands.held_pitch = d.pitch
+    }
+    c
+}
+
+/// The gear lever works the hook as well when the carrier is near.
+fn Game.work_hook(mut g: Game, was: Controls) {
+    let near = g.world.carrier.on && g.state.pos.distance(g.world.carrier.pos) < CARRIER_NEAR
+    if near && !g.data.on_ground && was.gear_down != g.hands.controls.gear_down { g.hands.controls.hook_down = g.hands.controls.gear_down }
+    if was.hook_down != g.hands.controls.hook_down { g.say(if g.hands.controls.hook_down { "Hook down" } else { "Hook up" }) }
+}
+
+/// Tells the pilot what the catapults and wires did in the step just flown.
+fn Game.watch_rig(mut g: Game, was: AircraftState) {
+    let now = g.state
+    if !(now.crash is .None) { return }
+    if now.rig != was.rig {
+        match now.rig {
+            .Shot => {
+                g.thump = 1.0
+                if g.hands.aiming() && g.hands.aim_dir().y < LAUNCH_PITCH { g.hands.aim = heading_rot(g.world.carrier.heading).mul(math.Quat.from_rotation_x(LAUNCH_PITCH)) }
+            }
+            .Wired => {
+                g.thump = 1.0
+                g.say("Wire ${now.line}. Close the throttle")
+            }
+            _ => {}
+        }
+    }
+    if !g.data.on_ground {
+        g.bolted = false
+        return
+    }
+    if g.bolted || !(now.rig is .Free) || g.launched < 6.0 || !g.world.aboard(now.pos.x, now.pos.z) { return }
+    let (aside, along) = g.world.carrier.on_strip(flight.sim.hook_tip(g.spec, now))
+    if aside.abs() < 16.0 && along > flight.world.WIRES[3] + 4.0 && g.data.ground_speed > 30.0 {
+        g.bolted = true
+        g.say("Missed the wires! Full power and go round")
+    }
+}
+
+/// The approach to show the needles for: the landing challenge, or the carrier with the hook down.
+pub fn Game.approach(g: Game) -> Option<Landing> {
+    if g.landing.on { return .Some(g.landing) }
+    let c = g.world.carrier
+    if !c.on || g.in_combat() || g.racing() || g.school.on || !g.hands.controls.hook_down || g.data.on_ground || g.state.pos.distance(c.pos) > CARRIER_NEAR { return .None }
+    .Some(g.deck_approach())
+}
+
+/// Lifts the chase camera on the way down to the deck, which the aircraft would hide.
+fn Game.clear_view(mut g: Game, dt: f32) {
+    let near = if g.approach() is .Some(l) { l.at_sea() && !g.data.on_ground && g.state.pos.distance(l.field.pos) < DECK_VIEW } else { false }
+    g.eye.raised += ((if near { 1.7f32 } else { 0.0 }) - g.eye.raised) * (1.0 - std.f32.exp(-1.5 * dt))
+}
+
+/// Lights on the carrier, as the pilot sees them.
+pub fn Game.ship_lights(g: Game) -> flight.render.ShipLights {
+    let l = g.deck_approach()
+    let (_, along) = l.spot(g.state.pos)
+    let left = std.f32.max(l.aim() - along, 30.0)
+    let high = g.state.pos.y - g.spec.gear_height - l.field.pos.y
+    flight.render.ShipLights {
+        above: (std.f32.atan2(high, left) - std.f32.atan(l.glide())) * 57.29578
+        ball: g.hands.controls.hook_down && along < l.aim(), dark: g.hour() < 7.0 || g.hour() > 17.0
+    }
+}

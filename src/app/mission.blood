@@ -417,7 +417,7 @@ pub fn Mission.step(mut m: Mission, w: flight.world.World, wind: Wind, player: f
         }
     }
 
-    // A stop on any runway puts everything right again.
+    // A stop on any runway, or on the carrier, puts everything right again.
     let d = m.player().data
     if !(m.kind is .Free) && m.wave > 0 && d.on_ground && d.ground_speed < 3.0 && home(w, m.player().state.pos) {
         let was = m.parked
@@ -477,7 +477,7 @@ priv fn home(w: flight.world.World, p: math.Vec3) -> bool {
     for a in w.airports {
         if a.pos.distance(p) < 0.5 * a.length + 200.0 { return true }
     }
-    false
+    w.aboard(p.x, p.z)
 }
 
 /// Turns battle events into feed lines and statistics.

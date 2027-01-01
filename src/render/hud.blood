@@ -359,8 +359,15 @@ priv fn systems(mut c: Canvas, v: HudView) {
     } else {
         ("GEAR ...", AMBER)
     }
+    let brake = if v.controls.brake > 0.05 { AMBER } else { DIM.alpha(0.55) }
+    if v.controls.hook_down || v.state.hook > 0.02 {
+        lamp(mut c, x + c.px(18.0), row, c.px(116.0), gear, tone)
+        lamp(mut c, x + c.px(142.0), row, c.px(64.0), "HOOK", if v.state.hook > 0.98 { GOOD } else { AMBER })
+        lamp(mut c, x + c.px(214.0), row, c.px(68.0), "BRAKE", brake)
+        return
+    }
     lamp(mut c, x + c.px(18.0), row, c.px(150.0), gear, tone)
-    lamp(mut c, x + c.px(180.0), row, c.px(102.0), "BRAKE", if v.controls.brake > 0.05 { AMBER } else { DIM.alpha(0.55) })
+    lamp(mut c, x + c.px(180.0), row, c.px(102.0), "BRAKE", brake)
 }
 
 priv fn lamp(mut c: Canvas, x: f32, y: f32, w: f32, text: str, col: Color) {
@@ -468,7 +475,7 @@ pub fn minimap(mut c: Canvas, m: MapView) {
         c.line(p.0 - d.x * k, p.1 - d.z * k, p.0 + d.x * k, p.1 + d.z * k, c.px(6.0), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 })
         c.line(p.0 - d.x * k, p.1 - d.z * k, p.0 + d.x * k, p.1 + d.z * k, c.px(3.0), WHITE)
         let above = if p.1 > r.y + c.px(34.0) { -c.px(19.0) } else { c.px(19.0) }
-        c.label(p.0, p.1 + above, c.px(16.0), .Center, WHITE, "${a.index + 1}")
+        c.label(p.0, p.1 + above, c.px(16.0), .Center, WHITE, if a.index == flight.world.CARRIER { "CV" } else { "${a.index + 1}" })
     }
     if m.gate is .Some(g) {
         let p = map_point(r, m.world_size, g.sub(m.center))

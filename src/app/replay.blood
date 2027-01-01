@@ -12,6 +12,7 @@ struct Take {
     racers: Vec<(AircraftState, FlightData, f32)> = []
     /// The player's aircraft hit something.
     bang: bool = false
+    carrier: flight.world.Carrier = flight.world.Carrier {}
 }
 
 pub struct Replay {
@@ -60,7 +61,7 @@ priv fn copy_battle(b: flight.combat.Battle) -> flight.combat.Battle {
 }
 
 priv fn Game.take(g: Game, at: f32) -> Take {
-    let t = Take { at, state: g.state, data: g.data, battle: copy_battle(g.mission.battle), bang: g.bang }
+    let t = Take { at, state: g.state, data: g.data, battle: copy_battle(g.mission.battle), bang: g.bang, carrier: g.world.carrier }
     for r in g.race.racers { t.racers.push((r.state, r.data, r.down)) }
     t
 }
@@ -126,7 +127,8 @@ pub fn Game.close_replay(mut g: Game) {
     let was = g.replay.kept.pop() ?? Take {}
     g.eye = g.replay.eye
     g.eye.jump()
-    let Take { state, data, battle, racers, .. } = move was
+    let Take { state, data, battle, racers, carrier, .. } = move was
+    g.world.carrier = carrier
     g.state = state
     g.data = data
     g.mission.battle = move battle
@@ -175,6 +177,9 @@ priv fn Game.show(mut g: Game, events: Vec<flight.combat.Event>, bang: bool) {
     let state = g.replay.takes[k].state
     state.pos = state.pos.add(state.vel.scale(ahead))
     let data = g.replay.takes[k].data
+    let ship = g.replay.takes[k].carrier
+    ship.pos = ship.pos.add(ship.velocity().scale(ahead))
+    g.world.carrier = ship
     let who = g.replay.subject
     if who < b.fighters.len() {
         state = b.fighters[who].state

@@ -37,7 +37,8 @@ priv const USAGE: str = """
       --track 0..2       circuit for a race: coast ring, highland slalom, twin loops
       --rivals 0..5      opponents in a race (default 3); none makes it a time trial
       --skill 0..2       rookie, veteran, ace
-      --start 0..4       airport, or 4 to start in the air (default)
+      --start 0..9       on the runway of an airport, 4 in the air (default), 5 on the carrier,
+                         6 to 9 parked at an airport
       --time 0..4        dawn, morning, midday, sunset, night
       --weather 0..4     clear, fair, breezy, overcast, thunderstorm
       --paint 0..7       the factory's, arctic, desert, forest, midnight, crimson, sunburst, lagoon
@@ -68,7 +69,7 @@ priv fn parse(args: Vec<str>) -> Options fails { std.Malformed, std.Overflow } {
             "--rivals" => o.rivals = std.num.min(std.num.parse_u64(value)?, MAX_RIVALS)
             "--enemies" => o.enemies = std.num.clamp(std.num.parse_u64(value)?, 1, 4)
             "--skill" => o.skill = std.num.min(std.num.parse_u64(value)?, 2)
-            "--start" => o.start = std.num.min(std.num.parse_u64(value)?, 4)
+            "--start" => o.start = std.num.min(std.num.parse_u64(value)?, 9)
             "--time" => o.time = std.num.min(std.num.parse_u64(value)?, 4)
             "--weather" => o.weather = std.num.min(std.num.parse_u64(value)?, WEATHERS.len() - 1)
             "--paint" => o.paint = std.num.min(std.num.parse_u64(value)?, flight.sim.PAINTS.len() - 1)
@@ -313,13 +314,14 @@ priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.r
         time: g.time, width, height, state: g.state
         aircraft: aircraft(g), missiles: g.mission.battle.missiles.clone()
         sites: g.mission.battle.sites.clone(), stores: g.mission.battle.stores.clone()
-        site_normals: slopes(g)
+        site_normals: slopes(g), carrier: g.world.carrier
     }
     let combat = g.in_combat()
     let none: Vec<flight.render.GateDraw> = []
     let rings = if menu || combat { none } else if g.racing() { g.rings() } else if g.landing.on { g.approach_rings() } else if g.school.on { g.school_rings() } else { course_rings(g) }
     scene.draw(gpu, frame, rings)
     if wet > 0.0 { scene.draw_effects(gpu, frame, flight.render.bolt_sprites(g.storm.at, g.storm.age, g.storm.shape)) }
+    scene.draw_effects(gpu, frame, flight.render.ship_sprites(frame.carrier, g.ship_lights(), frame.camera))
     scene.draw_effects(gpu, frame, fx.sprites)
     scene.draw_effects(gpu, frame, drops)
 
@@ -468,7 +470,8 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
     let target = if race { g.race.gate(0).pos } else if landing { g.landing.path(0.0) } else if g.school.on { g.school.ring } else { g.course.target() }
     let racing = race && g.race.racers[0].finish < 0.0
     let taught = g.school.on && !landing
-    if racing || (!combat && !(taught && g.school_rings().len() == 0) && !race && !(landing && g.data.on_ground)) { flight.render.gate_marker(mut c, frame.view_proj(), target, target.distance(g.state.pos), if race { g.race.label() } else if landing { "TOUCHDOWN" } else if taught { "RING" } else { "GATE ${g.course.next + 1}" }) }
+    if racing || (!combat && !g.taxi.on && !(taught && g.school_rings().len() == 0) && !race && !(landing && g.data.on_ground)) { flight.render.gate_marker(mut c, frame.view_proj(), target, target.distance(g.state.pos), if race { g.race.label() } else if landing { "TOUCHDOWN" } else if taught { "RING" } else { "GATE ${g.course.next + 1}" }) }
+    flight.render.taxi_dots(mut c, frame.view_proj(), g.taxi_dots())
     if g.waypoint is .Some(p) { flight.render.way_marker(mut c, frame.view_proj(), p, p.distance(g.state.pos)) }
     flight.render.hud(mut c, flight.render.HudView {
         spec: g.spec, state: g.state, data: g.data, controls: g.controls
@@ -492,11 +495,12 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
             center, world_size, track, others
             ghost: if g.ghost_now() is .Some((pos, _, _)) { .Some(pos) } else { .None }
             pos: g.state.pos, heading: g.data.heading
-            airports: g.world.airports.clone(), gate: if taught && g.school_rings().len() == 0 { .None } else { .Some(target) }, waypoint: g.waypoint
+            airports: g.runways(), gate: if taught && g.school_rings().len() == 0 { .None } else { .Some(target) }, waypoint: g.waypoint
         })
     }
     if race && !(g.screen is .Results) { flight.render.race_hud(mut c, g.race_view(), frame.view_proj(), g.state.pos) }
-    if landing && g.screen is .Flying { flight.render.landing_hud(mut c, g.landing_view()) }
+    if g.taxi_view() is .Some(v) { flight.render.taxi_hud(mut c, v, combat) }
+    if g.screen is .Flying && g.approach().is_some() { flight.render.landing_hud(mut c, g.landing_view()) }
     if taught && !(g.screen is .Results) { flight.render.school_hud(mut c, g.school_view()) }
     if g.aim_frame().is_some() && g.screen is .Flying {
         // Both marks sit far ahead of the aircraft, so that they meet when the nose is on.
