@@ -81,7 +81,7 @@ pub fn controls(mut c: Canvas, v: BoardView) {
             }
         }
     }
-    let low = top + c.px(466.0)
+    let low = top + c.px(482.0)
     let middle = x + c.px(640.0)
     c.text(middle, low, c.px(18.0), .Left, ACCENT, "Always the same")
     for i in 0..FIXED.len() { binding(mut c, middle, low + c.px(32.0 + i.to_f32() * 28.0), 110.0, FIXED[i]) }

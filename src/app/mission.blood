@@ -17,12 +17,16 @@ pub enum MissionKind {
     Survival
     /// A final approach to judge. `Landing` runs it; it is never a `Mission`.
     Landing
+    /// Three waves come for a transport that has to survive them.
+    Escort
+    /// Flying lessons. `School` runs them; it is never a `Mission`.
+    School
 }
 
 /// Whether the mission is a battle.
 pub fn MissionKind.fights(k: MissionKind) -> bool {
     match k {
-        .Practice | .Dogfight | .Strike | .Survival => true
+        .Practice | .Dogfight | .Strike | .Survival | .Escort => true
         _ => false
     }
 }
@@ -35,6 +39,9 @@ pub struct Mission {
     pub skill: flight.combat.Skill = .Rookie
     /// Opponents in the first wave; for a strike, fighters on patrol at each target.
     pub enemies: u64 = 1
+    /// The transport of an escort, an index into `battle.fighters`, and the airport it is bound for.
+    pub charge: u32 = flight.combat.NOBODY
+    priv bound: u64 = 1
     /// Friends, who hold the places after the player's in `battle.fighters`.
     pub wingmen: u64 = 0
     pub battle: flight.combat.Battle = flight.combat.Battle {}
@@ -145,7 +152,7 @@ pub fn Mission.name_of(m: Mission, id: u32) -> str {
         let i = (id - flight.combat.SITE_IDS).to_u64()
         return if i < m.battle.sites.len() { site_name(m.battle.sites[i].kind) } else { "Ground fire" }
     }
-    if id == 0 { "You" } else if m.kind is .Practice { "Drone $id" } else if id.to_u64() <= m.wingmen { "Falcon $id" } else { "Bandit ${id.to_u64() - m.wingmen}" }
+    if id == 0 { "You" } else if m.kind is .Practice { "Drone $id" } else if id == m.charge { "Transport" } else if id.to_u64() <= m.wingmen { "Falcon $id" } else { "Bandit ${id.to_u64() - m.wingmen - (if m.escorting() { 1 } else { 0 })}" }
 }
 
 /// Waves finished so far.
@@ -157,7 +164,9 @@ pub fn Mission.cleared(m: Mission) -> u64 {
 pub fn Mission.score(m: Mission) -> u32 {
     let bonus: u32 = if m.kind is .Practice { 1 } else { match m.skill { .Rookie => 2, .Veteran => 4, .Ace => 6 } }
     let stand: u32 = if m.kind is .Survival { m.cleared().to_u32() * 100 } else { 0 }
-    (m.player().kills * 50 + m.points + stand) * bonus
+    // What is left of the transport counts once it is safe.
+    let saved: u32 = if m.escorting() && m.verdict is .Won { (m.transport().health * 200.0).to_u32() } else { 0 }
+    (m.player().kills * 50 + m.points + stand + saved) * bonus
 }
 
 /// Such as "Wave 2 of 3, 3 left".
@@ -166,6 +175,7 @@ pub fn Mission.summary(m: Mission) -> str {
     if m.wave == 0 { return if m.player().data.agl > SAFE_AGL { "Get ready" } else { "Take off and climb" } }
     let left = m.left()
     if m.kind is .Strike { return if left == 0 { "${m.area} destroyed" } else { "Target ${m.wave} of $WAVES: ${m.area}, $left left" } }
+    if m.verdict is .Lost && m.escorting() && !(m.transport().status is .Flying) { return "The transport is lost" }
     if m.kind is .Survival { return if left == 0 { "Wave ${m.wave} cleared" } else { "Wave ${m.wave}, $left left" } }
     if left == 0 { "Wave ${m.wave} of $WAVES cleared" } else { "Wave ${m.wave} of $WAVES, $left left" }
 }
@@ -201,15 +211,22 @@ priv fn Mission.spawn_wave(mut m: Mission, w: flight.world.World) {
     let friends: Vec<flight.combat.Fighter> = []
     for i in 1..=m.wingmen {
         // Survivors fly on; others are replaced, coming up beside the player.
-        let state = if i < m.battle.fighters.len() && m.battle.fighters[i].team is .Blue && m.battle.fighters[i].status is .Flying { m.battle.fighters[i].state } else {
+        let state = if i < m.battle.fighters.len() && i.to_u32() != m.charge && m.battle.fighters[i].team is .Blue && m.battle.fighters[i].status is .Flying { m.battle.fighters[i].state } else {
             let pos = m.station(i)
             pos.y = std.f32.max(pos.y, std.f32.max(w.ground(pos.x, pos.z), 0.0) + 300.0)
             flight.sim.spawn_air(me.spec, pos, me.data.heading, std.f32.max(me.data.airspeed, 0.8 * me.spec.v_cruise))
         }
         friends.push(m.outfit(flight.combat.fighter(i.to_u32(), .Blue, me.kind, state)))
     }
+    let charge: Vec<flight.combat.Fighter> = []
+    if m.escorting() { charge.push(m.transport()) }
     m.battle.fighters.truncate(1)
     for f in friends { m.battle.fighters.push(f) }
+    for f in charge {
+        // Its crew patches up what it can.
+        m.charge = m.battle.fighters.len().to_u32()
+        m.battle.fighters.push(flight.combat.Fighter { id: m.charge, health: std.f32.min(f.health + 0.2, 1.0), engine_health: std.f32.min(f.engine_health + 0.3, 1.0), control_health: std.f32.min(f.control_health + 0.3, 1.0), last_hit_by: flight.combat.NOBODY, ..f })
+    }
     // Shots in the air name their shooter by index, and the lists are about to change.
     m.battle.missiles.clear()
     m.battle.bullets.clear()
@@ -225,16 +242,17 @@ priv fn Mission.spawn_wave(mut m: Mission, w: flight.world.World) {
     let jet = me.kind is .Fighter
     let away: f32 = if m.kind is .Practice { 2500.0 } else if jet { 9000.0 } else { 3500.0 }
     // Appear ahead, but turn the bearing back towards the middle of the map near its edge.
-    let bearing = me.data.heading
-    let ahead = me.state.pos.add(heading_dir(bearing).scale(away))
-    if std.f32.max(ahead.x.abs(), ahead.z.abs()) > flight.world.HALF * 0.85 { bearing = std.f32.atan2(-me.state.pos.x, me.state.pos.z) }
+    let hub = if m.escorting() { m.transport().state.pos } else { me.state.pos }
+    let bearing = if m.escorting() { m.transport().data.heading + (if m.wave % 2 == 0 { 0.9f32 } else { -0.5 }) } else { me.data.heading }
+    let ahead = hub.add(heading_dir(bearing).scale(away))
+    if std.f32.max(ahead.x.abs(), ahead.z.abs()) > flight.world.HALF * 0.85 { bearing = std.f32.atan2(-hub.x, hub.z) }
     for i in 0..count {
         let kind = m.opponent(i)
         let spec = flight.sim.spec(kind)
         let side = (i.to_f32() - (count - 1).to_f32() * 0.5) * 350.0
-        let pos = me.state.pos.add(heading_dir(bearing).scale(away + i.to_f32() * 120.0)).add(heading_dir(bearing + std.f32.PI * 0.5).scale(side))
+        let pos = hub.add(heading_dir(bearing).scale(away + i.to_f32() * 120.0)).add(heading_dir(bearing + std.f32.PI * 0.5).scale(side))
         let floor = std.f32.max(w.ground(pos.x, pos.z), 0.0) + 700.0
-        pos.y = std.f32.max(me.state.pos.y + 150.0, floor)
+        pos.y = std.f32.max(hub.y + 150.0, floor)
         // Drones cruise across the nose; bandits come head-on.
         let heading = if m.kind is .Practice { bearing + 0.5 } else { bearing + std.f32.PI }
         let state = flight.sim.spawn_air(spec, pos, wrap_angle(heading), spec.v_cruise * 0.9)
@@ -249,6 +267,67 @@ priv fn Mission.station(m: Mission, i: u64) -> math.Vec3 {
     let ahead = heading_dir(me.data.heading)
     let side: f32 = if i % 2 == 1 { 1.0 } else { -1.0 }
     me.state.pos.sub(ahead.scale(120.0)).add(math.Vec3.new(-ahead.z, 0.0, ahead.x).scale(90.0 * side)).add(math.Vec3.new(0.0, 25.0, 0.0))
+}
+
+pub fn Mission.escorting(m: Mission) -> bool { m.charge != flight.combat.NOBODY }
+
+/// The aircraft under escort; only while `escorting`.
+pub fn Mission.transport(m: Mission) -> flight.combat.Fighter { m.battle.fighters[m.charge.to_u64()] }
+
+/// Brings the transport into the air near the player, before the first wave.
+priv fn Mission.send_transport(mut m: Mission, w: flight.world.World) {
+    let me = m.player()
+    // Something the player can keep up with.
+    let kind: AircraftKind = match me.kind {
+        .Fighter => .Airliner
+        .Aerobat => .Commuter
+        _ => .Trainer
+    }
+    let spec = flight.sim.spec(kind)
+    let ahead = heading_dir(me.data.heading)
+    let pos = me.state.pos.add(ahead.scale(500.0)).add(math.Vec3.new(-ahead.z, 0.0, ahead.x).scale(200.0))
+    pos.y = std.f32.max(me.state.pos.y + 60.0, std.f32.max(w.ground(pos.x, pos.z), 0.0) + 500.0)
+    m.charge = 1
+    m.battle.fighters.push(flight.combat.Fighter { prize: true, rounds: 0, heat: 0, radar: 0, flares: 0, bombs: 0, rockets: 0, loadout: flight.combat.Loadout {}, ..flight.combat.fighter(1, .Blue, kind, flight.sim.spawn_air(spec, pos, me.data.heading, cruise_of(spec))) })
+    // The airport furthest off gives the longest run.
+    let far: f32 = 0.0
+    for i in 0..w.airports.len() {
+        let d = w.airports[i].pos.distance(pos)
+        if d > far {
+            far = d
+            m.bound = i
+        }
+    }
+    m.say("Protect the transport", .Neutral)
+}
+
+/// How fast a transport of this type goes, m/s.
+priv fn cruise_of(s: AircraftSpec) -> f32 { std.f32.max(1.35 * s.v_approach, 0.65 * s.v_cruise) }
+
+/// The transport's crew: from airport to airport, well above the ground, and no heroics.
+priv fn Mission.haul(mut m: Mission, w: flight.world.World) -> flight.combat.Order {
+    let f = m.transport()
+    let to = w.airports[m.bound].pos.sub(f.state.pos)
+    to.y = 0.0
+    if to.length() < 2500.0 { m.bound = (m.bound + 1) % w.airports.len() }
+    let way = to.normalize_or_zero()
+    let along = math.Vec3.new(f.state.vel.x, 0.0, f.state.vel.z).normalize_or_zero()
+    // The highest ground ahead: where it goes, where it wants to go, and in between.
+    let top: f32 = 0.0
+    let steep: f32 = 0.0
+    for k in 0..12u32 {
+        for d in [way, along, way.add(along).normalize_or_zero()] {
+            let p = f.state.pos.add(d.scale(k.to_f32() * 5.0 * f.data.airspeed))
+            let h = w.ground(p.x, p.z)
+            top = std.f32.max(top, h)
+            if k > 0 { steep = std.f32.max(steep, (h + 250.0 - f.state.pos.y) / (k.to_f32() * 5.0 * f.data.airspeed)) }
+        }
+    }
+    // Too steep to climb over yet: circle for height.
+    if steep > 0.1 { way = math.Vec3.new(-along.z, 0.0, along.x).add(along.scale(0.4)).normalize_or_zero() }
+    way.y = std.f32.clamp((top + 450.0 - f.state.pos.y) / 1500.0, -0.08, 0.16)
+    let throttle = clamp01(0.55 + 0.05 * (cruise_of(f.spec) - f.data.airspeed) + 2.0 * way.y)
+    flight.combat.Order { controls: flight.sim.instruct(f.spec, f.state, f.data, way.normalize_or_zero(), Controls { throttle, gear_down: false }, false) }
 }
 
 /// Keeps wingman `i` in formation while there is nobody to fight.
@@ -322,6 +401,7 @@ pub fn Mission.step(mut m: Mission, w: flight.world.World, wind: Wind, player: f
     for l in mut m.feed { l.age += dt }
     m.feed.retain { l => l.age < FEED_AGE }
 
+    if m.kind is .Escort && !m.escorting() { m.send_transport(w) }
     if !(m.kind is .Free) && m.verdict is .Pending && m.left() == 0 {
         if m.wave >= m.waves() {
             // Let the last wreck and any missile in the air settle first.
@@ -360,7 +440,7 @@ pub fn Mission.step(mut m: Mission, w: flight.world.World, wind: Wind, player: f
     let quiet = m.left() == 0
     for i in 1..n {
         if !thinking || !(m.battle.fighters[i].status is .Flying) { continue }
-        m.orders[i] = if m.battle.fighters[i].team is .Blue {
+        m.orders[i] = if i.to_u32() == m.charge { m.haul(w) } else if m.battle.fighters[i].team is .Blue {
             if quiet { m.follow(i, w) } else { flight.combat.Tactics.act(m.battle, i.to_u32(), w, .Veteran) }
         } else { flight.combat.Tactics.act(m.battle, i.to_u32(), w, m.level()) }
     }
@@ -437,5 +517,6 @@ priv fn Mission.report(mut m: Mission) {
             _ => {}
         }
     }
-    if m.verdict is .Pending && !(m.player().status is .Flying) { m.verdict = .Lost }
+    let lost = !(m.player().status is .Flying) || (m.escorting() && !(m.transport().status is .Flying))
+    if m.verdict is .Pending && lost { m.verdict = .Lost }
 }

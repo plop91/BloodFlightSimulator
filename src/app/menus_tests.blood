@@ -29,7 +29,7 @@ test "the main menu leads everywhere, by mouse and by controller" {
         press(mut g, KEY_ESC)
         assert !g.help && !g.quit
         click(mut g, .Item(1), 0.5)
-        assert g.logbook_open && g.logbook_view().stats.len() == 10
+        assert g.logbook_open && g.logbook_view().stats.len() == 11
         press(mut g, KEY_ESC)
         assert !g.logbook_open && g.screen is .Title && !g.quit
         click(mut g, .Item(2), 0.5)
@@ -67,7 +67,7 @@ test "the pause menu resumes, restarts and opens the settings" {
         let at = g.state.pos
         pad(mut g, PAD_START)
         assert g.screen is .Paused
-        click(mut g, .Item(3), 0.5)
+        click(mut g, .Item(4), 0.5)
         assert g.settings_open && g.screen is .Paused
         press(mut g, KEY_ESC)
         assert !g.settings_open && g.screen is .Paused && g.state.pos == at
@@ -82,10 +82,10 @@ test "the pause menu resumes, restarts and opens the settings" {
         for _ in 0..30u64 { g.update(held, BEAT) }
         assert g.mission.shots > 0
         press(mut g, KEY_ESC)
-        click(mut g, .Item(2), 0.5)
+        click(mut g, .Item(3), 0.5)
         assert g.screen is .Flying && g.mission.shots == 0 && g.state.pos.distance(at) > 50.0
         press(mut g, 'P')
-        click(mut g, .Item(6), 0.5)
+        click(mut g, .Item(7), 0.5)
         assert g.screen is .Title && !g.quit
     }
 }
@@ -139,13 +139,13 @@ test "inverting swaps up and down for the mouse and the stick" {
 test "settings are saved, and damaged files are harmless" {
     provide { std.sys.MemFs } {
         assert Settings.load("home/BloodFlight") == Settings {}
-        let s = Settings { volume: 0, muted: true, fullscreen: true, fov: 120, steering: .Stick, mouse_speed: 180, invert_mouse: true, invert_stick: true, assist: false, ghost: false }
+        let s = Settings { volume: 0, muted: true, fullscreen: true, fov: 120, steering: .Stick, mouse_speed: 180, invert_mouse: true, invert_stick: true, assist: false, ghost: false, paint: [1, 0, 7, 2, 5] }
         assert s.save("home/BloodFlight")
         assert Settings.load("home/BloodFlight") == s
     }
     // From before mouse aim: a player who had turned the mouse off keeps it off.
     assert Settings.from_text("mouse_fly=false\n").steering is .Keys && Settings.from_text("mouse_fly=true\n").steering is .Aim
     assert Settings.from_text("") == Settings {}
-    assert Settings.from_text("volume=loud\nfov=\n=\nnonsense\nmouse_speed=-4\n") == Settings {}
+    assert Settings.from_text("paint=9 x\nvolume=loud\nfov=\n=\nnonsense\nmouse_speed=-4\n") == Settings {}
     assert Settings.from_text("volume=900\r\nfov=9999\r\nmouse_speed=1\r\n") == Settings { volume: 100, fov: 130, mouse_speed: 20 }
 }

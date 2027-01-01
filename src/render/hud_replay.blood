@@ -1,0 +1,38 @@
+/// The replay's bar: where it is, how fast, and whom it follows.
+namespace flight.render
+
+pub struct ReplayView {
+    /// Seconds.
+    pub at: f32 = 0.0
+    pub length: f32 = 1.0
+    pub paused: bool = false
+    pub pace: str = ""
+    pub subject: str = ""
+    pub camera: str = ""
+    pub hint: str = ""
+}
+
+pub fn replay_bar(mut c: Canvas, v: ReplayView) {
+    let w = c.px(1240.0)
+    let h = c.px(112.0)
+    let x = (c.width - w) * 0.5
+    let y = c.height - h - c.px(28.0)
+    c.panel(Rect { x, y, w, h }, c.px(12.0), Color { r: 0.03, g: 0.05, b: 0.08, a: 0.8 })
+    let left = x + c.px(28.0)
+    let right = x + w - c.px(28.0)
+    c.text(left, y + c.px(28.0), c.px(22.0), .Left, RED, "REPLAY")
+    c.text(left + c.px(110.0), y + c.px(28.0), c.px(20.0), .Left, WHITE, v.subject)
+    c.text(x + w * 0.5, y + c.px(28.0), c.px(20.0), .Center, DIM, v.camera)
+    c.text(right, y + c.px(28.0), c.px(20.0), .Right, if v.paused { AMBER } else { WHITE }, if v.paused { "Stopped" } else { v.pace.clone() })
+    let bar = Rect { x: left, y: y + c.px(46.0), w: right - left, h: c.px(24.0) }
+    let full = flight.clamp01(v.at / std.f32.max(v.length, 0.01))
+    let mid = bar.y + bar.h * 0.5
+    c.rect(bar.x, mid - c.px(3.0), bar.w, c.px(6.0), WHITE.alpha(0.18))
+    c.rect(bar.x, mid - c.px(3.0), bar.w * full, c.px(6.0), ACCENT)
+    c.disc(bar.x + bar.w * full, mid, c.px(8.0), WHITE)
+    c.zone(bar, .Slide(0))
+    c.text(x + w * 0.5, y + c.px(91.0), c.px(17.0), .Center, DIM, v.hint)
+}
+
+/// Says that the end of the flight can be watched again.
+pub fn replay_hint(mut c: Canvas, key: str) { c.label(c.width * 0.5, c.px(165.0), c.px(20.0), .Center, ACCENT, "$key: watch the replay") }

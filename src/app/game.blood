@@ -13,12 +13,13 @@ pub enum Screen {
     Results
 }
 
-const WEATHERS: [(str, f32, f32, f32); 4] = [("Clear", 0.12, 1.5, 0.0), ("Fair", 0.40, 4.0, 0.5), ("Breezy", 0.55, 8.0, 1.8), ("Overcast", 0.95, 6.0, 1.0)]
+/// Name, cloud, wind and gusts in m/s, and rain.
+const WEATHERS: [(str, f32, f32, f32, f32); 5] = [("Clear", 0.12, 1.5, 0.0, 0.0), ("Fair", 0.40, 4.0, 0.5, 0.0), ("Breezy", 0.55, 8.0, 1.8, 0.0), ("Overcast", 0.95, 6.0, 1.0, 0.0), ("Thunderstorm", 1.0, 9.0, 2.3, 1.0)]
 const TIMES: [(str, f32); 5] = [("Dawn", 6.7), ("Morning", 9.5), ("Midday", 13.0), ("Sunset", 17.4), ("Night", 22.0)]
-const MISSIONS: [(str, MissionKind); 7] = [("Free flight", .Free), ("Target practice", .Practice), ("Dogfight", .Dogfight), ("Strike", .Strike), ("Air race", .Race), ("Last stand", .Survival), ("Landing", .Landing)]
+const MISSIONS: [(str, MissionKind); 9] = [("Free flight", .Free), ("Target practice", .Practice), ("Dogfight", .Dogfight), ("Strike", .Strike), ("Air race", .Race), ("Last stand", .Survival), ("Landing", .Landing), ("Escort", .Escort), ("Flight school", .School)]
 const SKILLS: [(str, flight.combat.Skill); 3] = [("Rookie", .Rookie), ("Veteran", .Veteran), ("Ace", .Ace)]
 const MAX_ENEMIES: u64 = 4
-const MENU_ROWS: u64 = 8
+const MENU_ROWS: u64 = 9
 const MAX_WINGMEN: u64 = 2
 /// Seconds a shot-down player watches the fall before the flight is over.
 const FALL_TIME: f32 = 8.0
@@ -84,6 +85,9 @@ pub struct Game {
     tape: Ghost = Ghost {}
     pub ghost_changes: u64 = 0
     pub landing: Landing = Landing {}
+    pub school: School = School {}
+    pub storm: Storm = Storm {}
+    pub replay: Replay = Replay {}
     pub logbook: Logbook = Logbook {}
     /// The logbook covers the main menu.
     pub logbook_open: bool = false
@@ -132,6 +136,9 @@ pub fn Game.chosen(g: Game) -> MissionKind {
     if g.armed() || !want.fights() { want } else { .Free }
 }
 
+/// The scheme the player picked for the selected aircraft.
+pub fn Game.paint(g: Game) -> u64 { g.settings.paint[g.setup.aircraft] }
+
 /// The airport picked in the menu; the first one for a start in the air.
 fn Game.field(g: Game) -> u64 { if g.setup.start < g.world.airports.len() { g.setup.start } else { 0 } }
 
@@ -171,6 +178,8 @@ priv fn Game.preview(mut g: Game) {
     g.controls = Controls { brake: 1.0 }
     g.mission = Mission {}
     g.race = Race {}
+    g.school = School {}
+    g.replay = Replay {}
     g.gaze = false
 }
 
@@ -191,8 +200,11 @@ pub fn Game.begin(mut g: Game) {
     g.assisted = false
     g.booked = false
     g.spec = flight.sim.spec(g.kind())
-    let grounded = g.setup.start < g.world.airports.len()
-    let field = g.world.airports[if grounded { g.setup.start } else { 0 }]
+    let school = g.chosen() is .School
+    // Trying again goes on with the lesson that went wrong; the first two need the runway.
+    let lesson: u64 = if school && g.school.on && !g.school.passed && g.school.at > 1 { g.school.at } else { 0 }
+    let grounded = if school { lesson == 0 } else { g.setup.start < g.world.airports.len() }
+    let field = g.world.airports[g.field()]
     g.state = if grounded {
         flight.sim.spawn_runway(g.spec, field)
     } else {
@@ -207,17 +219,20 @@ pub fn Game.begin(mut g: Game) {
     let landing = g.chosen() is .Landing
     g.race = Race {}
     g.landing = Landing {}
-    g.mission = if race || landing { Mission {} } else { Mission.new(g.chosen(), SKILLS[g.setup.skill].1, g.setup.enemies - (if g.chosen() is .Strike { 1 } else { 0 }), g.kind(), g.state) }
+    g.school = School {}
+    g.replay = Replay {}
+    g.mission = if race || landing || school { Mission {} } else { Mission.new(g.chosen(), SKILLS[g.setup.skill].1, g.setup.enemies - (if g.chosen() is .Strike { 1 } else { 0 }), g.kind(), g.state) }
     g.mission.wingmen = if g.has_wing() { g.setup.wingmen } else { 0 }
     if race { g.line_up() }
     if landing { g.line_up_approach() }
+    if school { g.resume_school(lesson) }
     g.weapon = if g.chosen() is .Strike { .Rocket } else { .Gun }
     g.mark = flight.combat.NOBODY
     g.gaze = false
     g.order = flight.combat.Order {}
     g.fallen = 0.0
     g.eye.raised = 0.0
-    g.ai = g.setup.ai && !landing
+    g.ai = g.setup.ai && !landing && !school
     g.ai_clock = 0.0
     g.screen = .Flying
     g.help = false
@@ -225,7 +240,7 @@ pub fn Game.begin(mut g: Game) {
     g.waypoint = .None
     g.eye.jump()
     let power = g.keys.label(.ThrottleUp)
-    g.say(if landing { "Fly down through the rings and land. ${g.keys.label(.FlapsDown)} lowers the flaps." } else if race { "Fly through the rings. Hold $power for full power." } else if g.ai { "The AI pilot is flying. Press ${g.keys.label(.Autopilot)} to take over." } else if grounded { if g.hands.aiming() { "Hold $power for throttle, then aim above the horizon." } else { "Hold $power for throttle, then pull back gently." } } else if g.in_combat() { "Weapons free. ${g.keys.label(.NextTarget)} picks a target, ${g.keys.label(.Gun)} ${g.keys.label(.Heat)} ${g.keys.label(.Radar)} a weapon." } else { "You have control." })
+    g.say(if school { if lesson == 0 { "Welcome to flight school. The panel at the top right says what to do." } else { "Once more" } } else if landing { "Fly down through the rings and land. ${g.keys.label(.FlapsDown)} lowers the flaps." } else if race { "Fly through the rings. Hold $power for full power." } else if g.ai { "The AI pilot is flying. Press ${g.keys.label(.Autopilot)} to take over." } else if grounded { if g.hands.aiming() { "Hold $power for throttle, then aim above the horizon." } else { "Hold $power for throttle, then pull back gently." } } else if g.in_combat() { "Weapons free. ${g.keys.label(.NextTarget)} picks a target, ${g.keys.label(.Gun)} ${g.keys.label(.Heat)} ${g.keys.label(.Radar)} a weapon." } else { "You have control." })
 }
 
 /// Whether the mission picked has a place for wingmen.
@@ -275,7 +290,8 @@ pub fn Game.menu_input(mut g: Game, i: Input) {
             5 => s.time = cycle(s.time, TIMES.len(), step)
             6 => s.weather = cycle(s.weather, WEATHERS.len(), step)
             7 => s.ai = !s.ai
-            _ => s.wingmen = cycle(s.wingmen, MAX_WINGMEN + 1, step)
+            8 => s.wingmen = cycle(s.wingmen, MAX_WINGMEN + 1, step)
+            _ => g.settings.paint[s.aircraft] = cycle(g.settings.paint[s.aircraft], flight.sim.PAINTS.len(), step)
         }
     }
     let moved = s.aircraft != g.setup.aircraft || s.start != g.setup.start
@@ -307,7 +323,7 @@ pub fn Game.menu_view(g: Game, gamepad: bool) -> flight.render.MenuView {
         list.push(flight.render.MenuAircraft { name: flight.sim.name(k), blurb: flight.sim.blurb(k), spec: flight.sim.spec(k), armament: armament(k, g.chosen() is .Strike) })
     }
     let race = g.chosen() is .Race
-    let landing = g.chosen() is .Landing
+    let landing = g.chosen() is .Landing || g.chosen() is .School
     let fight = g.chosen().fights()
     let start = if s.start < g.world.airports.len() { flight.world.airport_name(s.start.to_u32()) } else if landing { flight.world.airport_name(0) } else { "In the air" }
     flight.render.MenuView {
@@ -321,6 +337,7 @@ pub fn Game.menu_view(g: Game, gamepad: bool) -> flight.render.MenuView {
             flight.render.MenuRow { label: "Weather", value: WEATHERS[s.weather].0.clone() },
             flight.render.MenuRow { label: "Pilot", value: if s.ai && !landing { "AI" } else { "You" } },
             flight.render.MenuRow { label: "Wingmen", value: if !g.has_wing() { "-" } else if s.wingmen == 0 { "None" } else { "${s.wingmen}" } },
+            flight.render.MenuRow { label: "Paint", value: flight.sim.PAINTS[g.paint()].0.clone() },
         ]
     }
 }
@@ -329,7 +346,7 @@ pub fn Game.menu_view(g: Game, gamepad: bool) -> flight.render.MenuView {
 pub fn Game.looking(g: Game, i: Input) -> bool { g.keys.held(i, .LookAround, g.in_combat()) || g.eye.view is .Orbit }
 
 /// Whether time stands still behind a menu, the controls page or the map.
-pub fn Game.halted(g: Game) -> bool { g.screen is .Paused || g.help || g.chart.open }
+pub fn Game.halted(g: Game) -> bool { g.screen is .Paused || g.help || g.chart.open || g.replay.on }
 
 /// Handles the keys that work during a flight.
 priv fn Game.flight_input(mut g: Game, i: Input) {
@@ -346,7 +363,7 @@ priv fn Game.flight_input(mut g: Game, i: Input) {
         })
     }
     let swap = g.keys.hit(i, .Autopilot, combat)
-    if swap && g.landing.on { g.say("The AI pilot cannot land") } else if swap {
+    if swap && g.landing.on { g.say("The AI pilot cannot land") } else if swap && g.school.on { g.say("These lessons are yours to fly") } else if swap {
         g.ai = !g.ai
         g.ai_clock = 0.0
         if !g.ai {
@@ -369,6 +386,7 @@ priv fn Game.flight_input(mut g: Game, i: Input) {
     }
     if g.keys.hit(i, .Override, combat) && !g.spec.fbw && !g.ai { g.say("Only the Viper J has fly-by-wire to override") }
     if g.keys.hit(i, .Map, combat) { g.open_chart() }
+    if g.keys.hit(i, .Replay, combat) { g.open_replay() }
     if g.keys.hit(i, .Pause, combat) || i.hit(KEY_ESC) || i.pad.hit(PAD_START) {
         g.chart.open = false
         g.pause()
@@ -383,10 +401,14 @@ pub fn Game.update(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
     // Events last one update, also when nothing moves.
     g.mission.battle.events.clear()
     g.race.cue = .Nothing
+    g.school.cue = false
+    g.replay.cut = false
+    g.replay.step = 0.0
     g.bang = false
     g.notice_left -= dt
     if g.notice_left <= 0.0 { g.notice.clear() }
-    if !(g.screen is .Paused) { g.time += dt }
+    if !(g.screen is .Paused) && !g.replay.on { g.time += dt }
+    g.brew(if g.replay.on || !g.halted() { dt } else { 0.0 })
     if !(g.screen is .Flying) || g.halted() { g.holding = g.keys.held(i, .Fire, true) }
 
     if g.logbook_open {
@@ -399,6 +421,10 @@ pub fn Game.update(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
     }
     if g.chart.open {
         g.chart_input(i, dt)
+        return
+    }
+    if g.replay.on {
+        g.replay_input(i, dt)
         return
     }
     let asked = if g.screen is .Flying { g.keys.hit(i, .Help, g.in_combat()) } else { g.keys.shortcut(i, .Help) }
@@ -415,7 +441,7 @@ pub fn Game.update(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
         .Menu => g.menu_input(i)
         .Paused => g.pause_input(i)
         .Crashed | .Results => {
-            if g.keys.shortcut(i, .Restart) { g.begin() } else if i.hit(KEY_ESC) || i.pad.hit(PAD_START) { g.open_menu() }
+            if g.keys.shortcut(i, .Restart) { g.begin() } else if g.keys.shortcut(i, .Replay) || i.pad.hit(PAD_Y) { g.open_replay() } else if i.hit(KEY_ESC) || i.pad.hit(PAD_START) { g.open_menu() }
         }
         .Flying => {
             if g.keys.hit(i, .Restart, g.in_combat()) {
@@ -423,7 +449,10 @@ pub fn Game.update(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
                 return
             }
             g.flight_input(i)
-            if g.screen is .Flying && !g.chart.open { g.fly(i, dt) }
+            if g.screen is .Flying && !g.chart.open {
+                g.fly(i, dt)
+                g.film(dt)
+            }
         }
     }
 }
@@ -435,7 +464,7 @@ fn Game.hold_stick(mut g: Game, i: Input, combat: bool, dt: f32) {
 }
 
 /// The mouse aim, while the player flies by it.
-pub fn Game.aim_frame(g: Game) -> Option<math.Quat> { if !g.ai && g.hands.aiming() && !(g.racing() && (g.race.waiting() || g.race.racers[0].finish >= 0.0)) { .Some(g.hands.aim) } else { .None } }
+pub fn Game.aim_frame(g: Game) -> Option<math.Quat> { if !g.ai && !g.replay.on && g.hands.aiming() && !(g.racing() && (g.race.waiting() || g.race.racers[0].finish >= 0.0)) { .Some(g.hands.aim) } else { .None } }
 
 priv fn Game.fly(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flight.combat.Tactics } {
     g.flown += dt
@@ -465,13 +494,14 @@ priv fn Game.fly(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flight
     let was = g.data
     g.data = flight.sim.step(g.spec, g.world, g.wind(), g.controls, mut g.state, dt)
     if g.data.on_ground && !was.on_ground { g.thump = clamp01(-was.vertical_speed / 3.0) }
-    if !g.landing.on && g.course.advance(before, g.state.pos) { g.say("Gate ${g.course.passed} passed") }
+    if !g.landing.on && !g.school.on && g.course.advance(before, g.state.pos) { g.say("Gate ${g.course.passed} passed") }
     if !(g.state.crash is .None) {
         g.screen = .Crashed
         g.bang = true
         return
     }
     g.watch_landing(was, dt)
+    g.teach(dt)
 }
 
 /// Selects `w` if the aircraft has that weapon.
@@ -602,6 +632,11 @@ priv fn Game.fight(mut g: Game, i: Input, dt: f32) needs { flight.ai.Pilot, flig
         }
     }
     if g.mission.verdict is .Won { g.screen = .Results }
+    if g.mission.escorting() && g.mission.verdict is .Lost && me.status is .Flying {
+        // Long enough to see it go down.
+        g.fallen += dt
+        if g.fallen > 0.6 * FALL_TIME { g.screen = .Results }
+    }
 }
 
 /// Where the look-at-target camera points: the locked enemy, or else the nearest.
@@ -671,6 +706,11 @@ pub fn Game.combat_view(g: Game, view_proj: math.Mat4, focal: f32) -> flight.ren
             v.waypoint_name = g.mission.area.clone()
         }
     }
+    if g.mission.escorting() && g.mission.transport().status is .Flying {
+        let t = g.mission.transport()
+        v.waypoint = .Some(t.state.pos)
+        v.waypoint_name = "Transport ${std.f32.ceil(t.health * 100.0).to_u64()}%"
+    }
     for m in g.mission.battle.missiles {
         if m.target == 0 { v.incoming.push(m.pos) }
     }
@@ -684,6 +724,6 @@ pub fn Game.results_view(g: Game) -> flight.render.ResultsView {
         again: g.keys.label(.Restart)
         victory: m.verdict is .Won, kills: m.player().kills, razed: m.razed, waves: m.cleared().to_u32(), accuracy: m.accuracy(), time: m.time, score
         best: if score > g.best { if g.best > 0 { "New best" } else { "" } } else { "Best ${g.best}" }
-        hint: if m.kind is .Survival { if m.wingmen < MAX_WINGMEN { "Wingmen help you last longer. Pick them in the menu." } else { "Between waves only part of the damage is repaired. Fly carefully." } } else if m.kind is .Strike { "Try more patrols or a higher skill for heavier defences." } else if m.kind is .Practice { "Ready for opponents that shoot back? Pick Dogfight in the menu." } else if m.skill is .Ace { "Nobody left to fight. Try more enemies." } else { "Try a higher enemy skill in the menu." }
+        hint: if m.kind is .Escort { if m.verdict is .Won { "The transport made it with ${std.f32.ceil(m.transport().health * 100.0).to_u64()}% left." } else { "The transport was lost. Stay between it and the bandits, and bring wingmen." } } else if m.kind is .Survival { if m.wingmen < MAX_WINGMEN { "Wingmen help you last longer. Pick them in the menu." } else { "Between waves only part of the damage is repaired. Fly carefully." } } else if m.kind is .Strike { "Try more patrols or a higher skill for heavier defences." } else if m.kind is .Practice { "Ready for opponents that shoot back? Pick Dogfight in the menu." } else if m.skill is .Ace { "Nobody left to fight. Try more enemies." } else { "Try a higher enemy skill in the menu." }
     }
 }

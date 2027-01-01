@@ -30,6 +30,8 @@ pub struct Sound {
     /// Heat seeker growl: 0 silent, rising in pitch to a solid tone at 1, locked.
     pub seeker: f32 = 0.0
     pub warning: Warning = .None
+    /// Rain on the airframe, 0..1.
+    pub rain: f32 = 0.0
 }
 
 pub const RATE: f32 = 44100.0
@@ -51,6 +53,8 @@ pub struct Synth {
     priv low2: f32 = 0.0
     priv rumble: f32 = 0.0
     priv thump: f32 = 0.0
+    priv rain: f32 = 0.0
+    priv patter: f32 = 0.0
     priv crash: f32 = 0.0
     priv burner: f32 = 0.0
     priv gun: f32 = 0.0
@@ -118,6 +122,12 @@ pub fn Synth.blast(mut s: Synth, distance: f32) {
 pub fn Synth.flak(mut s: Synth, distance: f32) {
     let d = std.f32.clamp(distance, 0.0, 20000.0)
     s.set_off(d, Blast { strength: 0.9 / (1.0 + d / 150.0), bright: 0.03 + 0.2 / (1.0 + d / 150.0), fade: 0.9997, deep: 0.35 })
+}
+
+/// Thunder from a bolt `distance` metres away: a long low roll that carries for miles.
+pub fn Synth.thunder(mut s: Synth, distance: f32) {
+    let d = std.f32.clamp(distance, 0.0, 20000.0)
+    s.set_off(d, Blast { strength: 1.7 / (1.0 + d / 3500.0), bright: 0.006 + 0.05 / (1.0 + d / 900.0), fade: 0.999975, deep: 0.35 })
 }
 
 /// A bell at `hz`, for rings, laps and the start of a race.
@@ -200,6 +210,10 @@ pub fn Synth.render(mut s: Synth, p: Sound, frames: u64, mut out: Vec<i16>) {
         s.rumble += (n - s.rumble) * (0.02 + 0.16 * s.wind)
         let wind = s.rumble * s.wind * 1.1
 
+        s.rain += (flight.clamp01(p.rain) - s.rain) * 0.0002
+        s.patter += (n - s.patter) * 0.35
+        let rain = (n - s.patter) * 0.07 * s.rain
+
         turn(mut s.horn, 460.0)
         let h = s.horn * TAU
         let horn = (h.sin() + 0.5 * (2.0 * h).sin() + 0.35 * (3.0 * h).sin()) * 0.13 * s.stall
@@ -212,7 +226,7 @@ pub fn Synth.render(mut s: Synth, p: Sound, frames: u64, mut out: Vec<i16>) {
 
         let arms = s.weapons(n, want_gun, seeker, want_seek, p.warning)
 
-        let mix = (engine * s.running + wind + horn + thump + boom + arms).tanh() * s.volume
+        let mix = (engine * s.running + wind + rain + horn + thump + boom + arms).tanh() * s.volume
         let v = (mix * 32000.0).to_i16()
         out.push(v)
         out.push(v)

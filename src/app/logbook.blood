@@ -1,7 +1,7 @@
 /// The pilot's logbook: everything flown by hand, added up, and the best of it.
 namespace flight
 
-pub const MISSION_KINDS: u64 = 7
+pub const MISSION_KINDS: u64 = 9
 
 @derive(Copy)
 pub struct Logbook {
@@ -19,8 +19,10 @@ pub struct Logbook {
     pub best_landing: u32 = 0
     /// Most waves cleared in a last stand.
     pub best_wave: u64 = 0
+    /// Times flight school was finished; the first one earns points.
+    pub schooled: u64 = 0
     /// Best score for each entry of the mission list.
-    pub best: [u32; 7] = [0, 0, 0, 0, 0, 0, 0]
+    pub best: [u32; 9] = [0; 9]
     /// Counts changes, so that the file is written only when there is something new.
     pub changes: u64 = 0
 }
@@ -31,7 +33,7 @@ priv const RANKS: [(u64, str); 8] = [
 ]
 
 pub fn Logbook.points(l: Logbook) -> u64 {
-    l.kills * 10 + l.razed * 5 + l.wins * 50 + l.races * 10 + l.race_wins * 30 + l.landings * 5
+    l.kills * 10 + l.razed * 5 + l.wins * 50 + l.races * 10 + l.race_wins * 30 + l.landings * 5 + std.num.min(l.schooled, 1) * 50
 }
 
 priv fn Logbook.step(l: Logbook) -> u64 {
@@ -92,6 +94,8 @@ fn Game.menu_note(g: Game) -> str {
         .Landing => if l.best_landing > 0 { "Best landing: ${l.best_landing} of 100" } else { "Land gently, on the centreline, near the threshold." }
         .Survival => if l.best[s.mission] > 0 { "Best: ${l.best[s.mission]} points, ${l.best_wave} waves cleared" } else { "The waves never stop. How long can you last?" }
         .Free => "Pick an aircraft and take off."
+        .School => if l.schooled > 0 { "You have passed. Another aircraft, another lesson." } else { "New here? Learn to fly, step by step." }
+        .Escort => if l.best[s.mission] > 0 { "Best score: ${l.best[s.mission]}" } else { "Three waves want the transport. Bring it through." }
         _ => if l.best[s.mission] > 0 { "Best score: ${l.best[s.mission]}" } else { "Pick an aircraft and take off." }
     }
 }
@@ -109,7 +113,7 @@ pub fn Game.logbook_view(g: Game) -> flight.render.LogbookView {
             ("Flights", "${l.flights}"), ("Time in the air", "${minutes / 60} h ${minutes % 60} min"), ("Aircraft lost", "${l.losses}"),
             ("Aircraft shot down", "${l.kills}"), ("Surface targets", "${l.razed}"), ("Missions won", "${l.wins}"),
             ("Races, won", "${l.races}, ${l.race_wins}"), ("Runway landings", "${l.landings}"), ("Best landing", if l.best_landing > 0 { "${l.best_landing} of 100" } else { "-" }),
-            ("Longest last stand", if l.best_wave > 0 { "${l.best_wave} waves" } else { "-" }),
+            ("Flight school", if l.schooled > 0 { "Passed" } else { "-" }), ("Longest last stand", if l.best_wave > 0 { "${l.best_wave} waves" } else { "-" }),
         ]
     }
     for k in flight.sim.KINDS { v.aircraft.push(flight.sim.name(k)) }
@@ -131,7 +135,7 @@ pub fn Game.logbook_view(g: Game) -> flight.render.LogbookView {
 }
 
 pub fn Logbook.to_text(l: Logbook) -> str {
-    let text = "flights=${l.flights}\nseconds=${l.seconds.to_u64()}\nkills=${l.kills}\nrazed=${l.razed}\nlosses=${l.losses}\nwins=${l.wins}\nraces=${l.races}\nrace_wins=${l.race_wins}\nlandings=${l.landings}\nbest_landing=${l.best_landing}\nbest_wave=${l.best_wave}\n"
+    let text = "flights=${l.flights}\nseconds=${l.seconds.to_u64()}\nkills=${l.kills}\nrazed=${l.razed}\nlosses=${l.losses}\nwins=${l.wins}\nraces=${l.races}\nrace_wins=${l.race_wins}\nlandings=${l.landings}\nbest_landing=${l.best_landing}\nbest_wave=${l.best_wave}\nschooled=${l.schooled}\n"
     for i in 0..MISSION_KINDS { text = "${text}best$i=${l.best[i]}\n" }
     text
 }
@@ -157,6 +161,7 @@ pub fn Logbook.from_text(text: str) -> Logbook {
             "landings" => l.landings = n
             "best_landing" => l.best_landing = std.num.min(n, 100).to_u32()
             "best_wave" => l.best_wave = n
+            "schooled" => l.schooled = n
             _ => for i in 0..MISSION_KINDS {
                 if name == "best$i" { l.best[i] = n.to_u32() }
             }

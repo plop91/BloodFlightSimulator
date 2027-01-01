@@ -15,6 +15,7 @@ struct Options {
     time: u64 = 1
     weather: u64 = 1
     view: u64 = 0
+    paint: u64 = 0
     /// Write a BMP here after `at` simulated seconds, then quit.
     shot: Option<str> = .None
     at: f32 = 5.0
@@ -29,8 +30,8 @@ priv const USAGE: str = """
 
       --demo             start with the AI pilot flying
       --aircraft 0..4    trainer, aerobat, commuter, airliner, fighter (default)
-      --mission 0..6     free flight, target practice, dogfight (default), strike, air race,
-                         last stand, landing
+      --mission 0..8     free flight, target practice, dogfight (default), strike, air race,
+                         last stand, landing, escort, flight school
       --wingmen 0..2     friends in a fight
       --enemies 1..4     opponents in the first wave; a strike has one fewer on patrol
       --track 0..2       circuit for a race: coast ring, highland slalom, twin loops
@@ -38,10 +39,12 @@ priv const USAGE: str = """
       --skill 0..2       rookie, veteran, ace
       --start 0..4       airport, or 4 to start in the air (default)
       --time 0..4        dawn, morning, midday, sunset, night
-      --weather 0..3     clear, fair, breezy, overcast
+      --weather 0..4     clear, fair, breezy, overcast, thunderstorm
+      --paint 0..7       the factory's, arctic, desert, forest, midnight, crimson, sunburst, lagoon
       --view 0..3        chase, cockpit, orbit, fly-by
       --shot FILE.bmp    save a picture after --at seconds (default 5) and quit
-      --menu NAME        open at a menu: main, aircraft, pause, settings, logbook, controls or map
+      --menu NAME        open at a menu: main, aircraft, pause, settings, logbook, controls, map
+                         or replay (of the first half of --at)
     """
 
 priv fn parse(args: Vec<str>) -> Options fails { std.Malformed, std.Overflow } {
@@ -67,7 +70,8 @@ priv fn parse(args: Vec<str>) -> Options fails { std.Malformed, std.Overflow } {
             "--skill" => o.skill = std.num.min(std.num.parse_u64(value)?, 2)
             "--start" => o.start = std.num.min(std.num.parse_u64(value)?, 4)
             "--time" => o.time = std.num.min(std.num.parse_u64(value)?, 4)
-            "--weather" => o.weather = std.num.min(std.num.parse_u64(value)?, 3)
+            "--weather" => o.weather = std.num.min(std.num.parse_u64(value)?, WEATHERS.len() - 1)
+            "--paint" => o.paint = std.num.min(std.num.parse_u64(value)?, flight.sim.PAINTS.len() - 1)
             "--view" => o.view = std.num.min(std.num.parse_u64(value)?, 3)
             "--at" => o.at = std.num.parse_f64(value)?.to_f32()
             "--shot" => o.shot = .Some(value)
@@ -124,6 +128,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
     let scene = flight.render.Scene.new(gpu, g.world)?
     let canvas = flight.render.Canvas.new(canvas_font(font))
     let photo = o.shot.is_some()
+    if o.paint > 0 { g.settings.paint[o.aircraft] = o.paint }
     // Photos and demos ignore the player's own settings, so that they repeat exactly.
     let folder = if photo || o.demo { "" } else if std.sys.Env.var("APPDATA") is .Some(home) { "$home/BloodFlight" } else { "" }
     if !folder.is_empty() {
@@ -138,7 +143,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
     let haunted: u64 = 0
     let logged: u64 = 0
     match o.menu ?? (if o.demo || photo { "" } else { "main" }) {
-        "" => g.begin()
+        "" | "replay" => g.begin()
         "aircraft" => g.open_menu()
         "pause" => {
             g.begin()
@@ -201,6 +206,7 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         window.capture_mouse(flying && input.focused && !photo && ((!(g.hands.steering is .Keys) && !g.ai) || g.looking(input)))
         if flying { g.eye.look(input, g.looking(input), dt) }
         g.update(input, dt)
+        if photo && (o.menu ?? "") == "replay" && !g.replay.on && elapsed > 0.5 * o.at { g.open_replay() }
         if g.records.changes != recorded && !folder.is_empty() {
             recorded = g.records.changes
             if !g.records.save(folder) { std.sys.Stdio.eprintln("Could not save the race records in $folder") }
@@ -229,31 +235,41 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
         }
 
         // The mission clock running backwards means a new flight.
-        if g.mission.time < flight_time || g.in_showroom() { effects.clear() }
+        if g.mission.time < flight_time || g.in_showroom() || g.replay.cut { effects.clear() }
         flight_time = g.mission.time
-        if !g.halted() { effects.update(g.mission.battle, dt) }
+        if g.replay.on { effects.update(g.mission.battle, g.replay.step) } else if !g.halted() { effects.update(g.mission.battle, dt) }
         // The battle reports its own wrecks, except for airframes that broke up in the air.
         if g.bang && g.state.crash is .Overstress { effects.explode(g.state.pos, g.state.vel.scale(0.4), 1.5) }
         if g.bang && !g.in_combat() && !(g.state.crash is .Overstress) {
             effects.crash(g.state.pos, g.world.is_water(g.state.pos.x, g.state.pos.z), 1.0)
         }
-        let (seat, radius) = scene.ensure_kind(gpu, g.kind())
-        for f in g.mission.battle.fighters { let _ = scene.ensure_kind(gpu, f.kind) }
+        let (seat, radius) = scene.ensure_kind(gpu, g.kind(), g.paint())
+        if g.replay.on && g.watched() != g.kind() {
+            let (other, size) = scene.ensure_kind(gpu, g.watched(), 0)
+            seat = other
+            radius = size
+        }
+        if g.racing() { let _ = scene.ensure_kind(gpu, g.kind(), 0) }
+        for f in g.mission.battle.fighters { let _ = scene.ensure_kind(gpu, f.kind, 0) }
 
         if g.thump > 0.0 { audio.synth.touchdown(g.thump) }
         if g.bang { audio.synth.crash() }
         battle_sounds(mut audio.synth, g)
         if race_bell(g.race.cue) is .Some(hz) { audio.synth.chime(hz) }
+        if g.school.cue { audio.synth.chime(1318.0) }
+        if g.storm.cue is .Some(far) { audio.synth.thunder(far) }
         let me = if g.in_combat() { g.mission.player() } else { flight.combat.Fighter {} }
         let live = g.screen is .Flying && !g.halted()
+        let heard = live || (g.replay.on && g.replay.step > 0.0)
         audio.update(flight.platform.Sound {
-            engine: g.spec.engine
-            level: if live { g.state.engine } else { -1.0 }
-            burner: if live { g.state.burner } else { 0.0 }
-            airspeed: if live { g.data.airspeed } else { 0.0 }
+            engine: flight.sim.spec(g.watched()).engine
+            level: if heard { g.state.engine } else { -1.0 }
+            burner: if heard { g.state.burner } else { 0.0 }
+            airspeed: if heard { g.data.airspeed } else { 0.0 }
             stall: live && g.data.stalled && !g.data.on_ground
             volume: if photo { 0.0 } else { g.settings.loudness() }
-            gun: live && me.firing
+            gun: heard && me.firing
+            rain: if live || g.replay.on { g.rain() } else { 0.0 }
             seeker: if live && g.weapon is .Heat && me.heat > 0 { me.lock.progress } else { 0.0 }
             warning: if !live { .None } else if me.threats > 0 { .Missile } else if me.painted { .Painted } else { .None }
         })
@@ -281,16 +297,19 @@ priv fn run(o: Options) needs { flight.platform.Native, flight.platform.Driver, 
 priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.render.Canvas, mut g: Game, mut fx: flight.render.Effects, font: flight.gpu.Font,
     width: i32, height: i32, pad: bool, pointer: Option<(f32, f32)>, seat: math.Vec3, radius: f32, dt: f32) needs { flight.platform.Native, flight.platform.Driver } {
     let menu = g.in_showroom()
-    let still: f32 = if g.halted() { 0.0 } else { dt }
+    let still: f32 = if g.replay.on { g.replay.step } else if g.halted() { 0.0 } else { dt }
     let camera = if menu { showroom(g, radius) } else if g.gaze_at() is .Some(target) {
         g.eye.track(g.state, g.world, seat, radius, target, still)
     } else {
         g.eye.camera(g.state, g.data, g.world, seat, radius, g.aim_frame(), still)
     }
     fx.build(camera)
+    let wet = g.rain()
+    // Drops fly past the camera as fast as it moves itself.
+    let drops = flight.render.rain_sprites(camera, if menu || g.eye.view is .Flyby { math.Vec3.ZERO } else { g.state.vel }, g.wind().steady, wet, g.time)
     let frame = flight.render.Frame {
         camera: move camera
-        air: flight.render.Atmosphere.at(g.hour(), g.cloud())
+        air: flight.render.Atmosphere.at(g.hour(), g.cloud()).storm(wet, g.storm.flash())
         time: g.time, width, height, state: g.state
         aircraft: aircraft(g), missiles: g.mission.battle.missiles.clone()
         sites: g.mission.battle.sites.clone(), stores: g.mission.battle.stores.clone()
@@ -298,13 +317,17 @@ priv fn draw(gpu: flight.gpu.Device, scene: flight.render.Scene, mut c: flight.r
     }
     let combat = g.in_combat()
     let none: Vec<flight.render.GateDraw> = []
-    let rings = if menu || combat { none } else if g.racing() { g.rings() } else if g.landing.on { g.approach_rings() } else { course_rings(g) }
+    let rings = if menu || combat { none } else if g.racing() { g.rings() } else if g.landing.on { g.approach_rings() } else if g.school.on { g.school_rings() } else { course_rings(g) }
     scene.draw(gpu, frame, rings)
+    if wet > 0.0 { scene.draw_effects(gpu, frame, flight.render.bolt_sprites(g.storm.at, g.storm.age, g.storm.shape)) }
     scene.draw_effects(gpu, frame, fx.sprites)
+    scene.draw_effects(gpu, frame, drops)
 
     c.begin(width.to_f32(), height.to_f32())
     if menu {
         if g.screen is .Menu { flight.render.menu(mut c, g.menu_view(pad)) } else if !g.settings_open && !g.help && !g.logbook_open { flight.render.title(mut c, g.title_view(pad)) }
+    } else if g.replay.on {
+        flight.render.replay_bar(mut c, g.replay_view(pad))
     } else if g.chart.open {
         let v = g.chart_view(pointer, pad)
         flight.render.chart_sea(mut c)
@@ -376,7 +399,7 @@ priv fn aircraft(g: Game) -> Vec<flight.render.AircraftDraw> {
         for i in 0..g.race.racers.len() {
             if g.race.racers[i].down > 0.0 { continue }
             let state = g.race.racers[i].state
-            list.push(flight.render.AircraftDraw { kind: g.kind(), state, shadow_ground: g.surface(state.pos), tint: tints[i % 6] })
+            list.push(flight.render.AircraftDraw { kind: g.kind(), paint: if i == 0 { g.paint() } else { 0 }, state, shadow_ground: g.surface(state.pos), tint: tints[i % 6] })
         }
         if g.ghost_now() is .Some((pos, rot, solid)) {
             // Seen as the player's aircraft in clean flight, wheels up and engine running.
@@ -389,7 +412,7 @@ priv fn aircraft(g: Game) -> Vec<flight.render.AircraftDraw> {
         let l = flight.combat.loadout(g.kind())
         let armed = g.in_showroom() && g.chosen().fights()
         list.push(flight.render.AircraftDraw {
-            kind: g.kind(), state: g.state, shadow_ground: g.surface(g.state.pos)
+            kind: g.kind(), paint: g.paint(), state: g.state, shadow_ground: g.surface(g.state.pos)
             heat: if armed { l.heat } else { 0 }, radar: if armed { l.radar } else { 0 }
             heat_rails: if armed { l.heat } else { 0 }, radar_rails: if armed { l.radar } else { 0 }
         })
@@ -398,7 +421,13 @@ priv fn aircraft(g: Game) -> Vec<flight.render.AircraftDraw> {
     for f in g.mission.battle.fighters {
         // An airframe that broke up in the air is gone.
         if f.state.crash is .Overstress { continue }
-        list.push(flight.render.AircraftDraw.of(f, g.surface(f.state.pos)))
+        let d = flight.render.AircraftDraw.of(f, g.surface(f.state.pos))
+        // The player and the wingmen wear the paint picked, not the tint of their side.
+        if g.paint() > 0 && f.team is .Blue && f.kind == g.kind() {
+            d.paint = g.paint()
+            d.tint = math.Vec3.splat(d.tint.x / flight.render.team_tint(.Blue).x)
+        }
+        list.push(d)
     }
     list
 }
@@ -436,9 +465,10 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
     let focal = 0.5 * c.height / std.f32.tan(frame.camera.fov * 0.5)
     let race = g.racing()
     let landing = g.landing.on
-    let target = if race { g.race.gate(0).pos } else if landing { g.landing.path(0.0) } else { g.course.target() }
+    let target = if race { g.race.gate(0).pos } else if landing { g.landing.path(0.0) } else if g.school.on { g.school.ring } else { g.course.target() }
     let racing = race && g.race.racers[0].finish < 0.0
-    if racing || (!combat && !race && !(landing && g.data.on_ground)) { flight.render.gate_marker(mut c, frame.view_proj(), target, target.distance(g.state.pos), if race { g.race.label() } else if landing { "TOUCHDOWN" } else { "GATE ${g.course.next + 1}" }) }
+    let taught = g.school.on && !landing
+    if racing || (!combat && !(taught && g.school_rings().len() == 0) && !race && !(landing && g.data.on_ground)) { flight.render.gate_marker(mut c, frame.view_proj(), target, target.distance(g.state.pos), if race { g.race.label() } else if landing { "TOUCHDOWN" } else if taught { "RING" } else { "GATE ${g.course.next + 1}" }) }
     if g.waypoint is .Some(p) { flight.render.way_marker(mut c, frame.view_proj(), p, p.distance(g.state.pos)) }
     flight.render.hud(mut c, flight.render.HudView {
         spec: g.spec, state: g.state, data: g.data, controls: g.controls
@@ -462,11 +492,12 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
             center, world_size, track, others
             ghost: if g.ghost_now() is .Some((pos, _, _)) { .Some(pos) } else { .None }
             pos: g.state.pos, heading: g.data.heading
-            airports: g.world.airports.clone(), gate: .Some(target), waypoint: g.waypoint
+            airports: g.world.airports.clone(), gate: if taught && g.school_rings().len() == 0 { .None } else { .Some(target) }, waypoint: g.waypoint
         })
     }
     if race && !(g.screen is .Results) { flight.render.race_hud(mut c, g.race_view(), frame.view_proj(), g.state.pos) }
     if landing && g.screen is .Flying { flight.render.landing_hud(mut c, g.landing_view()) }
+    if taught && !(g.screen is .Results) { flight.render.school_hud(mut c, g.school_view()) }
     if g.aim_frame().is_some() && g.screen is .Flying {
         // Both marks sit far ahead of the aircraft, so that they meet when the nose is on.
         let nose = g.state.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
@@ -482,6 +513,7 @@ priv fn overlay(mut c: flight.render.Canvas, g: Game, frame: flight.render.Frame
             .Results => if race { flight.render.race_results(mut c, g.race_view(), g.race_note) } else if landing { flight.render.landing_results(mut c, g.landing_view()) } else { flight.render.results(mut c, g.results_view()) }
             _ => {}
         }
+        if (g.screen is .Crashed || g.screen is .Results) && g.replay.ready() { flight.render.replay_hint(mut c, g.keys.label(.Replay)) }
     }
 }
 

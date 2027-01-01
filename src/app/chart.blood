@@ -139,6 +139,8 @@ pub fn Game.chart_view(g: Game, pointer: Option<(f32, f32)>, gamepad: bool) -> f
             if f.id == 0 || !(f.status is .Flying) { continue }
             v.marks.push(flight.render.ChartMark { pos: f.state.pos, heading: f.data.heading, foe: f.team is .Red, name: g.mission.name_of(f.id), picked: f.id == me.lock.target })
         }
+    } else if g.school.on && !g.landing.on {
+        for r in g.school_rings() { v.next = .Some(r.pos) }
     } else if !g.landing.on {
         for gate in g.course.gates { v.route.push(gate) }
         v.next = .Some(g.course.target())

@@ -4,6 +4,9 @@ namespace flight.combat
 /// Longest step taken at once, seconds; longer ones are split.
 priv const MAX_STEP: f32 = 0.034
 
+/// Share of the usual damage that `Fighter.prize` takes.
+priv const PRIZE_HARM: f32 = 0.18
+
 /// Advances the battle. `orders[i]` is for `fighters[i]`; missing ones fly hands-off. Triggers that
 /// are documented as edge-triggered act when they turn true, so an order may be held between calls.
 pub fn Battle.step(mut b: Battle, w: flight.world.World, wind: flight.Wind, orders: [Order], dt: f32) {
@@ -92,9 +95,10 @@ priv fn hurt(mut b: Battle, who: u32, by: u32, body: f32, engine: f32, controls:
     let i = who.to_u64()
     if !(b.fighters[i].status is .Flying) { return }
     b.fighters[i].last_hit_by = by
-    b.fighters[i].health = flight.clamp01(b.fighters[i].health - body)
-    b.fighters[i].engine_health = flight.clamp01(b.fighters[i].engine_health - engine)
-    b.fighters[i].control_health = flight.clamp01(b.fighters[i].control_health - controls)
+    let share: f32 = if b.fighters[i].prize { PRIZE_HARM } else { 1.0 }
+    b.fighters[i].health = flight.clamp01(b.fighters[i].health - share * body)
+    b.fighters[i].engine_health = flight.clamp01(b.fighters[i].engine_health - share * engine)
+    b.fighters[i].control_health = flight.clamp01(b.fighters[i].control_health - share * controls)
     if b.fighters[i].health <= 0.0 {
         b.fighters[i].status = .Falling
         downed(mut b, who, at)

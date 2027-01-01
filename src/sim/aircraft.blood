@@ -3,6 +3,23 @@ namespace flight.sim
 
 pub const KINDS: [flight.AircraftKind; 5] = [.Trainer, .Aerobat, .Commuter, .Airliner, .Fighter]
 
+/// Paint schemes: main and accent colours, linear RGB. The first stands for the maker's own.
+pub const PAINTS: [(str, math.Vec3, math.Vec3); 8] = [
+    ("Factory", math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }),
+    ("Arctic", math.Vec3 { x: 0.86, y: 0.9, z: 0.94 }, math.Vec3 { x: 0.05, y: 0.3, z: 0.62 }),
+    ("Desert", math.Vec3 { x: 0.52, y: 0.38, z: 0.21 }, math.Vec3 { x: 0.2, y: 0.11, z: 0.05 }),
+    ("Forest", math.Vec3 { x: 0.09, y: 0.17, z: 0.07 }, math.Vec3 { x: 0.03, y: 0.05, z: 0.025 }),
+    ("Midnight", math.Vec3 { x: 0.02, y: 0.03, z: 0.07 }, math.Vec3 { x: 0.62, y: 0.4, z: 0.06 }),
+    ("Crimson", math.Vec3 { x: 0.3, y: 0.006, z: 0.01 }, math.Vec3 { x: 0.88, y: 0.88, z: 0.86 }),
+    ("Sunburst", math.Vec3 { x: 0.95, y: 0.5, z: 0.02 }, math.Vec3 { x: 0.5, y: 0.03, z: 0.02 }),
+    ("Lagoon", math.Vec3 { x: 0.02, y: 0.42, z: 0.45 }, math.Vec3 { x: 0.92, y: 0.9, z: 0.8 }),
+]
+
+/// `s` in paint scheme `paint`.
+pub fn painted(s: flight.AircraftSpec, paint: u64) -> flight.AircraftSpec {
+    if paint == 0 || paint >= PAINTS.len() { s } else { flight.AircraftSpec { color_a: PAINTS[paint].1, color_b: PAINTS[paint].2, ..s } }
+}
+
 pub fn name(kind: flight.AircraftKind) -> str {
     match kind {
         .Trainer => "Kestrel 160"

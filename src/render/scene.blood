@@ -101,6 +101,8 @@ pub struct GpuPart {
 /// One aircraft type, uploaded once and drawn as often as needed.
 pub struct Craft {
     pub kind: flight.AircraftKind
+    /// Its scheme, an index into `flight.sim.PAINTS`.
+    pub paint: u64
     /// Loaded by `set_aircraft`, whatever its kind.
     pub single: bool
     pub parts: Vec<GpuPart>
@@ -118,6 +120,8 @@ pub struct Craft {
 @derive(Copy)
 pub struct AircraftDraw {
     pub kind: flight.AircraftKind = .Trainer
+    /// See `Craft.paint`; falls back on the factory's when it is not loaded.
+    pub paint: u64 = 0
     pub state: flight.AircraftState = flight.AircraftState {}
     /// False leaves out the aircraft but keeps its shadow.
     pub show: bool = true
@@ -252,7 +256,7 @@ pub struct Frame {
 priv fn Frame.pixel(f: Frame) -> f32 { 2.0 * std.f32.tan(f.camera.fov * 0.5) / std.num.max(f.height, 1).to_f32() }
 
 /// Uploads `m` with its far-away copy.
-priv fn upload(d: flight.gpu.Device, move m: Model, kind: flight.AircraftKind, span: f32, single: bool) -> Craft needs { flight.platform.Native, flight.platform.Driver } {
+priv fn upload(d: flight.gpu.Device, move m: Model, kind: flight.AircraftKind, paint: u64, span: f32, single: bool) -> Craft needs { flight.platform.Native, flight.platform.Driver } {
     let far = d.mesh(far_mesh(m, m.radius / 44.0))
     // The first part is the body, wings included.
     let rails = if m.parts.len() > 0 { mounts(m.parts[0].mesh, span) } else { [] }
@@ -265,7 +269,7 @@ priv fn upload(d: flight.gpu.Device, move m: Model, kind: flight.AircraftKind, s
         part.mesh = flight.Mesh {}
         parts.push(GpuPart { mesh, part })
     }
-    Craft { kind, single, parts, far, mounts: rails, belly, eye, radius }
+    Craft { kind, paint, single, parts, far, mounts: rails, belly, eye, radius }
 }
 
 priv fn free_craft(d: flight.gpu.Device, move c: Craft) needs { flight.platform.Native, flight.platform.Driver } {
@@ -277,21 +281,30 @@ priv fn free_craft(d: flight.gpu.Device, move c: Craft) needs { flight.platform.
     }
 }
 
-/// Index into `crafts` of `kind`, or of `set_aircraft`'s model; the length when not loaded.
-priv fn Scene.find(s: Scene, kind: flight.AircraftKind, single: bool) -> u64 {
+/// Index into `crafts` of `kind` in `paint`, or of `set_aircraft`'s model; the length when not loaded.
+priv fn Scene.find(s: Scene, kind: flight.AircraftKind, paint: u64, single: bool) -> u64 {
     for i in 0..s.crafts.len() {
-        if s.crafts[i].single == single && (single || s.crafts[i].kind == kind) { return i }
+        if s.crafts[i].single == single && (single || (s.crafts[i].kind == kind && s.crafts[i].paint == paint)) { return i }
     }
     s.crafts.len()
 }
 
-/// Builds and uploads the model of `kind` unless that was done before. Returns the cockpit eye
+/// Builds and uploads the model of `kind` in `paint` unless that was done before. Only one special
+/// paint is kept at a time. Returns the cockpit eye
 /// point and bounding radius, for the camera.
-pub fn Scene.ensure_kind(mut s: Scene, d: flight.gpu.Device, kind: flight.AircraftKind) -> (math.Vec3, f32) needs { flight.platform.Native, flight.platform.Driver } {
-    let at = s.find(kind, false)
+pub fn Scene.ensure_kind(mut s: Scene, d: flight.gpu.Device, kind: flight.AircraftKind, paint: u64) -> (math.Vec3, f32) needs { flight.platform.Native, flight.platform.Driver } {
+    let at = s.find(kind, paint, false)
     if at == s.crafts.len() {
-        let spec = flight.sim.spec(kind)
-        s.crafts.push(upload(d, model(spec), kind, spec.span, false))
+        let spec = flight.sim.painted(flight.sim.spec(kind), paint)
+        if paint > 0 {
+            let kept: Vec<Craft> = []
+            for c in move std.mem.take(mut s.crafts) {
+                if c.paint > 0 { free_craft(d, move c) } else { kept.push(move c) }
+            }
+            s.crafts = move kept
+            at = s.crafts.len()
+        }
+        s.crafts.push(upload(d, model(spec), kind, paint, spec.span, false))
     }
     (s.crafts[at].eye, s.crafts[at].radius)
 }
@@ -300,7 +313,7 @@ pub fn Scene.ensure_kind(mut s: Scene, d: flight.gpu.Device, kind: flight.Aircra
 /// the same for any number.
 pub fn Scene.set_aircraft(mut s: Scene, d: flight.gpu.Device, move m: Model) needs { flight.platform.Native, flight.platform.Driver } {
     // Drawn without weapons, so kind and span do not matter.
-    let fresh = upload(d, move m, .Trainer, 0.0, true)
+    let fresh = upload(d, move m, .Trainer, 0, 0.0, true)
     let kept: Vec<Craft> = []
     for c in move std.mem.take(mut s.crafts) {
         if c.single { free_craft(d, move c) } else { kept.push(move c) }
@@ -498,7 +511,8 @@ priv fn Scene.draw_aircraft(s: Scene, d: flight.gpu.Device, f: Frame, vp: math.M
     let list = f.aircraft.clone()
     if f.show_aircraft { list.push(AircraftDraw { state: f.state, shadow_ground: f.shadow_ground }) }
     for i in 0..list.len() {
-        let at = s.find(list[i].kind, i >= f.aircraft.len())
+        let at = s.find(list[i].kind, list[i].paint, i >= f.aircraft.len())
+        if at >= s.crafts.len() { at = s.find(list[i].kind, 0, i >= f.aircraft.len()) }
         if at >= s.crafts.len() { continue }
         let radius = s.crafts[at].radius
         let to = list[i].state.pos.sub(f.camera.pos)

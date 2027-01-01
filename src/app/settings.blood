@@ -17,6 +17,8 @@ pub struct Settings {
     pub assist: bool = true
     /// Whether the player's best race flies along in the next one.
     pub ghost: bool = true
+    /// Paint for each aircraft, an index into `flight.sim.PAINTS`; chosen in the aircraft menu.
+    pub paint: [u64; 5] = [0; 5]
 }
 
 /// Rows of the settings menu, top to bottom.
@@ -134,7 +136,7 @@ pub fn Settings.to_text(s: Settings) -> str {
         .Stick => "stick"
         .Keys => "keys"
     }
-    "volume=${s.volume}\nmuted=${s.muted}\nfullscreen=${s.fullscreen}\nfov=${s.fov}\nsteering=$steering\nmouse_speed=${s.mouse_speed}\ninvert_mouse=${s.invert_mouse}\ninvert_stick=${s.invert_stick}\nassist=${s.assist}\nghost=${s.ghost}\n"
+    "volume=${s.volume}\nmuted=${s.muted}\nfullscreen=${s.fullscreen}\nfov=${s.fov}\nsteering=$steering\nmouse_speed=${s.mouse_speed}\ninvert_mouse=${s.invert_mouse}\ninvert_stick=${s.invert_stick}\nassist=${s.assist}\nghost=${s.ghost}\npaint=${s.paint[0]} ${s.paint[1]} ${s.paint[2]} ${s.paint[3]} ${s.paint[4]}\n"
 }
 
 /// Reads what `to_text` wrote. Unknown or damaged lines keep their defaults.
@@ -159,6 +161,13 @@ pub fn Settings.from_text(text: str) -> Settings {
             "invert_stick" => s.invert_stick = yes
             "assist" => s.assist = value != "false"
             "ghost" => s.ghost = value != "false"
+            "paint" => {
+                let codes = value.split(" ")
+                for i in 0..std.num.min(codes.len(), 5) {
+                    let n = std.num.parse_u64(codes[i]) catch { _ => 0 }
+                    if n < flight.sim.PAINTS.len() { s.paint[i] = n }
+                }
+            }
             _ => {}
         }
     }

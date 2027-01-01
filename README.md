@@ -8,8 +8,10 @@ no C code and no game engine. Blood calls Win32, OpenGL 3.3, XInput and waveOut 
 - Six-degree-of-freedom physics: stalls, ground effect, flaps, wind and gusts, and landing gear that can break
 - Guns, heat-seeking and radar-guided missiles, flares, damage, and opponents that fight back
 - Bombs, rockets, and convoys, depots and ships that defend themselves
-- Missions: free flight, target practice, a three-wave dogfight, a strike on three target areas, and a last
-  stand against waves that never stop
+- Missions: free flight, target practice, a three-wave dogfight, a strike on three target areas, a last
+  stand against waves that never stop, and an escort
+- A flight school that teaches flying step by step, from take-off to landing
+- An instant replay of the last 25 seconds, from any camera and in slow motion
 - Up to two wingmen who fly in formation and fight beside you
 - A landing challenge with approach guidance and marks for every touchdown
 - Air races on three circuits, against up to five rivals, the clock and your own ghost, for bronze, silver and gold
@@ -17,7 +19,7 @@ no C code and no game engine. Blood calls Win32, OpenGL 3.3, XInput and waveOut 
 - Keyboard and mouse, or an Xbox-style controller, with every key and button yours to change
 - A full-screen map to plan on, with a waypoint to fly to
 - An AI pilot you can hand over to at any time, behind an interface made to be replaced
-- Four cameras, five times of day, four kinds of weather, and a ten-gate course to fly
+- Four cameras, five times of day, five kinds of weather with thunderstorms, eight paint schemes, and a ten-gate course to fly
 
 ## Play
 
@@ -30,6 +32,8 @@ Windows 10 or 11, with a graphics card that supports OpenGL 3.3.
 
 `blood.ps1` runs the Blood compiler with the paths it needs. See [Setup](#setup) for what must be installed.
 If PowerShell refuses to run it, use `powershell -ExecutionPolicy Bypass -File blood.ps1 ...`.
+
+**New to flying?** Pick `Flight school` as the mission. See [Learn to fly](#learn-to-fly).
 
 **Your first take-off:** hold `Shift` until the throttle is full. The assist keeps you straight. When the
 speed tape leaves the red (about 60 knots in the Kestrel 160), move the mouse up until the circle sits a
@@ -50,6 +54,7 @@ little above the horizon. The aircraft lifts off and follows it.
 | Camera, look, zoom | `C`, right button, wheel | Y, right stick |
 | AI pilot on or off | `T` | X |
 | Map | `M` | pause menu |
+| Instant replay | `I` | pause menu, or Y after the flight |
 | Change steering, flight assist | middle button, `L` | |
 | Pause menu, restart | `Esc` or `P`, `R` | Start, Back |
 | Controls page, sound, full screen | `H`, `N`, `F11` | |
@@ -117,6 +122,26 @@ sensitivity, inverted mouse or stick, and flight assist. Work the menus with the
 controller. Settings apply at once and are kept in `%APPDATA%\BloodFlight\settings.txt`; delete that file to
 start afresh.
 
+### Instant replay
+
+`I` shows the last 25 seconds again, in flight or after a crash or a result. It is also in the pause menu.
+
+- `Space` stops and plays, left and right skip three seconds, up and down change the speed down to a quarter.
+  You can also drag the bar.
+- `C` changes the camera, `Tab` follows the next aircraft, and holding the right button looks around.
+- `Esc` goes back. A flight you interrupted waits in the pause menu, exactly as you left it.
+
+### Paint and weather
+
+`Paint` in the aircraft menu offers eight schemes, and every aircraft keeps its own. Your wingmen wear it too.
+`Thunderstorm` is the roughest `Weather`: rain, lightning, strong gusts and poor sight.
+
+## Learn to fly
+
+Pick `Flight school` as the mission. Up to nine short lessons, from the take-off to the landing, tell you what to
+do next with the keys you have chosen. Each one starts when the last is done. After a crash, start again and you
+go on with the same lesson. The Kestrel 160 is the gentlest teacher, but every aircraft can be learnt.
+
 ## Fight
 
 The aircraft menu starts you in the Viper J against one rookie. Clear three waves to win. You are repaired and
@@ -142,7 +167,7 @@ The other two are unarmed and always fly freely.
 
 ### Wingmen
 
-`Wingmen` in the aircraft menu gives you one or two in a dogfight, a strike or a last stand. They fly your
+`Wingmen` in the aircraft menu gives you one or two in a dogfight, a strike, an escort or a last stand. They fly your
 aircraft, attack whatever is in the air, and close up on you when the sky is clear. The radar shows them in
 blue. Lost wingmen come back with the next wave.
 
@@ -150,6 +175,12 @@ blue. Lost wingmen come back with the next wave.
 
 The waves keep coming, larger and more skilled each time, until you are shot down. Between waves you are
 rearmed, but only part of the damage is repaired. Every wave cleared adds 100 points.
+
+### Escort
+
+A transport crosses the island and three waves of bandits come for it. Bring it through all three to win; what
+is left of it adds to your score. A yellow marker shows where it is and how much it can still take. Stay near it,
+and draw off the bandits before they get behind it. Its crew repairs a little between waves.
 
 ### Strike missions
 

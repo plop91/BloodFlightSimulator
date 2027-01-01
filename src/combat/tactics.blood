@@ -142,7 +142,7 @@ priv fn pick(b: Battle, f: Fighter) -> u32 {
         let to = e.state.pos.sub(f.state.pos)
         let range = to.length()
         let s = range * (1.0 + 0.45 * angle(ahead, unit(to, ahead)))
-        if e.loadout.rounds == 0 { s *= 1.6 }
+        if e.prize { s *= 0.6 } else if e.loadout.rounds == 0 { s *= 1.6 }
         if f.lock.target == e.id { s *= 0.7 }
         if s < score {
             score = s

@@ -1,0 +1,52 @@
+/// Thunderstorms: when lightning strikes, and where.
+namespace flight
+
+@derive(Copy)
+pub struct Storm {
+    /// Where the last bolt met the surface, how long ago, and its shape.
+    pub at: math.Vec3 = math.Vec3 {}
+    pub age: f32 = 99.0
+    pub shape: u32 = 0
+    /// Metres to a bolt that struck during this update.
+    pub cue: Option<f32> = .None
+    /// Seconds until the next.
+    next: f32 = 4.0
+    seed: u32 = 9
+}
+
+@overflow(wrap)
+priv fn Storm.roll(mut s: Storm, lo: f32, hi: f32) -> f32 {
+    s.seed = s.seed * 1664525 + 1013904223
+    lo + (hi - lo) * (s.seed >> 8).to_f32() / 16777216.0
+}
+
+/// How brightly the last bolt lights the sky, 0..1: a flash, a flicker and a glow that fades. Two
+/// flashes at most, and seconds between bolts, so that it never strobes.
+pub fn Storm.flash(s: Storm) -> f32 {
+    if s.age < 0.07 { 1.0 } else if s.age < 0.16 { 0.35 } else { 0.8 * std.f32.exp(-(s.age - 0.16) * 7.0) }
+}
+
+fn Game.brew(mut g: Game, dt: f32) {
+    g.storm.cue = .None
+    if g.rain() <= 0.0 || g.in_showroom() {
+        g.storm.age = 99.0
+        return
+    }
+    let s = g.storm
+    s.age += dt
+    s.next -= dt
+    if s.next <= 0.0 {
+        s.next = s.roll(5.0, 16.0)
+        s.age = 0.0
+        let far = s.roll(2200.0, 9000.0)
+        let p = g.state.pos.add(heading_dir(s.roll(0.0, 6.28)).scale(far))
+        p.y = g.surface(p)
+        s.at = p
+        s.shape = s.seed
+        s.cue = .Some(far)
+    }
+    g.storm = s
+}
+
+/// How hard it rains, 0..1.
+pub fn Game.rain(g: Game) -> f32 { WEATHERS[g.setup.weather].4 }

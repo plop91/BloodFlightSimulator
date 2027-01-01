@@ -1,0 +1,287 @@
+/// The instant replay: films the last seconds of a flight and plays them back from any camera.
+namespace flight
+
+/// Everything in the picture at one moment.
+struct Take {
+    /// Seconds since the flight began.
+    at: f32 = 0.0
+    state: AircraftState = AircraftState {}
+    data: FlightData = FlightData {}
+    battle: flight.combat.Battle = flight.combat.Battle {}
+    /// In a race: state, readings, and seconds a wreck is still away.
+    racers: Vec<(AircraftState, FlightData, f32)> = []
+    /// The player's aircraft hit something.
+    bang: bool = false
+}
+
+pub struct Replay {
+    /// A ring: once it is full, `first` is the oldest take.
+    takes: Vec<Take> = []
+    first: u64 = 0
+    /// Seconds filmed in all, and since the last take; and what happened since then.
+    clock: f32 = 0.0
+    since: f32 = 0.0
+    events: Vec<flight.combat.Event> = []
+    bang: bool = false
+    pub on: bool = false
+    pub paused: bool = false
+    /// Index into `PACES`.
+    pub pace: u64 = 2
+    /// Where the playback is, on the same clock, and the take it last showed.
+    pub at: f32 = 0.0
+    index: u64 = 0
+    /// Whom the camera follows: an index into the fighters or racers.
+    pub subject: u64 = 0
+    /// Seconds the picture moved on this update, and whether it jumped, so that smoke must go.
+    pub step: f32 = 0.0
+    pub cut: bool = false
+    /// The game as it was, to go back to: at most one.
+    kept: Vec<Take> = []
+    eye: Eye = Eye {}
+}
+
+const PACES: [(str, f32); 4] = [("1/4 speed", 0.25), ("1/2 speed", 0.5), ("Normal speed", 1.0), ("Double speed", 2.0)]
+/// Most takes kept, and seconds between them: 25 seconds.
+priv const REEL: u64 = 1500
+priv const TAKE_GAP: f32 = 1.0 / 60.0
+/// Fewer than this are not worth watching.
+priv const SHORTEST: u64 = 60
+/// Seconds the picture runs on after a crash, for the smoke.
+priv const AFTERMATH: f32 = 3.0
+/// Seconds the arrows skip.
+priv const SKIP: f32 = 3.0
+
+priv fn copy_battle(b: flight.combat.Battle) -> flight.combat.Battle {
+    flight.combat.Battle {
+        fighters: b.fighters.clone(), sites: b.sites.clone(), stores: b.stores.clone(), bullets: b.bullets.clone()
+        missiles: b.missiles.clone(), decoys: b.decoys.clone(), events: b.events.clone()
+        time: b.time, seed: b.seed, next_serial: b.next_serial
+    }
+}
+
+priv fn Game.take(g: Game, at: f32) -> Take {
+    let t = Take { at, state: g.state, data: g.data, battle: copy_battle(g.mission.battle), bang: g.bang }
+    for r in g.race.racers { t.racers.push((r.state, r.data, r.down)) }
+    t
+}
+
+/// The place in the ring of take `i`, counted from the oldest.
+priv fn Replay.slot(r: Replay, i: u64) -> u64 { (r.first + i) % r.takes.len() }
+
+/// Seconds of playback, and where on the clock they start.
+pub fn Replay.start(r: Replay) -> f32 { r.takes[r.slot(0)].at }
+
+pub fn Replay.length(r: Replay) -> f32 {
+    let last = r.slot(r.takes.len() - 1)
+    r.takes[last].at - r.start() + (if r.takes[last].bang { AFTERMATH } else { 0.0 })
+}
+
+pub fn Replay.ready(r: Replay) -> bool { r.takes.len() >= SHORTEST }
+
+/// Films the step just flown.
+fn Game.film(mut g: Game, dt: f32) {
+    g.replay.clock += dt
+    g.replay.since += dt
+    for e in g.mission.battle.events { g.replay.events.push(e) }
+    g.replay.bang = g.replay.bang || g.bang
+    if g.replay.since < TAKE_GAP - 0.001 && g.screen is .Flying { return }
+    g.replay.since = 0.0
+    let t = g.take(g.replay.clock)
+    t.battle.events = std.mem.take(mut g.replay.events)
+    t.bang = g.replay.bang
+    g.replay.bang = false
+    if g.replay.takes.len() < REEL {
+        g.replay.takes.push(move t)
+    } else {
+        g.replay.takes[g.replay.first] = move t
+        g.replay.first = (g.replay.first + 1) % REEL
+    }
+}
+
+pub fn Game.open_replay(mut g: Game) {
+    if !g.replay.ready() {
+        g.say("Nothing to replay yet")
+        return
+    }
+    if g.screen is .Flying { g.pause() }
+    let now = g.take(0.0)
+    g.replay.kept.push(move now)
+    g.replay.eye = g.eye
+    g.replay.on = true
+    g.replay.paused = false
+    g.replay.pace = 2
+    g.replay.subject = 0
+    g.gaze = false
+    g.eye.view = .Flyby
+    g.eye.zoom = 1.0
+    g.eye.raised = 0.0
+    g.wind_to(0.0)
+}
+
+/// Puts the game back as it was.
+pub fn Game.close_replay(mut g: Game) {
+    if !g.replay.on { return }
+    g.replay.on = false
+    g.replay.cut = true
+    let was = g.replay.kept.pop() ?? Take {}
+    g.eye = g.replay.eye
+    g.eye.jump()
+    let Take { state, data, battle, racers, .. } = move was
+    g.state = state
+    g.data = data
+    g.mission.battle = move battle
+    g.mission.battle.events.clear()
+    g.set_racers(racers)
+}
+
+priv fn Game.set_racers(mut g: Game, racers: Vec<(AircraftState, FlightData, f32)>) {
+    for i in 0..std.num.min(racers.len(), g.race.racers.len()) {
+        g.race.racers[i].state = racers[i].0
+        g.race.racers[i].data = racers[i].1
+        g.race.racers[i].down = racers[i].2
+    }
+}
+
+/// Jumps to `at` seconds from the start.
+priv fn Game.wind_to(mut g: Game, at: f32) {
+    let r = std.f32.clamp(at, 0.0, g.replay.length())
+    g.replay.at = g.replay.start() + r
+    g.replay.index = 0
+    // Takes are evenly spaced, give or take a slow frame; halve the gap until it is found.
+    let high = g.replay.takes.len()
+    while high - g.replay.index > 1 {
+        let mid = (g.replay.index + high) / 2
+        if g.replay.takes[g.replay.slot(mid)].at <= g.replay.at { g.replay.index = mid } else { high = mid }
+    }
+    g.replay.cut = true
+    g.eye.jump()
+    g.show([], false)
+}
+
+/// Shows the moment the playback is at. `events` are those passed on the way.
+priv fn Game.show(mut g: Game, events: Vec<flight.combat.Event>, bang: bool) {
+    let k = g.replay.slot(g.replay.index)
+    let last = g.replay.index + 1 == g.replay.takes.len()
+    // Between takes everything flies straight on.
+    let ahead = if last { 0.0 } else { std.f32.clamp(g.replay.at - g.replay.takes[k].at, 0.0, 0.1) }
+    let b = copy_battle(g.replay.takes[k].battle)
+    b.events = events.clone()
+    for f in mut b.fighters { f.state.pos = f.state.pos.add(f.state.vel.scale(ahead)) }
+    for m in mut b.missiles { m.pos = m.pos.add(m.vel.scale(ahead)) }
+    for r in mut b.bullets { r.pos = r.pos.add(r.vel.scale(ahead)) }
+    for s in mut b.stores { s.pos = s.pos.add(s.vel.scale(ahead)) }
+    let racers = g.replay.takes[k].racers.clone()
+    for r in mut racers { r.0.pos = r.0.pos.add(r.0.vel.scale(ahead)) }
+    let state = g.replay.takes[k].state
+    state.pos = state.pos.add(state.vel.scale(ahead))
+    let data = g.replay.takes[k].data
+    let who = g.replay.subject
+    if who < b.fighters.len() {
+        state = b.fighters[who].state
+        data = b.fighters[who].data
+    } else if who < racers.len() {
+        state = racers[who].0
+        data = racers[who].1
+    }
+    g.state = state
+    g.data = data
+    g.mission.battle = move b
+    g.set_racers(racers)
+    g.bang = bang && who == 0
+}
+
+/// The aircraft type the camera follows.
+pub fn Game.watched(g: Game) -> AircraftKind {
+    if g.replay.on && g.replay.subject < g.mission.battle.fighters.len() { g.mission.battle.fighters[g.replay.subject].kind } else { g.kind() }
+}
+
+/// Follows the next aircraft that is still flying.
+priv fn Game.follow_next(mut g: Game) {
+    let n = std.num.max(g.mission.battle.fighters.len(), g.race.racers.len())
+    for k in 1..=n {
+        let i = (g.replay.subject + k) % n
+        if i < g.mission.battle.fighters.len() && g.mission.battle.fighters[i].status is .Wreck && i != 0 { continue }
+        g.replay.subject = i
+        break
+    }
+    g.eye.jump()
+}
+
+fn Game.replay_input(mut g: Game, i: Input, dt: f32) {
+    if i.hit(KEY_ESC) || i.pad.hit(PAD_B) || i.pad.hit(PAD_START) || g.keys.shortcut(i, .Replay) {
+        g.close_replay()
+        return
+    }
+    let end = g.replay.length()
+    let now = g.replay.at - g.replay.start()
+    if i.hit(KEY_SPACE) || i.hit(KEY_ENTER) || i.pad.hit(PAD_A) {
+        if now >= end - 0.01 {
+            g.replay.paused = false
+            g.wind_to(0.0)
+            return
+        }
+        g.replay.paused = !g.replay.paused
+    }
+    if (i.hit(KEY_UP) || i.hit('W') || i.pad.hit(PAD_UP)) && g.replay.pace + 1 < PACES.len() { g.replay.pace += 1 }
+    if (i.hit(KEY_DOWN) || i.hit('S') || i.pad.hit(PAD_DOWN)) && g.replay.pace > 0 { g.replay.pace -= 1 }
+    if i.hit('C') || i.pad.hit(PAD_Y) {
+        g.eye.view = g.eye.view.next()
+        g.eye.zoom = 1.0
+        g.eye.jump()
+    }
+    if i.hit(KEY_TAB) || i.pad.hit(PAD_X) { g.follow_next() }
+    let back = i.hit(KEY_LEFT) || i.hit('A') || i.pad.hit(PAD_LEFT)
+    let on = i.hit(KEY_RIGHT) || i.hit('D') || i.pad.hit(PAD_RIGHT)
+    if back || on {
+        g.wind_to(now + (if on { SKIP } else { -SKIP }))
+        return
+    }
+    if i.down[KEY_LMB] && i.over is .Some(.Slide(_)) {
+        if (i.over_at * end - now).abs() > 0.05 { g.wind_to(i.over_at * end) }
+        return
+    }
+    // Look round only while the button is held, so that the pointer stays free for the bar.
+    let turn = i
+    if !i.down[KEY_RMB] {
+        turn.mouse_dx = 0.0
+        turn.mouse_dy = 0.0
+    }
+    g.eye.look(turn, i.down[KEY_RMB], dt)
+    if !g.replay.paused { g.roll_film(dt * PACES[g.replay.pace].1) }
+}
+
+/// Plays on by `by` seconds and stops at the end.
+priv fn Game.roll_film(mut g: Game, by: f32) {
+    let stop = g.replay.start() + g.replay.length()
+    let to = std.f32.min(g.replay.at + by, stop)
+    g.replay.step = to - g.replay.at
+    g.time += g.replay.step
+    g.replay.at = to
+    let events: Vec<flight.combat.Event> = []
+    let bang = false
+    while g.replay.index + 1 < g.replay.takes.len() && g.replay.takes[g.replay.slot(g.replay.index + 1)].at <= to {
+        g.replay.index += 1
+        let k = g.replay.slot(g.replay.index)
+        for e in g.replay.takes[k].battle.events { events.push(e) }
+        bang = bang || g.replay.takes[k].bang
+    }
+    g.show(events, bang)
+    if to >= stop { g.replay.paused = true }
+}
+
+pub fn Game.replay_view(g: Game, gamepad: bool) -> flight.render.ReplayView {
+    let r = g.replay
+    let who = r.subject
+    flight.render.ReplayView {
+        at: r.at - r.start(), length: r.length(), paused: r.paused, pace: PACES[r.pace].0.clone()
+        subject: if g.racing() && who < g.race.racers.len() { g.race.racers[who].name.clone() } else if g.in_combat() { g.mission.name_of(who.to_u32()) } else { flight.sim.name(g.kind()) }
+        camera: match g.eye.view {
+            .Chase => "Chase camera"
+            .Cockpit => "Cockpit"
+            .Orbit => "Orbit camera"
+            .Flyby => "Fly-by camera"
+        }
+        hint: if gamepad { "A: play or stop    D-pad: skip, speed    Y: camera    X: next aircraft    R stick: look    B: close" }
+            else { "Space: play or stop    Left, right: skip    Up, down: speed    C: camera    Tab: next aircraft    Hold right button: look    Esc: close" }
+    }
+}

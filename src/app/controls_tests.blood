@@ -217,7 +217,7 @@ test "the map stays on the island and shows every kind of mission" {
             for _ in 0..600u64 { g.update(push, FRAME) }
             assert g.chart.at.x == flight.world.HALF && g.chart.at.z == -flight.world.HALF
             let v = g.chart_view(.None, false)
-            assert v.airports.len() == 4 && (v.next.is_some() || v.marks.len() > 0)
+            assert v.airports.len() == 4 && (v.next.is_some() || v.marks.len() > 0 || g.school.on)
         }
         // From the pause menu it goes back there.
         let g = flying_game(2)

@@ -18,7 +18,7 @@ pub struct MenuRow {
 pub struct MenuView {
     pub aircraft: Vec<MenuAircraft> = []
     pub selected: u64 = 0
-    /// Options below the aircraft list, such as mission, start, time, weather and pilot. Up to eight fit.
+    /// Options below the aircraft list, such as mission, start, time, weather and pilot. Up to nine fit.
     pub rows: Vec<MenuRow> = []
     /// 0 is the aircraft list, 1.. the option rows.
     pub cursor: u64 = 0
@@ -90,7 +90,7 @@ pub fn menu(mut c: Canvas, m: MenuView) {
     y += c.px(4.0)
     for i in 0..m.rows.len() {
         let on = m.cursor == i + 1
-        let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(37.0) }
+        let r = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(33.0) }
         c.zone(r, .Item(i + 1))
         c.zone(Rect { x: r.x + r.w - c.px(330.0), w: c.px(90.0), ..r }, .Less(i + 1))
         c.zone(Rect { x: r.x + r.w - c.px(60.0), w: c.px(60.0), ..r }, .More(i + 1))
@@ -105,7 +105,7 @@ pub fn menu(mut c: Canvas, m: MenuView) {
         c.text(right, mid, c.px(20.0), .Right, arrow, ">")
         c.text(right - c.px(130.0), mid, c.px(20.0), .Center, WHITE, m.rows[i].value)
         c.text(right - c.px(260.0), mid, c.px(20.0), .Center, arrow, "<")
-        y += c.px(40.0)
+        y += c.px(35.5)
     }
     y += c.px(18.0)
     let go = Rect { x: x - c.px(16.0), y, w: inner, h: c.px(54.0) }

@@ -1,0 +1,32 @@
+/// The flight school's panel: which lesson, and what to do.
+namespace flight.render
+
+pub struct SchoolView {
+    pub lesson: u64 = 1
+    pub lessons: u64 = 1
+    pub title: str = ""
+    pub advice: str = ""
+    /// How much of the time asked for the goal has been held, 0..1.
+    pub held: Option<f32> = .None
+}
+
+/// A compass heading in radians as the tape shows it, such as "093".
+pub fn compass(h: f32) -> str { pad3(std.f32.round(std.f32.rem_euclid(h * DEG, 360.0)).to_u64() % 360) }
+
+pub fn school_hud(mut c: Canvas, v: SchoolView) {
+    let w = c.px(420.0)
+    let x = c.width - c.px(36.0) - w
+    let y = c.px(30.0)
+    c.panel(Rect { x, y, w, h: c.px(250.0) }, c.px(10.0), GLASS_PANEL.alpha(0.72))
+    c.text(x + c.px(20.0), y + c.px(28.0), c.px(17.0), .Left, ACCENT, "LESSON ${v.lesson} OF ${v.lessons}")
+    c.text(x + c.px(20.0), y + c.px(60.0), c.px(27.0), .Left, WHITE, v.title)
+    let _ = paragraph(mut c, x + c.px(20.0), y + c.px(98.0), w - c.px(40.0), c.px(19.0), WHITE, v.advice)
+    let gap = c.px(5.0)
+    let each = (w - c.px(40.0) + gap) / v.lessons.to_f32()
+    for i in 0..v.lessons {
+        let done: f32 = if i + 1 < v.lesson { 1.0 } else if i + 1 == v.lesson { flight.clamp01(v.held ?? 0.0) } else { 0.0 }
+        let left = x + c.px(20.0) + i.to_f32() * each
+        c.rect(left, y + c.px(232.0), each - gap, c.px(5.0), WHITE.alpha(0.2))
+        c.rect(left, y + c.px(232.0), (each - gap) * done, c.px(5.0), GOOD)
+    }
+}

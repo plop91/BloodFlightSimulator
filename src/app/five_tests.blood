@@ -1,0 +1,325 @@
+/// The escort, flight school, storms, paint and the replay, through simulated input devices.
+namespace flight
+
+priv const NOD: f32 = 1.0 / 60.0
+
+priv fn tap_key(mut g: Game, key: u64) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let i = Input { focused: true }
+    i.down[key] = true
+    i.pressed[key] = true
+    g.update(i, NOD)
+}
+
+/// Does what the lesson says, by mouse aim.
+priv fn study(mut g: Game) needs { flight.ai.Pilot, flight.combat.Tactics } {
+    let d = g.data
+    let ahead = heading_dir(d.heading)
+    let way = ahead
+    let slow = false
+    let extra: Option<u64> = .None
+    match g.school.lesson() {
+        .TakeOff => way.y = if d.airspeed > g.spec.v_rotate { 0.16 } else { 0.0 }
+        .Wheels => {
+            way.y = 0.12
+            if g.hands.controls.gear_down { extra = .Some('G') }
+        }
+        .Climb => way.y = 0.14
+        .Level | .Fast => {
+            way.y = 0.01
+            if g.hands.controls.flaps > 0.05 { extra = .Some('V') }
+        }
+        .Turn => way = heading_dir(g.school.goal)
+        .Ring => way = g.school.ring.sub(g.state.pos)
+        .Slow => {
+            way.y = 0.03
+            slow = d.airspeed > 1.4 * g.spec.v_approach
+            if g.hands.controls.flaps < 0.9 && d.airspeed < FLAP_SPEED * g.spec.v_approach { extra = .Some('F') }
+        }
+        .Land => {}
+    }
+    // Hills are the pilot's own business.
+    if g.data.agl > 60.0 && !(g.school.lesson() is .Ring) && !(g.school.lesson() is .Turn) {
+        for k in 0..7u64 {
+            let turn = k.to_f32() * 0.45
+            let high: f32 = 0.0
+            for s in 1..12u64 {
+                let p = g.state.pos.add(heading_dir(d.heading + turn).scale(s.to_f32() * 4.0 * d.airspeed))
+                high = std.f32.max(high, g.surface(p))
+            }
+            if high + 120.0 < g.state.pos.y {
+                let y = way.y
+                way = heading_dir(d.heading + turn)
+                way.y = y
+                break
+            }
+        }
+    }
+    let i = point(g, way)
+    i.down[if slow { KEY_CTRL } else { KEY_SHIFT }] = true
+    if extra is .Some(k) {
+        i.down[k] = true
+        i.pressed[k] = true
+    }
+    g.update(i, NOD)
+}
+
+test "flight school can be passed in every aircraft by doing what it says" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for aircraft in 0..5u64 {
+            g.setup = Setup { aircraft, mission: 8, start: 4, weather: 0, ai: true }
+            g.begin()
+            assert g.school.on && !g.ai && !g.in_combat() && g.data.on_ground && g.school.at == 0
+            tap_key(mut g, 'T')
+            assert !g.ai
+            let cues: u64 = 0
+            for _ in 0..36000u64 {
+                if g.school.lesson() is .Land || !(g.screen is .Flying) { break }
+                assert !g.school_view().advice.is_empty() && !g.school_view().title.is_empty()
+                study(mut g)
+                if g.school.cue { cues += 1 }
+            }
+            let _ = dbg("SCHOOL $aircraft lesson ${g.school.at} time ${g.flown} alt ${g.data.altitude} speed ${g.data.airspeed}")
+            assert g.school.lesson() is .Land && g.landing.on
+            assert cues == (if g.spec.retractable { 8u64 } else { 7 })
+            land_it(mut g)
+            assert g.screen is .Results && g.school.passed
+        }
+        assert g.logbook.schooled == 5
+    }
+}
+
+test "a crash in flight school goes on with the same lesson" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 0, mission: 8, weather: 0 }
+        g.begin()
+        g.resume_school(5)
+        g.screen = .Crashed
+        tap_key(mut g, 'R')
+        assert g.screen is .Flying && g.school.at == 5 && !g.data.on_ground && g.school_rings().len() == 1
+        // Past the ring without going through it: there is another.
+        let old = g.school.ring
+        g.state.pos = old.add(heading_dir(g.school.way).scale(400.0))
+        g.update(Input {}, NOD)
+        assert g.school.ring.distance(old) > 500.0 && g.school.at == 5
+        g.resume_school(8)
+        g.begin()
+        assert g.landing.on && g.school.lesson() is .Land
+        g.open_menu()
+        g.begin()
+        assert g.school.at == 0 && g.data.on_ground
+    }
+}
+
+test "the transport flies its route in one piece" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for (aircraft, start) in [(4u64, 4u64), (1, 4), (0, 0), (4, 2)] {
+            g.setup = Setup { aircraft, mission: 7, start, weather: 4 }
+            g.begin()
+            let w = flight.world.World.generate()
+            let m = g.mission
+            let from = g.state.pos
+            let low: f32 = 1.0e9
+            let far: f32 = 0.0
+            let hold = Mission.new(.Escort, .Rookie, 1, g.kind(), g.state)
+            hold.pause = 1.0e9
+            for _ in 0..24000u64 {
+                hold.step(w, g.wind(), flight.combat.Order {}, NOD)
+                let t = hold.transport()
+                if !(t.status is .Flying) { let _ = dbg("HAUL lost at ${t.state.pos.x} ${t.state.pos.y} ${t.state.pos.z} time ${hold.time} bound ${hold.bound} by ${t.last_hit_by} speed ${t.data.airspeed}") }
+                assert t.status is .Flying && t.health == 1.0
+                low = std.f32.min(low, t.data.agl)
+                far = std.f32.max(far, t.state.pos.distance(from))
+            }
+            let _ = dbg("HAUL $aircraft $start low $low far $far")
+            assert low > 120.0 && far > 5000.0
+            assert m.name_of(2) == "Bandit 2" || m.name_of(2) == "Bandit 1"
+        }
+    }
+}
+
+test "an escort is won with the transport and lost without it" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 7, enemies: 2, wingmen: 2, start: 4, weather: 0 }
+        g.begin()
+        for _ in 0..240u64 { g.update(Input {}, NOD) }
+        assert g.mission.wave == 1 && g.mission.battle.fighters.len() == 6 && g.mission.charge == 3
+        assert g.mission.name_of(3) == "Transport" && g.mission.name_of(4) == "Bandit 1" && g.mission.name_of(2) == "Falcon 2"
+        assert g.mission.transport().prize && g.mission.transport().id == 3 && g.mission.transport().kind is .Airliner
+        for _ in 0..3000u64 {
+            for k in 4..g.mission.battle.fighters.len() { g.mission.battle.fighters[k].status = .Wreck }
+            g.update(Input {}, NOD)
+            if !(g.screen is .Flying) { break }
+        }
+        assert g.screen is .Results && g.results_view().victory
+        assert g.mission.score() == 400 && g.mission.transport().health == 1.0
+        g.begin()
+        for _ in 0..240u64 { g.update(Input {}, NOD) }
+        g.mission.battle.fighters[3].status = .Falling
+        for _ in 0..400u64 { g.update(Input {}, NOD) }
+        assert g.screen is .Results && !g.results_view().victory && g.mission.player().status is .Flying
+        g.open_menu()
+        assert g.logbook.wins == 1 && g.logbook.losses == 1 && g.logbook.best[7] == 400
+    }
+}
+
+/// How escorts go when the built-in pilot flies the player's aircraft.
+test "escorts can be won, and the bandits do go for the transport" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        let won: u64 = 0
+        let hurt: u64 = 0
+        for (aircraft, enemies, skill, wingmen) in [(4u64, 1u64, 0u64, 0u64), (4, 2, 1, 1), (4, 3, 2, 2), (1, 2, 0, 1), (0, 1, 1, 0)] {
+            g.setup = Setup { aircraft, mission: 7, enemies, skill, wingmen, start: 4, weather: 0, ai: true }
+            g.begin()
+            let least: f32 = 1.0
+            for _ in 0..54000u64 {
+                g.update(Input {}, NOD)
+                if g.mission.escorting() { least = std.f32.min(least, g.mission.transport().health) }
+                if !(g.screen is .Flying) { break }
+            }
+            let _ = dbg("ESCORT $aircraft x$enemies skill $skill wing $wingmen: won ${g.mission.verdict is .Won} wave ${g.mission.wave} least $least time ${g.mission.time} kills ${g.mission.player().kills}")
+            if g.mission.verdict is .Won { won += 1 }
+            if least < 0.95 { hurt += 1 }
+        }
+        assert won >= 2 && hurt >= 2
+    }
+}
+
+test "a replay shows the flight again and puts everything back" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { aircraft: 4, mission: 2, enemies: 2, start: 4, weather: 0 }
+        g.begin()
+        tap_key(mut g, 'I')
+        assert !g.replay.on && g.screen is .Flying
+        let trail: Vec<math.Vec3> = []
+        for _ in 0..2400u64 {
+            g.update(Input {}, NOD)
+            trail.push(g.state.pos)
+        }
+        // Full, and only so long.
+        assert g.replay.length() > 24.0 && g.replay.length() < 26.0
+        let here = g.state.pos
+        let clock = g.mission.time
+        let foe = g.mission.battle.fighters[1].state.pos
+        tap_key(mut g, 'I')
+        assert g.replay.on && g.replay.cut && g.screen is .Paused && g.halted() && g.eye.view is .Flyby
+        assert g.state.pos.distance(here) > 1000.0
+        for _ in 0..600u64 { g.update(Input {}, NOD) }
+        let at = g.replay.at - g.replay.start()
+        assert (at - 10.0).abs() < 0.1
+        // Every place it shows is one it has been to.
+        let near: f32 = 1.0e9
+        for p in trail { near = std.f32.min(near, p.distance(g.state.pos)) }
+        assert near < 5.0
+        tap_key(mut g, KEY_TAB)
+        assert g.replay.subject == 1 && g.replay_view(false).subject == "Bandit 1"
+        tap_key(mut g, KEY_DOWN)
+        tap_key(mut g, KEY_DOWN)
+        let slow = g.replay.at
+        for _ in 0..60u64 { g.update(Input {}, NOD) }
+        assert (g.replay.at - slow - 0.25).abs() < 0.02
+        tap_key(mut g, KEY_LEFT)
+        assert (g.replay.at - slow + 2.75).abs() < 0.05 && g.replay.cut
+        tap_key(mut g, KEY_SPACE)
+        let still = g.replay.at
+        for _ in 0..30u64 { g.update(Input {}, NOD) }
+        assert g.replay.at == still && g.replay.paused
+        let drag = Input { focused: true, over: .Some(.Slide(0)), over_at: 0.99 }
+        drag.down[KEY_LMB] = true
+        g.update(drag, NOD)
+        assert (g.replay.at - g.replay.start() - 0.99 * g.replay.length()).abs() < 0.1
+        tap_key(mut g, KEY_ESC)
+        assert !g.replay.on && g.screen is .Paused && g.state.pos == here && g.mission.time == clock
+        assert g.mission.battle.fighters[1].state.pos == foe
+        // The rest of the flight is none the worse for it.
+        tap_key(mut g, 'P')
+        for _ in 0..60u64 { g.update(Input {}, NOD) }
+        assert g.screen is .Flying && g.state.pos.distance(here) > 100.0
+    }
+}
+
+test "a crash can be watched again, and a race" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.setup = Setup { start: 4 }
+        g.begin()
+        let dive = Input { focused: true }
+        dive.down['W'] = true
+        for _ in 0..3600u64 {
+            g.update(dive, NOD)
+            if g.screen is .Crashed { break }
+        }
+        let wreck = g.state
+        tap_key(mut g, 'I')
+        assert g.replay.on && g.screen is .Crashed && g.state.crash is .None
+        let bangs: u64 = 0
+        for _ in 0..2400u64 {
+            g.update(Input {}, NOD)
+            if g.bang { bangs += 1 }
+        }
+        assert bangs == 1 && g.replay.paused && !(g.state.crash is .None)
+        // From the end it starts over.
+        tap_key(mut g, KEY_SPACE)
+        assert !g.replay.paused && g.replay.at == g.replay.start()
+        tap_key(mut g, KEY_ESC)
+        assert g.screen is .Crashed && g.state.pos == wreck.pos
+        tap_key(mut g, 'R')
+        assert g.screen is .Flying && !g.replay.ready()
+        g.setup = Setup { aircraft: 4, mission: 4, rivals: 2, ai: true }
+        g.begin()
+        for _ in 0..600u64 { g.update(Input {}, NOD) }
+        let places: [math.Vec3; 3] = [g.race.racers[0].state.pos, g.race.racers[1].state.pos, g.race.racers[2].state.pos]
+        g.open_replay()
+        tap_key(mut g, KEY_TAB)
+        assert g.replay_view(true).subject == g.race.racers[1].name && g.state.pos == g.race.racers[1].state.pos
+        // Leaving for the menu must not mix up the books.
+        g.close_replay()
+        for k in 0..3u64 { assert g.race.racers[k].state.pos == places[k] }
+    }
+}
+
+test "thunderstorms strike now and then, and only in a storm" {
+    provide { flight.ai.Pilot.Autopilot, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        for (weather, least, most) in [(4u64, 5u64, 24u64), (3, 0, 0)] {
+            g.setup = Setup { aircraft: 4, start: 4, weather, ai: true }
+            g.begin()
+            let bolts: u64 = 0
+            for _ in 0..7200u64 {
+                g.update(Input {}, NOD)
+                if g.storm.cue is .Some(far) {
+                    bolts += 1
+                    assert far > 2000.0 && g.storm.flash() == 1.0
+                }
+            }
+            assert bolts >= least && bolts <= most && g.screen is .Flying
+        }
+        assert g.storm.flash() < 0.01
+    }
+}
+
+test "every aircraft keeps its own paint" {
+    provide { flight.ai.Pilot.NoOp, flight.combat.Tactics.Scripted } {
+        let g = Game.new(flight.world.World.generate())
+        g.open_menu()
+        g.setup = Setup { aircraft: 4, cursor: 9 }
+        tap_key(mut g, KEY_RIGHT)
+        assert g.settings.paint == [0, 0, 0, 0, 1] && g.paint() == 1 && g.menu_view(false).rows[8].value == "Arctic"
+        g.setup.aircraft = 2
+        tap_key(mut g, KEY_LEFT)
+        assert g.settings.paint == [0, 0, 7, 0, 1]
+        assert Settings.from_text(g.settings.to_text()) == g.settings
+        // Resetting the settings is no reason to repaint anything.
+        g.settings_open = true
+        g.settings_cursor = SETTINGS_RESET
+        tap_key(mut g, KEY_ENTER)
+        assert g.settings.paint == [0, 0, 7, 0, 1]
+        let s = flight.sim.spec(.Fighter)
+        assert flight.sim.painted(s, 0).color_a == s.color_a && flight.sim.painted(s, 5).color_a != s.color_a && flight.sim.painted(s, 99).mass == s.mass
+    }
+}

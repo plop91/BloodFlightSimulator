@@ -134,6 +134,13 @@ fn Game.watch_landing(mut g: Game, was: FlightData, dt: f32) {
     if !done { return }
     let marks = l.marks ?? 0
     if marks > 0 && !g.assisted { g.logbook.landed(marks) }
+    if g.school.on && marks > 0 {
+        g.school.passed = true
+        if !g.assisted {
+            g.logbook.schooled += 1
+            g.logbook.changes += 1
+        }
+    }
     if l.on { g.screen = .Results } else if marks > 0 { g.say("${landing_grade(marks)}: $marks of 100") }
 }
 
@@ -167,5 +174,6 @@ pub fn Game.landing_view(g: Game) -> flight.render.LandingView {
         sink: -g.data.vertical_speed, down: g.data.on_ground, wheels: g.state.gear > 0.9
         marks, grade: landing_grade(marks), touch_sink: l.sink, touch_aside: l.aside, touch_along: l.along - AIM_POINT
         best: g.logbook.best_landing
+        note: if !g.school.on { "Raise the nose just above the runway to touch down gently." } else if g.school.passed { "You have passed flight school. The sky is yours: try a free flight or a dogfight." } else { "Flight school ends with a landing on the runway. Try the approach again." }
     }
 }

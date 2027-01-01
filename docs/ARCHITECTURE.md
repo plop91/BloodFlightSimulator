@@ -66,6 +66,20 @@ flight         Landing: watches an approach and judges it once the aircraft has 
 
 After changing an aircraft's speed or a circuit, measure the `PAR` times again.
 
+## Flight school, replay, storms and paint
+
+```text
+flight         School: the lessons in order; Game.teach() moves on when lesson_met() has held long enough
+               Replay: Game.film() keeps a copy of the picture per step; while it plays, it stands in for the
+               game's own state, and close_replay() puts that back
+               Storm: when and where lightning strikes; Game.rain() -> f32
+flight.render  rain_sprites / bolt_sprites -> Vec<Sprite>   Atmosphere.storm(a, rain, flash)
+flight.sim     PAINTS, painted(spec, paint) -> AircraftSpec
+```
+
+A new lesson needs a line in `LESSONS`, `LESSON_NAMES`, `lesson_met` and `advice`. Anything new that is drawn
+and moves has to go into `Take` in `src/app/replay.blood`, or replays will show it as it is now.
+
 ## Combat
 
 `src/combat/` (`flight.combat`) sits between `sim` and `ai`: pure, deterministic, no OS access. A
@@ -83,7 +97,7 @@ flight.combat  loadout(kind) -> Loadout
 flight.render  Effects: update(mut e, b: Battle, dt), then drawn by Scene with every fighter
                combat_hud(mut c, CombatView)
 flight         Mission: waves, scoring and the message feed; owns the Battle during a mission
-               fighters are the player, then `wingmen` friends, then the enemies
+               fighters are the player, then `wingmen` friends, then an escort's transport (`charge`), then the enemies
 flight.platform.Sound   gains gun fire, seeker tone, missile warning; Synth gains launch and explosion
 ```
 

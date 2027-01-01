@@ -1,0 +1,84 @@
+/// Rain and lightning, as sprites for `Scene.draw_effects`.
+namespace flight.render
+
+/// Base of the cloud deck that `sky` draws; it does not rain above.
+priv const CLOUD_BASE: f32 = 2500.0
+/// Drops drawn, and the box around the eye that holds them, metres.
+priv const DROPS: u32 = 1700
+priv const RAIN_BOX: f32 = 30.0
+/// Seconds a drop smears, as in a photograph.
+priv const SHUTTER: f32 = 0.012
+
+/// A repeatable number in 0..1.
+@overflow(wrap)
+priv fn chance(n: u32, salt: u32) -> f32 {
+    let h: u32 = n * 0x9E37_79B1 ^ salt * 0x85EB_CA77
+    h ^= h >> 15
+    h *= 0x2C1B_3C6D
+    h ^= h >> 13
+    (h & 0xFFFF).to_f32() / 65536.0
+}
+
+/// Darkens the day under a thunderstorm and lights it up again with `flash`, 0..1.
+pub fn Atmosphere.storm(a: Atmosphere, rain: f32, flash: f32) -> Atmosphere {
+    if rain <= 0.0 { return a }
+    let dim = 1.0 - 0.45 * rain
+    let glare = v3(0.42, 0.46, 0.62).scale(flash * rain)
+    Atmosphere {
+        sun_color: a.sun_color.scale(1.0 - 0.4 * rain).add(glare.scale(0.8))
+        zenith: a.zenith.scale(dim).add(glare), horizon: a.horizon.scale(dim).add(glare)
+        haze: a.haze + 0.00009 * rain, ..a
+    }
+}
+
+/// Where a drop is from the eye along one axis: the box repeats.
+priv fn place(k: f32, moved: f32, eye: f32) -> f32 { std.f32.rem_euclid(k * RAIN_BOX + moved - eye, RAIN_BOX) - 0.5 * RAIN_BOX }
+
+/// Drops around a camera that moves at `speed` through air that moves at `wind`.
+pub fn rain_sprites(camera: Camera, speed: math.Vec3, wind: math.Vec3, rain: f32, time: f32) -> Vec<flight.gpu.Sprite> {
+    let list: Vec<flight.gpu.Sprite> = []
+    let below = flight.clamp01((CLOUD_BASE - camera.pos.y) / 250.0)
+    let strength = rain * below
+    if strength <= 0.01 { return list }
+    let fall = wind.add(v3(0.0, -9.0, 0.0))
+    let streak = fall.sub(speed).scale(0.5 * SHUTTER)
+    let long = streak.length()
+    if long > 0.9 { streak = streak.scale(0.9 / long) }
+    let ahead = camera.rot.mul_vec3(v3(0.0, 0.0, -1.0))
+    for n in 0..(DROPS.to_f32() * strength).to_u32() {
+        // Every drop falls through the same box, which repeats in all directions.
+        let to = v3(place(chance(n, 1), fall.x * time, camera.pos.x), place(chance(n, 2), fall.y * time, camera.pos.y), place(chance(n, 3), fall.z * time, camera.pos.z))
+        let far = to.length()
+        if far < 2.0 || to.dot(ahead) < 0.0 { continue }
+        let alpha = 0.55 * flight.clamp01((0.5 * RAIN_BOX - far) / 4.0) * flight.clamp01((far - 2.0) / 2.0)
+        if alpha > 0.01 { list.push(flight.gpu.Sprite { pos: camera.pos.add(to), size: 0.009 + 0.0014 * far, axis: streak, color: v3(0.75, 0.8, 0.88), alpha, heat: 0.25 }) }
+    }
+    list
+}
+
+/// A bolt from the clouds to `at`, `age` seconds after it struck.
+pub fn bolt_sprites(at: math.Vec3, age: f32, shape: u32) -> Vec<flight.gpu.Sprite> {
+    let list: Vec<flight.gpu.Sprite> = []
+    if age > 0.4 { return list }
+    let bright = 1.0 - age / 0.4
+    let steps: u32 = 36
+    let top = CLOUD_BASE - at.y
+    let from = at.add(v3((chance(shape, 90) - 0.5) * 900.0, top, (chance(shape, 91) - 0.5) * 900.0))
+    let last = from
+    for i in 1..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let loose = if i == steps { 0.0f32 } else { 130.0 }
+        let next = from.lerp(at, t).add(v3((chance(shape, i) - 0.5) * loose, 0.0, (chance(shape, i + 50) - 0.5) * loose))
+        let half = next.sub(last).scale(0.5)
+        let mid = last.add(half)
+        list.push(flight.gpu.Sprite { pos: mid, size: 34.0, axis: half.scale(1.9), color: v3(0.7, 0.8, 1.6).scale(bright), glow: 1.0 })
+        list.push(flight.gpu.Sprite { pos: mid, size: 9.0, axis: half.scale(1.7), color: v3(6.0, 7.0, 10.0).scale(bright), glow: 1.0 })
+        if chance(shape, i + 200) < 0.2 && i < steps {
+            // A side branch that peters out.
+            let arm = v3(chance(shape, i + 300) - 0.5, -0.45, chance(shape, i + 400) - 0.5).scale(420.0)
+            list.push(flight.gpu.Sprite { pos: next.add(arm.scale(0.5)), size: 6.0, axis: arm.scale(0.5), color: v3(2.0, 2.4, 3.8).scale(bright), glow: 1.0 })
+        }
+        last = next
+    }
+    list
+}

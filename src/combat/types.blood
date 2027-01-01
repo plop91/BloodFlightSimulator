@@ -107,6 +107,8 @@ pub struct Fighter {
     pub painted: bool = false
     /// Who last hurt this aircraft, for scoring.
     pub last_hit_by: u32 = NOBODY
+    /// The aircraft an escort protects: enemies prefer it, and it takes much more punishment.
+    pub prize: bool = false
     pub kills: u32 = 0
 }
 

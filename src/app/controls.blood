@@ -2,11 +2,11 @@
 namespace flight
 
 /// First command and length of each column on the page.
-priv const COLUMNS: [(u64, u64); 3] = [(0, 15), (15, 11), (26, 11)]
+priv const COLUMNS: [(u64, u64); 3] = [(0, 15), (15, 12), (27, 11)]
 priv const COLUMN_TITLES: [str; 3] = ["Flying", "General", "Combat missions"]
 /// The two buttons below the columns.
-const CONTROLS_RESET: u64 = 37
-const CONTROLS_BACK: u64 = 38
+const CONTROLS_RESET: u64 = 38
+const CONTROLS_BACK: u64 = 39
 
 @derive(Copy)
 pub struct Board {

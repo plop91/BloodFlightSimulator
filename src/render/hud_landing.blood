@@ -24,6 +24,8 @@ pub struct LandingView {
     /// Metres past the ideal spot.
     pub touch_along: f32 = 0.0
     pub best: u32 = 0
+    /// Advice under the result.
+    pub note: str = ""
 }
 
 /// Degrees off the path at which a needle reaches the edge.
@@ -82,6 +84,6 @@ pub fn landing_results(mut c: Canvas, v: LandingView) {
         c.text(at, y + c.px(214.0), c.px(18.0), .Left, DIM, name)
         at += c.px(250.0)
     }
-    c.text(left, y + c.px(276.0), c.px(20.0), .Left, WHITE, "Raise the nose just above the runway to touch down gently.")
+    c.text(left, y + c.px(276.0), c.px(20.0), .Left, WHITE, v.note)
     c.text(left, y + h - c.px(44.0), c.px(18.0), .Left, DIM, "${v.again}: fly again    Esc: menu")
 }
